@@ -66,6 +66,66 @@ function FestiveLightsIcon({
   );
 }
 
+function SnowfallIcon({
+  active,
+  className = 'w-4 h-4',
+}: {
+  active: boolean;
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 3v18" />
+      <path d="M4.2 7.5l15.6 9" />
+      <path d="M19.8 7.5l-15.6 9" />
+      <path d="M9.5 5.2L12 7.4l2.5-2.2" />
+      <path d="M9.5 18.8L12 16.6l2.5 2.2" />
+      {active && <circle cx="12" cy="12" r="2" fill="currentColor" fillOpacity={0.28} stroke="none" />}
+    </svg>
+  );
+}
+
+function WarmReadingLightIcon({
+  active,
+  className = 'w-4 h-4',
+}: {
+  active: boolean;
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M9 18h6" />
+      <path d="M10 21h4" />
+      <path
+        d="M15.1 14.8c.95-.95 1.9-2.25 1.9-4.05a5 5 0 1 0-10 0c0 1.8.95 3.1 1.9 4.05.45.45.75 1.05.85 1.7h4.5c.1-.65.4-1.25.85-1.7Z"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.24 : 0}
+      />
+      <path d="M12 2.5v1.3" />
+      <path d="M4.6 5.6l.95.95" />
+      <path d="M19.4 5.6l-.95.95" />
+    </svg>
+  );
+}
+
 function RadioBroadcastIcon({
   className = 'w-4 h-4',
 }: {
@@ -172,6 +232,24 @@ export function TopUtilityDropdown({
       return localStorage.getItem('dankiv_festive_lights_enabled') !== 'false';
     } catch {
       return true;
+    }
+  });
+
+  const [snowfallEnabled, setSnowfallEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return localStorage.getItem('dankiv_snowfall_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const [warmReadingLightEnabled, setWarmReadingLightEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('dankiv_warm_reading_light_enabled') === 'true';
+    } catch {
+      return false;
     }
   });
 
@@ -321,6 +399,42 @@ export function TopUtilityDropdown({
     trackClick(
       'settings:festive_lights',
       `Святкова ілюмінація: ${next ? 'Увімкнено' : 'Вимкнено'}`,
+      'action'
+    );
+  };
+
+  const handleToggleSnowfall = () => {
+    const next = !snowfallEnabled;
+    setSnowfallEnabled(next);
+    try {
+      localStorage.setItem('dankiv_snowfall_enabled', next ? 'true' : 'false');
+    } catch {
+      // Ignore storage error
+    }
+    window.dispatchEvent(
+      new CustomEvent('dankiv:snowfall-changed', { detail: { enabled: next } })
+    );
+    trackClick(
+      'settings:snowfall',
+      `Снігопад: ${next ? 'Увімкнено' : 'Вимкнено'}`,
+      'action'
+    );
+  };
+
+  const handleToggleWarmReadingLight = () => {
+    const next = !warmReadingLightEnabled;
+    setWarmReadingLightEnabled(next);
+    try {
+      localStorage.setItem('dankiv_warm_reading_light_enabled', next ? 'true' : 'false');
+    } catch {
+      // Ignore storage error
+    }
+    window.dispatchEvent(
+      new CustomEvent('dankiv:warm-reading-light-changed', { detail: { enabled: next } })
+    );
+    trackClick(
+      'settings:warm_reading_light',
+      `Тепле освітлення: ${next ? 'Увімкнено' : 'Вимкнено'}`,
       'action'
     );
   };
@@ -628,6 +742,74 @@ export function TopUtilityDropdown({
                     checked={festiveLightsEnabled}
                     label="Увімкнути або вимкнути святкову ілюмінацію"
                     onToggle={handleToggleFestiveLights}
+                  />
+                </div>
+
+                <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
+
+                {/* Calm Cozy Falling Snow Toggle Row */}
+                <div
+                  role="menuitem"
+                  onClick={handleToggleSnowfall}
+                  className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
+                        snowfallEnabled
+                          ? 'bg-paper-sand dark:bg-night-elevated text-[#0284C7] dark:text-[#BAE6FD]'
+                          : 'bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver'
+                      }`}
+                    >
+                      <SnowfallIcon active={snowfallEnabled} className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                        Снігопад
+                      </p>
+                      <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
+                        {snowfallEnabled ? 'Увімкнено' : 'Вимкнено'}
+                      </p>
+                    </div>
+                  </div>
+                  <ToggleSwitchControl
+                    checked={snowfallEnabled}
+                    label="Увімкнути або вимкнути сніжинки"
+                    onToggle={handleToggleSnowfall}
+                  />
+                </div>
+
+                <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
+
+                {/* Warm Reading Light Toggle Row */}
+                <div
+                  role="menuitem"
+                  onClick={handleToggleWarmReadingLight}
+                  className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
+                        warmReadingLightEnabled
+                          ? 'bg-paper-sand dark:bg-night-elevated text-[#D97706] dark:text-[#FBBF24]'
+                          : 'bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver'
+                      }`}
+                    >
+                      <WarmReadingLightIcon active={warmReadingLightEnabled} className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                        Тепле освітлення
+                      </p>
+                      <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
+                        {warmReadingLightEnabled ? 'Увімкнено' : 'Для комфортного читання'}
+                      </p>
+                    </div>
+                  </div>
+                  <ToggleSwitchControl
+                    checked={warmReadingLightEnabled}
+                    label="Увімкнути або вимкнути тепле освітлення для читання"
+                    onToggle={handleToggleWarmReadingLight}
                   />
                 </div>
 

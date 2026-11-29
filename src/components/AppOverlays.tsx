@@ -1,6 +1,6 @@
 import { BellRing, Heart, X } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
-import { lazy, memo, Suspense, useCallback } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useState } from 'react';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useCartStore } from '../store/useCartStore.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
@@ -35,6 +35,19 @@ import { SiteBottomNav } from './SiteBottomNav.tsx';
 const RadioEngine = lazy(() =>
   import('./RadioEngine.tsx').then((mod) => ({ default: mod.RadioEngine }))
 );
+const CozySnowfallOverlay = lazy(() =>
+  import('./CozySnowfallOverlay.tsx').then((mod) => ({ default: mod.CozySnowfallOverlay }))
+);
+const WarmReadingLightOverlay = lazy(() =>
+  import('./WarmReadingLightOverlay.tsx').then((mod) => ({
+    default: mod.WarmReadingLightOverlay,
+  }))
+);
+
+const SNOWFALL_STORAGE_KEY = 'dankiv_snowfall_enabled';
+const SNOWFALL_EVENT = 'dankiv:snowfall-changed';
+const WARM_LIGHT_STORAGE_KEY = 'dankiv_warm_reading_light_enabled';
+const WARM_LIGHT_EVENT = 'dankiv:warm-reading-light-changed';
 
 export interface AppOverlaysProps {
   homeViewData: HomePayload | null;
@@ -169,6 +182,78 @@ export const AppOverlays = memo(function AppOverlays({
   const changeRadioStation = useRadioStore((s) => s.handlers.changeStation);
   const allRadioTracks = useAllRadioTracks();
 
+  const [snowfallEnabled, setSnowfallEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return localStorage.getItem(SNOWFALL_STORAGE_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [snowfallLoadedOnce, setSnowfallLoadedOnce] = useState<boolean>(snowfallEnabled);
+
+  useEffect(() => {
+    if (snowfallEnabled) {
+      setSnowfallLoadedOnce(true);
+    }
+  }, [snowfallEnabled]);
+
+  useEffect(() => {
+    const handleEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') {
+        setSnowfallEnabled(detail.enabled);
+      }
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === SNOWFALL_STORAGE_KEY) {
+        setSnowfallEnabled(e.newValue !== 'false');
+      }
+    };
+    window.addEventListener(SNOWFALL_EVENT, handleEvent);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(SNOWFALL_EVENT, handleEvent);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  const [warmReadingLightEnabled, setWarmReadingLightEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem(WARM_LIGHT_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [warmLightLoadedOnce, setWarmLightLoadedOnce] = useState<boolean>(warmReadingLightEnabled);
+
+  useEffect(() => {
+    if (warmReadingLightEnabled) {
+      setWarmLightLoadedOnce(true);
+    }
+  }, [warmReadingLightEnabled]);
+
+  useEffect(() => {
+    const handleEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') {
+        setWarmReadingLightEnabled(detail.enabled);
+      }
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === WARM_LIGHT_STORAGE_KEY) {
+        setWarmReadingLightEnabled(e.newValue === 'true');
+      }
+    };
+    window.addEventListener(WARM_LIGHT_EVENT, handleEvent);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(WARM_LIGHT_EVENT, handleEvent);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
   const handleCloseDrawer = useCallback(() => setDrawerOpen(false), [setDrawerOpen]);
   const handleCloseAuthorStudio = useCallback(() => setAuthorStudioOpen(false), [setAuthorStudioOpen]);
   const handleCloseAuthModal = useCallback(() => setAuthModalOpen(false), [setAuthModalOpen]);
@@ -246,6 +331,16 @@ export const AppOverlays = memo(function AppOverlays({
 
   return (
     <>
+      {snowfallLoadedOnce && (
+        <Suspense fallback={null}>
+          <CozySnowfallOverlay active={snowfallEnabled && !isPoetryImmersed} />
+        </Suspense>
+      )}
+      {warmLightLoadedOnce && (
+        <Suspense fallback={null}>
+          <WarmReadingLightOverlay active={warmReadingLightEnabled} />
+        </Suspense>
+      )}
       {drawerOpen && (
         <Suspense fallback={null}>
           <CartLibraryDrawer
