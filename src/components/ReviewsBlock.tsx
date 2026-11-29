@@ -7,6 +7,7 @@ import { Check, Loader2, MessageSquare, Pencil, Send, Star, Trash2, User, X } fr
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { List, useDynamicRowHeight, type RowComponentProps } from 'react-window';
 import type { GuestUser, Poem, ProseWork, ReviewItem, StoreProduct } from '../types.ts';
+import { useCatalogStore } from '../store/useCatalogStore.ts';
 import { trackClick } from '../utils/analytics.ts';
 import { UserRankBadges } from './UserRankBadges.tsx';
 
@@ -543,12 +544,23 @@ export const ReviewsBlock = memo(function ReviewsBlock({
           res = await sendDelete(refreshed);
         }
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 404) {
+        setLocalReviews((prev) => prev.filter((r) => r.id !== reviewId));
+        useCatalogStore.getState().removeReviewFromCatalog(targetType, targetId, reviewId);
+        if (data.poem || data.prose || data.product) {
+          onReviewSubmitted({ poem: data.poem, prose: data.prose, product: data.product });
+        }
+        setConfirmDeleteId(null);
+        setActionStatus({ text: 'Коментар вже було видалено, список оновлено.' });
+        return;
+      }
       if (!res.ok) {
         setActionStatus({ text: data.error || 'Не вдалося видалити коментар.', isError: true });
         return;
       }
       setLocalReviews((prev) => prev.filter((r) => r.id !== reviewId));
+      useCatalogStore.getState().removeReviewFromCatalog(targetType, targetId, reviewId);
       if (data.poem || data.prose || data.product) {
         onReviewSubmitted({ poem: data.poem, prose: data.prose, product: data.product });
       }

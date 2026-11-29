@@ -28,6 +28,8 @@ interface TopUtilityDropdownProps {
   siteFeedbackItems?: FeedbackRecord[];
   onSiteFeedbackItemsChange?: (items: FeedbackRecord[]) => void;
   unreadFeedbackRepliesCount?: number;
+  unreadDonationsCount?: number;
+  isAdmin?: boolean;
   onFeedbackRepliesMarkedRead?: () => void;
   onOpenLeaderboard?: () => void;
   initialMenuOpen?: boolean;
@@ -135,6 +137,8 @@ export function TopUtilityDropdown({
   siteFeedbackItems,
   onSiteFeedbackItemsChange,
   unreadFeedbackRepliesCount = 0,
+  unreadDonationsCount = 0,
+  isAdmin = false,
   onFeedbackRepliesMarkedRead,
   onOpenLeaderboard,
   initialMenuOpen = false,
@@ -480,9 +484,17 @@ export function TopUtilityDropdown({
             onClick={onOpenLeaderboard}
             aria-label="Рейтинг активності та донатерів"
             title="Рейтинг активності та донатерів"
-            className="touch-surface inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-xl bg-paper-sand dark:bg-night-card text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-paper-stone dark:hover:bg-night-elevated transition-all cursor-pointer shadow-xs shrink-0"
+            className="touch-surface relative inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-xl bg-paper-sand dark:bg-night-card text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-paper-stone dark:hover:bg-night-elevated transition-all cursor-pointer shadow-xs shrink-0"
           >
             <Trophy className="w-[18px] h-[18px]" strokeWidth={1.9} />
+            {isAdmin && unreadDonationsCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-xs animate-bounce"
+              >
+                {unreadDonationsCount}
+              </span>
+            )}
           </button>
         )}
         {/* Burger Menu with Notifications, Feedback & Install Controls */}

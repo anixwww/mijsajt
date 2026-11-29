@@ -1,4 +1,4 @@
-import { BellRing, X } from 'lucide-react';
+import { BellRing, Heart, X } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { lazy, memo, Suspense, useCallback } from 'react';
 import { useAuthStore } from '../store/useAuthStore.ts';
@@ -136,6 +136,8 @@ export const AppOverlays = memo(function AppOverlays({
   const chatOpen = useUiStore((s) => s.chatOpen);
   const musicSelectionsOpen = useUiStore((s) => s.musicSelectionsOpen);
   const newWorkNotification = useUiStore((s) => s.newWorkNotification);
+  const adminDonationNotification = useUiStore((s) => s.adminDonationNotification);
+  const newSectionCounts = useUiStore((s) => s.newSectionCounts);
 
   const setActiveSection = useUiStore((s) => s.setActiveSection);
   const setDeepLinkItemId = useUiStore((s) => s.setDeepLinkItemId);
@@ -148,6 +150,8 @@ export const AppOverlays = memo(function AppOverlays({
   const setChatOpen = useUiStore((s) => s.setChatOpen);
   const setMusicSelectionsOpen = useUiStore((s) => s.setMusicSelectionsOpen);
   const setNewWorkNotification = useUiStore((s) => s.setNewWorkNotification);
+  const setAdminDonationNotification = useUiStore((s) => s.setAdminDonationNotification);
+  const markDonationsSeen = useUiStore((s) => s.markDonationsSeen);
 
   const guestUser = useAuthStore((s) => s.guestUser);
   const rememberedGuest = useAuthStore((s) => s.rememberedGuest);
@@ -445,6 +449,55 @@ export const AppOverlays = memo(function AppOverlays({
       </AnimatePresence>
 
       <AnimatePresence>
+        {adminDonationNotification && isAdmin && !isPoetryImmersed && (
+          <m.div
+            key="admin-donation-notification"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0, transition: { duration: 0.35 } }}
+            exit={{
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: { duration: 1.4, ease: [0.22, 1, 0.36, 1] },
+            }}
+            className="fixed bottom-[78px] sm:bottom-[86px] right-4 sm:right-6 z-50 w-[min(calc(100vw-2rem),22rem)] rounded-2xl bg-white dark:bg-night-card border border-amber-500/30 shadow-[0_18px_40px_-14px_rgba(20,20,19,0.3)] dark:shadow-[0_22px_48px_-14px_rgba(0,0,0,0.85)] p-3.5 flex items-center justify-between gap-3"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setAdminDonationNotification(null);
+                markDonationsSeen();
+                setLeaderboardOpen(true);
+              }}
+              className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
+            >
+              <span className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-500 inline-flex items-center justify-center shrink-0">
+                <Heart className="w-4 h-4 fill-amber-500/30" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-amber-400">
+                  Новий донат · {adminDonationNotification.amountUah} ₴
+                </p>
+                <p className="text-xs font-semibold text-ink dark:text-cream truncate group-hover:underline">
+                  {adminDonationNotification.donorName} підтримав(ла) проєкт!
+                </p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminDonationNotification(null);
+                markDonationsSeen();
+              }}
+              aria-label="Закрити сповіщення"
+              className="p-1.5 rounded-lg text-ink-muted dark:text-parchment hover:bg-paper-warm dark:hover:bg-night-elevated shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" strokeWidth={2} />
+            </button>
+          </m.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {!isPoetryImmersed && (
           <m.div
             key="offline-indicator-fade"
@@ -480,6 +533,7 @@ export const AppOverlays = memo(function AppOverlays({
               onPrefetchSection={handlePrefetchSection}
               cartCount={cartProducts.length}
               unlockedCount={unlockedItems.length}
+              newCounts={newSectionCounts}
               onOpenDrawer={handleOpenDrawerFromNav}
             />
           </m.div>

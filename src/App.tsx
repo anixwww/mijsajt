@@ -50,6 +50,11 @@ import type {
 import { initBehaviorAnalytics, setActiveMoment, trackClick } from './utils/analytics.ts';
 import { initGlobalButtonHaptics } from './utils/haptics.ts';
 import {
+  computeNewSectionCountsFromStorage,
+  SEEN_SECTIONS_STORAGE_KEY,
+  syncNewSectionCounts,
+} from './utils/newItemsTracker.ts';
+import {
   parseInitialSecretSearch,
   parseLocationHash,
   updateDocumentSeoMetadata,
@@ -178,7 +183,7 @@ export default function App() {
     handleLogoutGuest,
   } = useAuthSession();
 
-  const { unreadFeedbackRepliesCount, handleOpenChatModal } = useUserRealtimeSync({
+  const { unreadFeedbackRepliesCount, unreadDonationsCount, handleOpenChatModal } = useUserRealtimeSync({
     getGuestToken,
     guestSessionTokenRef,
   });
@@ -265,6 +270,25 @@ export default function App() {
   useEffect(() => {
     updateDocumentSeoMetadata(activeSection, deepLinkItemId, catalog);
   }, [activeSection, deepLinkItemId, catalog]);
+
+  useEffect(() => {
+    if (!catalog) return;
+    const nextCounts = syncNewSectionCounts(catalog, activeSection);
+    useUiStore.getState().setNewSectionCounts(nextCounts);
+  }, [activeSection, catalog]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== SEEN_SECTIONS_STORAGE_KEY) return;
+      const currentCatalog = useCatalogStore.getState().catalog;
+      if (!currentCatalog) return;
+      useUiStore
+        .getState()
+        .setNewSectionCounts(computeNewSectionCountsFromStorage(currentCatalog));
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   useEffect(() => {
     if (activeSection === 'home') {
@@ -773,9 +797,10 @@ export default function App() {
                   hasUnreadReply={hasUnreadReply}
                   onOpenRadio={handleOpenRadioStable}
                   onOpenWeeklyMusic={handleOpenWeeklyMusicStable}
-                  showcaseNode={
+                  renderShowcase={(quickActionsNode) => (
                     <HomeShowcaseSection
                       poems={catalog?.poems ?? []}
+                      weeklyPoems={catalog?.weeklyPoems ?? []}
                       prose={catalog?.prose ?? []}
                       proseTags={catalog?.proseTags ?? []}
                       blog={catalog?.blog ?? []}
@@ -792,8 +817,9 @@ export default function App() {
                       onOpenProduct={handleOpenProduct}
                       onAddToCart={handleAddToCart}
                       onOpenLibrary={handleOpenLibrary}
+                      quickActionsNode={quickActionsNode}
                     />
-                  }
+                  )}
                 />
               </m.div>
             ) : !catalog ? (

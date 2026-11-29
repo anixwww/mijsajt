@@ -38,7 +38,19 @@ export function selectRadioStationRepertoire(
     (track) => (track.station === 'electronic' ? 'electronic' : 'indie') === station
   );
 
-  const byLikes = [...stationTracks].sort((a, b) => {
+  const byNewest = [...stationTracks].sort((a, b) => {
+    const addedDiff = parseAddedAtMs(b.addedAt) - parseAddedAtMs(a.addedAt);
+    if (addedDiff !== 0) return addedDiff;
+    const orderDiff = (b.order ?? 0) - (a.order ?? 0);
+    if (orderDiff !== 0) return orderDiff;
+    return b.id.localeCompare(a.id);
+  });
+
+  const newestSlice = byNewest.slice(0, RADIO_NEWEST_ADMIN_LIMIT);
+  const newestIds = new Set(newestSlice.map((t) => t.id));
+
+  const remainingForTopLiked = stationTracks.filter((track) => !newestIds.has(track.id));
+  const byLikes = [...remainingForTopLiked].sort((a, b) => {
     const likesDiff = normalizedLikes(b) - normalizedLikes(a);
     if (likesDiff !== 0) return likesDiff;
     const addedDiff = parseAddedAtMs(b.addedAt) - parseAddedAtMs(a.addedAt);
@@ -55,36 +67,19 @@ export function selectRadioStationRepertoire(
       ? normalizedLikes(topLikedSlice[RADIO_TOP_LIKED_LIMIT - 1])
       : 0;
 
-  const byNewest = [...stationTracks].sort((a, b) => {
-    const addedDiff = parseAddedAtMs(b.addedAt) - parseAddedAtMs(a.addedAt);
-    if (addedDiff !== 0) return addedDiff;
-    const orderDiff = (b.order ?? 0) - (a.order ?? 0);
-    if (orderDiff !== 0) return orderDiff;
-    return b.id.localeCompare(a.id);
-  });
-
-  const newestSlice = byNewest.slice(0, RADIO_NEWEST_ADMIN_LIMIT);
-  const newestIds = new Set(newestSlice.map((t) => t.id));
-
   const bucketById = new Map<string, RadioRepertoireBucket>();
   const repertoireTracks: RadioTrack[] = [];
-  const seen = new Set<string>();
 
   for (const track of newestSlice) {
-    if (seen.has(track.id)) continue;
-    seen.add(track.id);
-    const bucket: RadioRepertoireBucket = topLikedIds.has(track.id) ? 'top_liked' : 'newest';
-    bucketById.set(track.id, bucket);
+    bucketById.set(track.id, 'newest');
     repertoireTracks.push({
       ...track,
       inRepertoire: true,
-      repertoireBucket: bucket,
+      repertoireBucket: 'newest',
     });
   }
 
   for (const track of topLikedSlice) {
-    if (seen.has(track.id)) continue;
-    seen.add(track.id);
     bucketById.set(track.id, 'top_liked');
     repertoireTracks.push({
       ...track,

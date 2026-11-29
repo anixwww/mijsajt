@@ -3,10 +3,8 @@ import {
   Clock,
   ImagePlus,
   Music2,
-  Palette,
   RefreshCw,
   Send,
-  Upload,
   X,
   XCircle,
 } from 'lucide-react';
@@ -14,22 +12,11 @@ import {
   useCallback,
   useEffect,
   useState,
-  type ChangeEvent,
   type FormEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import type {
-  GuestUser,
-  PoemImagePalette,
-  PoemSoundCloudTrack,
-  PoemSubmission,
-  ProseStatus,
-} from '../types.ts';
-import { isValidBlogPhotoUrl } from '../utils/blogMedia.ts';
-import { extractImagePalette } from '../utils/imagePalette.ts';
-import { readImageAsOptimizedDataUrl } from '../utils/imageUpload.ts';
+import type { GuestUser, PoemSubmission } from '../types.ts';
 import { preserveFormattedText } from '../utils/textFormatting.ts';
-import { POEM_THEME_PRESETS } from './studio/StudioWorksTab.tsx';
 
 interface SubmitPoemModalProps {
   isOpen: boolean;
@@ -45,9 +32,6 @@ type ModalTab = 'form' | 'mine';
 const INPUT_CLASS =
   'w-full px-3.5 py-2.5 text-sm bg-paper-warm dark:bg-night-deep rounded-xl text-ink dark:text-cream-soft placeholder:text-ink-subtle focus:outline-none focus:bg-paper dark:focus:bg-night-hover transition-colors';
 
-const INPUT_SM_CLASS =
-  'w-full px-3 py-2 text-xs bg-paper-warm dark:bg-night-deep rounded-lg text-ink dark:text-cream-soft placeholder:text-ink-subtle focus:outline-none focus:bg-paper dark:focus:bg-night-hover transition-colors';
-
 const LABEL_CLASS =
   'block text-xs font-medium text-ink-muted dark:text-sandstone mb-1.5';
 
@@ -61,43 +45,15 @@ export function SubmitPoemModal({
 }: SubmitPoemModalProps) {
   const [activeTab, setActiveTab] = useState<ModalTab>('form');
 
-  // Form state
-  const [authorName, setAuthorName] = useState('');
+  // Simplified form state (only Title and Text; extra settings are configured by Admin)
   const [title, setTitle] = useState('');
-  const [cycle, setCycle] = useState('');
   const [content, setContent] = useState('');
-  const [note, setNote] = useState('');
-  const [workStatus, setWorkStatus] = useState<ProseStatus>('completed');
-  const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg' | 'xl' | '2xl'>('lg');
-  const [textAlign, setTextAlign] = useState<'left' | 'center' | 'right'>('left');
-  const [lineSpacing, setLineSpacing] = useState<'tight' | 'normal' | 'relaxed' | 'loose'>('relaxed');
-  const [backgroundColor, setBackgroundColor] = useState('');
-  const [textColor, setTextColor] = useState('');
-
-  // Photo & palette
-  const [imageUrl, setImageUrl] = useState('');
-  const [imageUrlDraft, setImageUrlDraft] = useState('');
-  const [imagePalette, setImagePalette] = useState<PoemImagePalette | null>(null);
-  const [photoUploading, setPhotoUploading] = useState(false);
-  const [paletteExtracting, setPaletteExtracting] = useState(false);
-
-  // SoundCloud
-  const [scUrlDraft, setScUrlDraft] = useState('');
-  const [scTracks, setScTracks] = useState<PoemSoundCloudTrack[]>([]);
-  const [scImporting, setScImporting] = useState(false);
 
   // UI & submissions state
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
   const [mySubmissions, setMySubmissions] = useState<PoemSubmission[]>([]);
   const [loadingSubmissions, setLoadingSubmissions] = useState(false);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    if (guestUser?.displayName && !authorName) {
-      setAuthorName(guestUser.displayName);
-    }
-  }, [isOpen, guestUser?.displayName, authorName]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -154,190 +110,6 @@ export function SubmitPoemModal({
     }
   }, [isOpen, guestUser, loadMySubmissions]);
 
-  const extractAndApplyPalette = useCallback(
-    async (targetUrl: string, resetManualOverrides: boolean) => {
-      const clean = targetUrl.trim();
-      if (!clean) {
-        setImagePalette(null);
-        return;
-      }
-      setPaletteExtracting(true);
-      try {
-        const token = await fetchValidToken();
-        const palette = await extractImagePalette(clean, {
-          proxyUrl: `/api/poems/image-proxy?url=${encodeURIComponent(clean)}`,
-          proxyHeaders: token ? { Authorization: `Bearer ${token}` } : undefined,
-        });
-        setImagePalette(palette);
-        if (resetManualOverrides && palette) {
-          setBackgroundColor('');
-          setTextColor('');
-        }
-      } finally {
-        setPaletteExtracting(false);
-      }
-    },
-    [fetchValidToken]
-  );
-
-  const handleUploadPhoto = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!guestUser) {
-      onOpenAuthModal();
-      return;
-    }
-    setPhotoUploading(true);
-    setFeedback(null);
-    try {
-      let token = await fetchValidToken();
-      if (!token) {
-        onOpenAuthModal();
-        return;
-      }
-      const dataUrl = await readImageAsOptimizedDataUrl(file);
-      let response = await fetch('/api/poems/upload-image', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ dataUrl }),
-      });
-      if (response.status === 401 && getGuestToken) {
-        const refreshed = await getGuestToken(true);
-        if (refreshed && refreshed !== token) {
-          token = refreshed;
-          response = await fetch('/api/poems/upload-image', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ dataUrl }),
-          });
-        }
-      }
-      const data = await response.json();
-      if (!response.ok || typeof data.url !== 'string' || !data.url) {
-        setFeedback({
-          text: data.error || 'Не вдалося завантажити фото до вірша.',
-          isError: true,
-        });
-        return;
-      }
-      setImageUrl(data.url);
-      setImageUrlDraft('');
-      await extractAndApplyPalette(data.url, true);
-      setFeedback({ text: 'Фото додано до вірша.' });
-    } catch {
-      setFeedback({ text: 'Помилка під час завантаження фото.', isError: true });
-    } finally {
-      setPhotoUploading(false);
-    }
-  };
-
-  const handleApplyPhotoUrl = async () => {
-    const trimmed = imageUrlDraft.trim();
-    if (!trimmed) return;
-    if (!isValidBlogPhotoUrl(trimmed)) {
-      setFeedback({
-        text: 'Посилання на фото має починатися з https://, http:// або /uploads/...',
-        isError: true,
-      });
-      return;
-    }
-    setFeedback(null);
-    setImageUrl(trimmed);
-    setImageUrlDraft('');
-    await extractAndApplyPalette(trimmed, true);
-    setFeedback({ text: 'Фото додано до вірша.' });
-  };
-
-  const handleImportSoundCloud = async () => {
-    const trimmed = scUrlDraft.trim();
-    if (!trimmed || scImporting) return;
-    if (scTracks.length >= 10) {
-      setFeedback({ text: 'Можна додати до 10 пісень до одного вірша.', isError: true });
-      return;
-    }
-    if (!guestUser) {
-      onOpenAuthModal();
-      return;
-    }
-    setScImporting(true);
-    setFeedback(null);
-    try {
-      let token = await fetchValidToken();
-      if (!token) {
-        onOpenAuthModal();
-        return;
-      }
-      let res = await fetch('/api/poems/resolve-soundcloud', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ url: trimmed }),
-      });
-      if (res.status === 401 && getGuestToken) {
-        const refreshed = await getGuestToken(true);
-        if (refreshed && refreshed !== token) {
-          token = refreshed;
-          res = await fetch('/api/poems/resolve-soundcloud', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ url: trimmed }),
-          });
-        }
-      }
-      const data = (await res.json()) as {
-        error?: string;
-        track?: PoemSoundCloudTrack;
-        tracks?: PoemSoundCloudTrack[];
-      };
-      const incoming =
-        Array.isArray(data.tracks) && data.tracks.length > 0
-          ? data.tracks
-          : data.track
-            ? [data.track]
-            : [];
-      if (!res.ok || incoming.length === 0) {
-        setFeedback({
-          text: data.error || 'Не вдалося розпізнати трек SoundCloud.',
-          isError: true,
-        });
-        return;
-      }
-      const existingUrls = new Set(scTracks.map((t) => t.soundcloudUrl.toLowerCase()));
-      const uniqueNew = incoming.filter((t) => !existingUrls.has(t.soundcloudUrl.toLowerCase()));
-      const merged = [...scTracks, ...uniqueNew].slice(0, 10);
-      const addedCount = merged.length - scTracks.length;
-      setScTracks(merged);
-      setScUrlDraft('');
-      setFeedback({
-        text:
-          addedCount === 0
-            ? 'Ці пісні вже додані.'
-            : addedCount === 1
-              ? `Пісню «${uniqueNew[0]?.title || ''}» додано.`
-              : `Додано пісень: ${addedCount}.`,
-      });
-    } catch {
-      setFeedback({
-        text: 'Помилка мережі під час додавання треку SoundCloud.',
-        isError: true,
-      });
-    } finally {
-      setScImporting(false);
-    }
-  };
-
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!guestUser) {
@@ -365,21 +137,7 @@ export function SubmitPoemModal({
       }
       const payload = {
         title: cleanTitle,
-        cycle: cycle.trim(),
         content: cleanContent,
-        note: note.trim() || undefined,
-        workStatus,
-        authorName: authorName.trim() || guestUser.displayName,
-        fontSize,
-        textAlign,
-        lineSpacing,
-        ...(textColor.trim() ? { textColor: textColor.trim() } : {}),
-        ...(backgroundColor.trim() ? { backgroundColor: backgroundColor.trim() } : {}),
-        ...(imageUrl.trim() ? { imageUrl: imageUrl.trim() } : {}),
-        ...(imageUrl.trim() && imagePalette ? { imagePalette } : {}),
-        ...(scTracks.length > 0
-          ? { soundcloudTrack: scTracks[0], soundcloudTracks: scTracks }
-          : {}),
       };
 
       let res = await fetch('/api/poems/submissions', {
@@ -419,20 +177,7 @@ export function SubmitPoemModal({
 
       setMySubmissions((prev) => [data.submission!, ...prev]);
       setTitle('');
-      setCycle('');
       setContent('');
-      setNote('');
-      setWorkStatus('completed');
-      setImageUrl('');
-      setImageUrlDraft('');
-      setImagePalette(null);
-      setScTracks([]);
-      setScUrlDraft('');
-      setBackgroundColor('');
-      setTextColor('');
-      setFontSize('lg');
-      setTextAlign('left');
-      setLineSpacing('relaxed');
       setFeedback({
         text: 'Вірш надіслано на модерацію! Коли автор сайту погодить його, він з’явиться у вкладці «Стрічка віршів».',
       });
@@ -555,7 +300,7 @@ export function SubmitPoemModal({
           {!guestUser ? (
             <div className="py-10 text-center space-y-3 bg-paper dark:bg-night-card rounded-xl p-6">
               <p className="text-sm text-ink-muted dark:text-sandstone">
-                Щоб запропонувати свій вірш, увійдіть через Google.
+                Щоб запропонувати свій вірш, увійдіть на сайт.
               </p>
               <button
                 type="button"
@@ -570,85 +315,29 @@ export function SubmitPoemModal({
             </div>
           ) : activeTab === 'form' ? (
             <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className={LABEL_CLASS}>Назва вірша *</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={200}
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Наприклад: Вечірній вітер"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className={LABEL_CLASS}>Ваш підпис (ім’я або псевдонім)</label>
-                  <input
-                    type="text"
-                    maxLength={80}
-                    value={authorName}
-                    onChange={(e) => setAuthorName(e.target.value)}
-                    placeholder={guestUser.displayName}
-                    className={INPUT_CLASS}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className={LABEL_CLASS}>Цикл або тема (необов’язково)</label>
-                  <input
-                    type="text"
-                    maxLength={160}
-                    value={cycle}
-                    onChange={(e) => setCycle(e.target.value)}
-                    placeholder="Стрічка віршів"
-                    className={INPUT_CLASS}
-                  />
-                </div>
-                <div>
-                  <label className={LABEL_CLASS}>Примітка або епіграф (необов’язково)</label>
-                  <input
-                    type="text"
-                    maxLength={1000}
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder="Рік, присвята або коротка нотатка"
-                    className={INPUT_CLASS}
-                  />
-                </div>
+              <div className="text-xs text-ink-muted dark:text-sandstone bg-paper dark:bg-night-card px-3.5 py-2.5 rounded-xl leading-relaxed space-y-1">
+                <p>
+                  Вкажіть лише назву та текст вірша. Додаткові налаштування (підпис, цикл, оформлення, фото та музику) за потреби додасть адміністратор під час публікації.
+                </p>
+                <p>
+                  Авторство підтягується автоматично:{' '}
+                  <span className="font-semibold text-ink dark:text-cream-soft">
+                    {guestUser.displayName?.trim() || 'Читач'}
+                  </span>
+                </p>
               </div>
 
               <div>
-                <label className={LABEL_CLASS}>Статус твору *</label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setWorkStatus('completed')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      workStatus === 'completed'
-                        ? 'bg-emerald-50 text-emerald-800 dark:bg-night-elevated dark:text-silver font-semibold ring-1 ring-emerald-500/30'
-                        : 'bg-paper dark:bg-night-card text-ink-muted dark:text-sandstone'
-                    }`}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Закінчено</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWorkStatus('in_progress')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      workStatus === 'in_progress'
-                        ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 font-semibold ring-1 ring-amber-500/30'
-                        : 'bg-paper dark:bg-night-card text-ink-muted dark:text-sandstone'
-                    }`}
-                  >
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>У процесі (ще дописується)</span>
-                  </button>
-                </div>
+                <label className={LABEL_CLASS}>Назва вірша *</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="Наприклад: Вечірній вітер"
+                  className={INPUT_CLASS}
+                />
               </div>
 
               <div>
@@ -662,320 +351,13 @@ export function SubmitPoemModal({
                 </div>
                 <textarea
                   required
-                  rows={8}
+                  rows={10}
                   maxLength={50000}
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                   placeholder="Впишіть або вставте текст вірша..."
                   className={`${INPUT_CLASS} leading-relaxed`}
                 />
-              </div>
-
-              {/* Photo & SoundCloud Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {/* Photo Box */}
-                <div className="p-3.5 rounded-xl bg-paper dark:bg-night-card space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink dark:text-cream-soft">
-                      <ImagePlus className="w-4 h-4 text-pine dark:text-silver" />
-                      <span>Фото до вірша</span>
-                    </span>
-                    {imageUrl && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setImageUrl('');
-                          setImagePalette(null);
-                          setImageUrlDraft('');
-                        }}
-                        className="text-[11px] font-medium text-rose-700 dark:text-rose-400 hover:underline cursor-pointer"
-                      >
-                        Прибрати
-                      </button>
-                    )}
-                  </div>
-
-                  {imageUrl ? (
-                    <div className="space-y-2">
-                      <img
-                        src={imageUrl}
-                        alt="Прев’ю фото до вірша"
-                        width={400}
-                        height={128}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-32 object-cover rounded-lg bg-paper-warm dark:bg-night-deep"
-                      />
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        {paletteExtracting ? (
-                          <span className="text-ink-muted dark:text-sandstone">
-                            Визначення палітри...
-                          </span>
-                        ) : imagePalette ? (
-                          <span className="inline-flex items-center gap-1.5 font-mono text-ink-muted dark:text-sandstone">
-                            <span
-                              className="w-4 h-4 rounded shrink-0"
-                              style={{ backgroundColor: imagePalette.background }}
-                            />
-                            <span>{imagePalette.background}</span>
-                          </span>
-                        ) : (
-                          <span className="text-ink-muted dark:text-sandstone">
-                            Фото прикріплено
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          disabled={paletteExtracting}
-                          onClick={() => void extractAndApplyPalette(imageUrl, true)}
-                          className="text-[11px] font-medium text-pine dark:text-silver hover:underline cursor-pointer"
-                        >
-                          Оновити тон
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <label className="btn-editorial-secondary w-full justify-center cursor-pointer text-xs py-1.5">
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>
-                          {photoUploading ? 'Завантаження...' : 'Завантажити фото'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp,image/gif"
-                          onChange={handleUploadPhoto}
-                          disabled={photoUploading}
-                          className="sr-only"
-                        />
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          value={imageUrlDraft}
-                          onChange={(e) => setImageUrlDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleApplyPhotoUrl();
-                            }
-                          }}
-                          placeholder="Або URL фото (https://...)"
-                          className={`${INPUT_SM_CLASS} font-mono flex-1`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleApplyPhotoUrl()}
-                          disabled={!imageUrlDraft.trim()}
-                          className="btn-editorial-secondary py-1.5 px-2.5 text-xs shrink-0"
-                        >
-                          Ок
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* SoundCloud Box */}
-                <div className="p-3.5 rounded-xl bg-paper dark:bg-night-card space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink dark:text-cream-soft">
-                      <Music2 className="w-4 h-4 text-pine dark:text-silver" />
-                      <span>Пісні з SoundCloud</span>
-                      {scTracks.length > 0 && (
-                        <span className="font-mono text-[11px] text-ink-subtle dark:text-stone-warm">
-                          {scTracks.length}/10
-                        </span>
-                      )}
-                    </span>
-                    {scTracks.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setScTracks([])}
-                        className="text-[11px] font-medium text-rose-700 dark:text-rose-400 hover:underline cursor-pointer"
-                      >
-                        {scTracks.length > 1 ? 'Очистити все' : 'Прибрати'}
-                      </button>
-                    )}
-                  </div>
-
-                  {scTracks.length > 0 && (
-                    <div className="space-y-1.5">
-                      {scTracks.map((trackItem, idx) => (
-                        <div
-                          key={`${trackItem.id}-${idx}`}
-                          className="p-2 rounded-lg bg-white dark:bg-night-panel flex items-center gap-2.5"
-                        >
-                          {trackItem.artworkUrl ? (
-                            <img
-                              src={trackItem.artworkUrl}
-                              alt={trackItem.title}
-                              width={36}
-                              height={36}
-                              loading="lazy"
-                              decoding="async"
-                              className="w-9 h-9 rounded-lg object-cover shrink-0 bg-paper-warm dark:bg-night-elevated"
-                            />
-                          ) : (
-                            <div className="w-9 h-9 rounded-lg shrink-0 flex items-center justify-center bg-paper-warm dark:bg-night-elevated text-pine dark:text-silver">
-                              <Music2 className="w-4 h-4" />
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-semibold truncate">{trackItem.title}</p>
-                            <p className="text-[11px] text-ink-muted dark:text-sandstone truncate">
-                              {trackItem.artist}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setScTracks((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            aria-label={`Видалити «${trackItem.title}»`}
-                            className="p-1 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 rounded cursor-pointer shrink-0"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {scTracks.length < 10 && (
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={scUrlDraft}
-                        onChange={(e) => setScUrlDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            void handleImportSoundCloud();
-                          }
-                        }}
-                        placeholder="https://soundcloud.com/..."
-                        className={`${INPUT_SM_CLASS} font-mono flex-1`}
-                      />
-                      <button
-                        type="button"
-                        disabled={scImporting || !scUrlDraft.trim()}
-                        onClick={() => void handleImportSoundCloud()}
-                        className="btn-editorial-secondary py-1.5 px-2.5 text-xs shrink-0"
-                      >
-                        {scImporting ? '...' : scTracks.length > 0 ? 'Ще' : 'Додати'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Compact Typesetting & Palette */}
-              <div className="p-3.5 rounded-xl bg-paper dark:bg-night-card space-y-3">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-ink dark:text-cream-soft">
-                  <Palette className="w-3.5 h-3.5 text-pine dark:text-silver" />
-                  <span>Оформлення картки вірша (необов’язково)</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className={LABEL_CLASS}>Розмір тексту</label>
-                    <select
-                      value={fontSize}
-                      onChange={(e) =>
-                        setFontSize(e.target.value as 'sm' | 'base' | 'lg' | 'xl' | '2xl')
-                      }
-                      className={INPUT_SM_CLASS}
-                    >
-                      <option value="sm">Маленький</option>
-                      <option value="base">Стандартний</option>
-                      <option value="lg">Великий</option>
-                      <option value="xl">Дуже великий</option>
-                      <option value="2xl">Максимальний</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className={LABEL_CLASS}>Вирівнювання</label>
-                    <select
-                      value={textAlign}
-                      onChange={(e) =>
-                        setTextAlign(e.target.value as 'left' | 'center' | 'right')
-                      }
-                      className={INPUT_SM_CLASS}
-                    >
-                      <option value="left">Зліва</option>
-                      <option value="center">По центру</option>
-                      <option value="right">Справа</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className={LABEL_CLASS}>Міжряддя</label>
-                    <select
-                      value={lineSpacing}
-                      onChange={(e) =>
-                        setLineSpacing(
-                          e.target.value as 'tight' | 'normal' | 'relaxed' | 'loose'
-                        )
-                      }
-                      className={INPUT_SM_CLASS}
-                    >
-                      <option value="tight">Щільний</option>
-                      <option value="normal">Звичайний</option>
-                      <option value="relaxed">Просторий</option>
-                      <option value="loose">Вільний</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {imageUrl && imagePalette && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBackgroundColor('');
-                        setTextColor('');
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-all ${
-                        !backgroundColor && !textColor
-                          ? 'bg-paper-sand dark:bg-night-elevated text-ink dark:text-cream-soft shadow-xs'
-                          : 'bg-white dark:bg-night-panel text-ink-muted dark:text-sandstone'
-                      }`}
-                    >
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: imagePalette.background }}
-                      />
-                      <span>З палітри фото</span>
-                    </button>
-                  )}
-                  {POEM_THEME_PRESETS.map((preset) => {
-                    const isActive =
-                      backgroundColor === preset.bg &&
-                      textColor === preset.text &&
-                      !(preset.id === 'default' && imageUrl && imagePalette);
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setBackgroundColor(preset.bg);
-                          setTextColor(preset.text);
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer transition-all ${
-                          isActive
-                            ? 'bg-paper-sand dark:bg-night-elevated text-ink dark:text-cream-soft shadow-xs'
-                            : 'bg-white dark:bg-night-panel text-ink-muted dark:text-sandstone'
-                        }`}
-                      >
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0"
-                          style={{ backgroundColor: preset.bg || '#F5F4EE' }}
-                        />
-                        <span>{preset.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">

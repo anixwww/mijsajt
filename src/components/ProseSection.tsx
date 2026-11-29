@@ -1561,6 +1561,9 @@ export const ProseSection = memo(function ProseSection({
     const workTags = (work.tagIds || [])
       .map((id) => tagMap.get(id))
       .filter((t): t is ProseTag => Boolean(t));
+    const moodboardUrls = (work.moodboardUrls || [])
+      .map((u) => (typeof u === 'string' ? u.trim() : ''))
+      .filter(Boolean);
 
     return (
       <m.article
@@ -1663,6 +1666,66 @@ export const ProseSection = memo(function ProseSection({
                 {work.excerpt}
               </p>
             </button>
+
+            {moodboardUrls.length > 0 && (
+              <div className="mt-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-ink-muted dark:text-sandstone-light">
+                    <FolderOpen className="w-3.5 h-3.5 text-pine dark:text-silver shrink-0" strokeWidth={1.85} />
+                    <span>{work.isCommunity ? 'Обкладинка' : 'Муд-борд твору'}</span>
+                  </span>
+                  <span className="text-[11px] font-mono text-ink-muted dark:text-sandstone-light tabular-nums">
+                    {moodboardUrls.length} {moodboardUrls.length === 1 ? 'фото' : 'фотографій'}
+                  </span>
+                </div>
+                <div
+                  className={`grid gap-2 ${
+                    moodboardUrls.length === 1
+                      ? 'grid-cols-1'
+                      : moodboardUrls.length === 2
+                        ? 'grid-cols-2'
+                        : moodboardUrls.length === 3
+                          ? 'grid-cols-3'
+                          : 'grid-cols-2 sm:grid-cols-4'
+                  }`}
+                >
+                  {moodboardUrls.slice(0, 4).map((url, mIdx) => {
+                    const extraCount = mIdx === 3 ? moodboardUrls.length - 4 : 0;
+                    return (
+                      <button
+                        key={`${url}-${mIdx}`}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLightboxState({
+                            urls: moodboardUrls,
+                            index: mIdx,
+                            alt: `${work.isCommunity ? 'Обкладинка' : 'Муд-борд'}: ${work.title}`,
+                          });
+                        }}
+                        aria-label={`Відкрити фото ${mIdx + 1}: ${work.title}`}
+                        className={`relative group/photo rounded-xl overflow-hidden bg-paper-sand dark:bg-night-card shadow-xs cursor-zoom-in block w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine/50 ${
+                          moodboardUrls.length === 1 ? 'aspect-[16/9]' : 'aspect-[4/3]'
+                        }`}
+                      >
+                        <EditorialImage
+                          src={url}
+                          alt={`${work.isCommunity ? 'Обкладинка' : 'Муд-борд'} фото ${mIdx + 1}: ${work.title}`}
+                          titleFallback={`Фото ${mIdx + 1}`}
+                          aspectClassName="w-full h-full"
+                          className="w-full h-full object-cover group-hover/photo:scale-105 transition-transform duration-300"
+                        />
+                        {extraCount > 0 && (
+                          <span className="absolute inset-0 bg-black/55 text-white text-xs font-mono font-semibold flex items-center justify-center">
+                            +{extraCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Compact Status + Collection / Book Filter Tags */}
             {(work.status || workTags.length > 0) && (
@@ -2317,6 +2380,55 @@ export const ProseSection = memo(function ProseSection({
                 <p className="text-sm text-ink-muted dark:text-sandstone-light leading-relaxed">
                   {currentWeekLeaderProse.excerpt}
                 </p>
+
+                {currentWeekLeaderProse.moodboardUrls && currentWeekLeaderProse.moodboardUrls.length > 0 && (
+                  <div className="pt-1 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted dark:text-sandstone-light">
+                        <FolderOpen className="w-3.5 h-3.5 text-pine dark:text-silver shrink-0" strokeWidth={1.85} />
+                        <span>{currentWeekLeaderProse.isCommunity ? 'Обкладинка' : 'Муд-борд твору'}</span>
+                      </span>
+                      <span className="text-[11px] font-mono text-ink-muted dark:text-sandstone-light tabular-nums">
+                        {currentWeekLeaderProse.moodboardUrls.length}{' '}
+                        {currentWeekLeaderProse.moodboardUrls.length === 1 ? 'фото' : 'фотографій'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {currentWeekLeaderProse.moodboardUrls.slice(0, 4).map((url, mIdx) => {
+                        const extraCount =
+                          mIdx === 3 ? (currentWeekLeaderProse.moodboardUrls?.length || 0) - 4 : 0;
+                        return (
+                          <button
+                            key={`${url}-${mIdx}`}
+                            type="button"
+                            onClick={() =>
+                              setLightboxState({
+                                urls: currentWeekLeaderProse.moodboardUrls || [url],
+                                index: mIdx,
+                                alt: `Обкладинка: ${currentWeekLeaderProse.title}`,
+                              })
+                            }
+                            aria-label={`Відкрити фото ${mIdx + 1}: ${currentWeekLeaderProse.title}`}
+                            className="relative group rounded-xl overflow-hidden aspect-[4/3] bg-paper-sand dark:bg-night-panel shadow-xs cursor-zoom-in block w-full"
+                          >
+                            <EditorialImage
+                              src={url}
+                              alt={`Фото ${mIdx + 1}: ${currentWeekLeaderProse.title}`}
+                              titleFallback={`Фото ${mIdx + 1}`}
+                              aspectClassName="w-full h-full"
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                            {extraCount > 0 && (
+                              <span className="absolute inset-0 bg-black/55 text-white text-xs font-mono font-semibold flex items-center justify-center">
+                                +{extraCount}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <p className="text-xs text-ink-muted dark:text-sandstone-light leading-relaxed pt-1">
                   Наприкінці тижня прозовий твір із найвищою оцінкою зі Стрічки буде автоматично скопійовано та зафіксовано у цьому вікні.

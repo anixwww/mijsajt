@@ -179,10 +179,13 @@ export function sanitizeFilmMeta(raw: unknown): BlogFilmMetaItem | null {
       ? Math.round(runtimeNum)
       : undefined;
 
-  const ratingNum = Number(obj.rating);
+  const ratingNum =
+    obj.rating === null || obj.rating === undefined || obj.rating === ''
+      ? NaN
+      : Number(obj.rating);
   const rating =
-    Number.isFinite(ratingNum) && ratingNum >= 0.5 && ratingNum <= 10
-      ? Math.round(ratingNum * 2) / 2
+    Number.isFinite(ratingNum) && ratingNum >= 0 && ratingNum <= 10
+      ? Math.round((ratingNum > 5 ? ratingNum / 2 : ratingNum) * 10) / 10
       : undefined;
 
   const hasSpoilers = obj.hasSpoilers === true ? true : undefined;
@@ -193,7 +196,7 @@ export function sanitizeFilmMeta(raw: unknown): BlogFilmMetaItem | null {
     !releaseYear &&
     !country &&
     !runtimeMinutes &&
-    !rating &&
+    typeof rating !== 'number' &&
     !verdict &&
     !watchFormat &&
     !hasSpoilers
@@ -209,7 +212,7 @@ export function sanitizeFilmMeta(raw: unknown): BlogFilmMetaItem | null {
     ...(releaseYear ? { releaseYear } : {}),
     ...(country ? { country } : {}),
     ...(runtimeMinutes ? { runtimeMinutes } : {}),
-    ...(rating ? { rating } : {}),
+    ...(typeof rating === 'number' ? { rating } : {}),
     ...(verdict ? { verdict } : {}),
     ...(watchFormat ? { watchFormat } : {}),
     ...(hasSpoilers ? { hasSpoilers } : {}),

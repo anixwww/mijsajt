@@ -771,3 +771,35 @@ test('ensureWeeklyWinnersUpToDate skips weekKeys in dismissedWeeklyPoemKeys and 
   assert.strictEqual(db.weeklyProse.some((w) => w.weekKey === prevWeek.weekKey), false);
 });
 
+test('selectRadioStationRepertoire includes 10 newest plus 10 top-rated tracks (20 total) even when likes are 0 or overlap', async () => {
+  const { selectRadioStationRepertoire } = await import('../src/utils/radioRepertoire.ts');
+  const baseTracks = Array.from({ length: 25 }, (_, i) => ({
+    id: `tr-${String(i + 1).padStart(2, '0')}`,
+    title: `Track ${i + 1}`,
+    artist: 'Artist',
+    soundcloudUrl: `https://soundcloud.com/a/t-${i + 1}`,
+    station: 'indie' as const,
+    order: i,
+    addedAt: new Date(Date.UTC(2026, 0, i + 1)).toISOString(),
+    likesCount: 0,
+  }));
+
+  // Case 1: all 0 likes -> 10 newest (tr-16..tr-25) + 10 from remaining (20 total)
+  const zeroLikesRep = selectRadioStationRepertoire(baseTracks, 'indie');
+  assert.strictEqual(zeroLikesRep.repertoireTracks.length, 20);
+  assert.strictEqual(zeroLikesRep.newestIds.size, 10);
+  assert.strictEqual(zeroLikesRep.topLikedIds.size, 10);
+
+  // Case 2: newest tracks also have top likes -> still 20 distinct tracks (10 newest + 10 top-rated from rest)
+  const withOverlapLikes = baseTracks.map((t, i) => ({
+    ...t,
+    likesCount: i >= 20 ? 50 : i === 2 ? 12 : i === 5 ? 8 : 0,
+  }));
+  const overlapRep = selectRadioStationRepertoire(withOverlapLikes, 'indie');
+  assert.strictEqual(overlapRep.repertoireTracks.length, 20);
+  assert.ok(overlapRep.newestIds.has('tr-25'));
+  assert.ok(overlapRep.topLikedIds.has('tr-03'));
+  assert.ok(overlapRep.topLikedIds.has('tr-06'));
+});
+
+

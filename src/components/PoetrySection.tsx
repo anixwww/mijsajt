@@ -345,13 +345,26 @@ export const PoetrySection = memo(function PoetrySection({
     };
   }, [onSurfaceStyleChange]);
 
-  // Handle deep links (#poetry/:id)
+  // Handle deep links (#poetry/:id or weekly poem)
   useEffect(() => {
     if (!initialPoemId) {
       handledDeepLinkRef.current = null;
       return;
     }
     if (handledDeepLinkRef.current === initialPoemId) return;
+    if (initialPoemId === 'weekly') {
+      handledDeepLinkRef.current = initialPoemId;
+      setPoemSourceTab('weekly');
+      setSelectedWeeklyIndex(0);
+      return;
+    }
+    const weeklyIdx = weeklySorted.findIndex((w) => w.id === initialPoemId);
+    if (weeklyIdx !== -1) {
+      handledDeepLinkRef.current = initialPoemId;
+      setPoemSourceTab('weekly');
+      setSelectedWeeklyIndex(weeklyIdx);
+      return;
+    }
     const targetPoem = poems.find((p) => p.id === initialPoemId);
     if (!targetPoem) return;
     const targetTab: PoemSourceTab = targetPoem.isCommunity ? 'community' : 'author';
@@ -363,7 +376,7 @@ export const PoetrySection = memo(function PoetrySection({
       setPoemSourceTab(targetTab);
       setActiveIndex(idx);
     }
-  }, [initialPoemId, poems, authorPoems, communityPoems, sortBy]);
+  }, [initialPoemId, poems, authorPoems, communityPoems, weeklySorted, sortBy]);
 
   // Reset inline UI state when switching poems
   useEffect(() => {

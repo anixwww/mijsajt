@@ -14,6 +14,7 @@ import {
   saveOfflineCatalog,
   warmOfflineMediaCache,
 } from '../utils/offlineCache.ts';
+import { syncNewSectionCounts } from '../utils/newItemsTracker.ts';
 import {
   loadBlogSection,
   loadPoetrySection,
@@ -43,6 +44,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
   const catalogPromiseRef = useRef<Promise<void> | null>(null);
   const catalogMePromiseRef = useRef<Promise<void> | null>(null);
   const catalogMutationVersionRef = useRef(0);
+  const lastCatalogFetchAtRef = useRef(0);
   const homeShellRef = useRef<HomePayload | null>(homeShell);
   homeShellRef.current = homeShell;
 
@@ -57,11 +59,12 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
     const task = (async () => {
       try {
         const startMutationVersion = catalogMutationVersionRef.current;
-        const response = await fetch('/api/catalog');
+        const response = await fetch('/api/catalog', { cache: 'no-cache' });
         if (!response.ok) {
           throw new Error('Помилка завантаження даних');
         }
         const data: CatalogResponse = await response.json();
+        lastCatalogFetchAtRef.current = Date.now();
         const mutatedDuringFetch = catalogMutationVersionRef.current !== startMutationVersion;
         setCatalog((prev) => {
           if (mutatedDuringFetch && prev) {
@@ -88,6 +91,15 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
           if (typeof data.todayUniqueVisitors === 'number') {
             setTodayUniqueVisitors(data.todayUniqueVisitors);
           }
+        }
+
+        // Update quantitative new-item indicators per section before updating legacy notification key
+        try {
+          const uiState = useUiStore.getState();
+          const nextCounts = syncNewSectionCounts(data, uiState.activeSection);
+          uiState.setNewSectionCounts(nextCounts);
+        } catch {
+          // Ignore storage errors
         }
 
         // Check for newly published works & notify subscribed readers
@@ -320,18 +332,18 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
         window.clearInterval(intervalId);
         intervalId = null;
       }
-      if (checkEnabled()) {
-        intervalId = window.setInterval(() => {
-          if (document.visibilityState === 'hidden') return;
-          if (document.visibilityState === 'visible') {
-            void fetchCatalog();
-          }
-        }, 90000);
-      }
+      const intervalMs = checkEnabled() ? 90000 : 120000;
+      intervalId = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void fetchCatalog();
+        }
+      }, intervalMs);
     };
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && checkEnabled()) {
+      if (document.visibilityState !== 'visible') return;
+      const elapsed = Date.now() - lastCatalogFetchAtRef.current;
+      if (checkEnabled() || elapsed >= 45000) {
         void fetchCatalog();
       }
     };
@@ -399,7 +411,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
         }
       });
 
-      fetch('/api/home')
+      fetch('/api/home', { cache: 'no-cache' })
         .then((res) => (res.ok ? (res.json() as Promise<HomePayload>) : Promise.reject()))
         .then((data) => {
           if (cancelled) return;

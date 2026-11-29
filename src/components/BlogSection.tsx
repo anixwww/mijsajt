@@ -1890,7 +1890,7 @@ export const BlogSection = memo(function BlogSection({
                             </p>
                             <p className="font-mono font-semibold text-[#B45309] dark:text-[#FDE68A] inline-flex items-center gap-1 tabular-nums">
                               <Star className="w-3.5 h-3.5 fill-[#FACC15] text-[#FACC15]" />
-                              <span>{activeEntry.filmMeta.rating.toFixed(1)} / 10</span>
+                              <span>{activeEntry.filmMeta.rating.toFixed(1)} / 5</span>
                             </p>
                           </div>
                         )}

@@ -1297,7 +1297,10 @@ export const StudioWorksTab = memo(function StudioWorksTab({
           releaseYear: pubBlogReleaseYear ? Number(pubBlogReleaseYear) : undefined,
           country: pubBlogCountry,
           runtimeMinutes: pubBlogRuntimeMinutes ? Number(pubBlogRuntimeMinutes) : undefined,
-          rating: pubBlogRating ? Number(pubBlogRating) : undefined,
+          rating:
+            pubBlogRating.trim() !== ''
+              ? Math.max(0, Math.min(5, Math.round(Number(pubBlogRating) * 10) / 10))
+              : undefined,
           watchFormat: pubBlogWatchFormat,
           verdict: pubBlogVerdict,
           hasSpoilers: pubBlogHasSpoilers,
@@ -3836,17 +3839,17 @@ export const StudioWorksTab = memo(function StudioWorksTab({
                     />
                   </div>
                   <div>
-                    <label className={STUDIO_LABEL_CLASS}>Оцінка БДК (0.5 – 10)</label>
+                    <label className={STUDIO_LABEL_CLASS}>Оцінка БДК (0 – 5)</label>
                     <div className="relative">
                       <Star className="w-3.5 h-3.5 text-[#EAB308] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="number"
-                        min={0.5}
-                        max={10}
-                        step={0.5}
+                        min={0}
+                        max={5}
+                        step={0.1}
                         value={pubBlogRating}
                         onChange={(e) => setPubBlogRating(e.target.value)}
-                        placeholder="9.0"
+                        placeholder="4.5"
                         className={`${STUDIO_INPUT_SM_CLASS} pl-8 font-mono tabular-nums`}
                       />
                     </div>

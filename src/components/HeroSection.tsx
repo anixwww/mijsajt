@@ -5,7 +5,7 @@ import {
   Trophy,
   User,
 } from 'lucide-react';
-import { m } from 'motion/react';
+import { AnimatePresence, m } from 'motion/react';
 import {
   lazy,
   memo,
@@ -22,6 +22,7 @@ import type {
   SocialLinkItem,
 } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
+import { useUiStore } from '../store/useUiStore.ts';
 import { CosmicHeadphonesIcon } from './CosmicHeadphonesIcon.tsx';
 import { EditorialImage } from './EditorialImage.tsx';
 import type { HeroModalKind } from './HeroActionModals.tsx';
@@ -67,6 +68,7 @@ interface HeroSectionProps {
   siteFeedbackItems?: FeedbackRecord[];
   onSiteFeedbackItemsChange?: (items: FeedbackRecord[]) => void;
   unreadFeedbackRepliesCount?: number;
+  unreadDonationsCount?: number;
   onFeedbackRepliesMarkedRead?: () => void;
   isAdmin: boolean;
   getAdminToken: () => Promise<string | null>;
@@ -74,6 +76,7 @@ interface HeroSectionProps {
   onToggleRadio: () => void;
   isRadioPlaying?: boolean;
   showcaseNode?: ReactNode;
+  renderShowcase?: (quickActionsNode: ReactNode) => ReactNode;
   onOpenLeaderboard: () => void;
   onOpenChat: () => void;
   onOpenRadio: () => void;
@@ -264,6 +267,7 @@ export const HeroSection = memo(function HeroSection({
   siteFeedbackItems,
   onSiteFeedbackItemsChange,
   unreadFeedbackRepliesCount = 0,
+  unreadDonationsCount = 0,
   onFeedbackRepliesMarkedRead,
   isAdmin,
   getAdminToken,
@@ -271,6 +275,7 @@ export const HeroSection = memo(function HeroSection({
   onToggleRadio,
   isRadioPlaying = false,
   showcaseNode,
+  renderShowcase,
   onOpenLeaderboard,
   onOpenChat,
   onOpenRadio,
@@ -280,6 +285,8 @@ export const HeroSection = memo(function HeroSection({
   const [activeModal, setActiveModal] = useState<HeroModalKind | null>(null);
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false);
   const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, true>>({});
+  const latestGhostMessage = useUiStore((s) => s.latestGhostMessage);
+  const setLatestGhostMessage = useUiStore((s) => s.setLatestGhostMessage);
 
   const galleryPhotos = useMemo(() => {
     const raw = (authorPhotos && authorPhotos.length > 0 ? authorPhotos : [authorPhotoUrl])
@@ -345,9 +352,17 @@ export const HeroSection = memo(function HeroSection({
           onClick={onOpenLeaderboard}
           aria-label="Рейтинг активності та донатерів"
           title="Рейтинг активності та донатерів"
-          className="touch-surface inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-xl bg-paper-sand dark:bg-night-card text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-paper-stone dark:hover:bg-night-elevated transition-all cursor-pointer shadow-xs shrink-0"
+          className="touch-surface relative inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-xl bg-paper-sand dark:bg-night-card text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-paper-stone dark:hover:bg-night-elevated transition-all cursor-pointer shadow-xs shrink-0"
         >
           <Trophy className="w-[18px] h-[18px]" strokeWidth={1.9} />
+          {isAdmin && unreadDonationsCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-xs animate-bounce"
+            >
+              {unreadDonationsCount}
+            </span>
+          )}
         </button>
         <div className="relative inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl">
           <button
@@ -510,10 +525,12 @@ export const HeroSection = memo(function HeroSection({
               </button>
             )}
 
+          <div className="relative">
             <button
               type="button"
               onClick={() => {
                 trackClick('header:chat', 'Кнопка глобального чату', 'section');
+                setLatestGhostMessage(null);
                 onOpenChat();
               }}
               aria-label={hasUnreadReply ? "Глобальний чат (є нові відповіді)" : "Глобальний чат спільноти"}
@@ -623,6 +640,39 @@ export const HeroSection = memo(function HeroSection({
               )}
             </button>
 
+            <AnimatePresence>
+              {latestGhostMessage && (
+                <m.div
+                  key={`ghost-${latestGhostMessage.id}`}
+                  initial={{ opacity: 0, y: -6, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -4, scale: 0.95 }}
+                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute right-0 top-full mt-2.5 z-50 w-64 rounded-2xl bg-night-panel/95 border border-emerald-500/30 shadow-[0_16px_36px_-12px_rgba(0,0,0,0.7)] p-3 text-left backdrop-blur-md"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLatestGhostMessage(null);
+                      onOpenChat();
+                    }}
+                    className="w-full space-y-1 text-left cursor-pointer group/ghost"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-emerald-400 truncate">
+                        {latestGhostMessage.authorName}
+                      </span>
+                      <span className="text-[10px] text-paper/50">щойно</span>
+                    </div>
+                    <p className="text-xs text-paper/90 line-clamp-2 group-hover/ghost:underline">
+                      «{latestGhostMessage.text}»
+                    </p>
+                  </button>
+                </m.div>
+              )}
+            </AnimatePresence>
+          </div>
+
             <button
               type="button"
               onClick={onOpenAuthModal}
@@ -676,6 +726,8 @@ export const HeroSection = memo(function HeroSection({
               siteFeedbackItems={siteFeedbackItems}
               onSiteFeedbackItemsChange={onSiteFeedbackItemsChange}
               unreadFeedbackRepliesCount={unreadFeedbackRepliesCount}
+              unreadDonationsCount={unreadDonationsCount}
+              isAdmin={isAdmin}
               onFeedbackRepliesMarkedRead={onFeedbackRepliesMarkedRead}
               onOpenLeaderboard={onOpenLeaderboard}
               initialMenuOpen={pendingMenuOpen}
@@ -717,21 +769,23 @@ export const HeroSection = memo(function HeroSection({
             firstPhotoElement
           )}
         </m.div>
+      </div>
 
-        {/* Homepage Quick Actions: About Me, Contact Author, Monobank Support & Interviews */}
-        <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pb-6 sm:pb-8 flex flex-col items-center text-center">
+      {/* Home Repeaters, Quick Actions, Store Highlights & Latest Feedback */}
+      {(() => {
+        const quickActionsNode = (
           <m.div
             initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.42, delay: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-2xl mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-left"
+            className="w-full max-w-2xl mx-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-left"
           >
             {(
               [
                 { key: 'about', label: homeActionAboutTitle },
-                { key: 'contact', label: homeActionContactTitle },
-                { key: 'monobank', label: homeActionMonobankTitle },
                 { key: 'interviews', label: homeActionInterviewsTitle },
+                { key: 'monobank', label: homeActionMonobankTitle },
+                { key: 'contact', label: homeActionContactTitle },
               ] as const
             ).map(({ key, label }) => (
               <button
@@ -751,16 +805,28 @@ export const HeroSection = memo(function HeroSection({
               </button>
             ))}
           </m.div>
-        </div>
-      </div>
+        );
 
-      {/* Home Repeaters, Store Highlights & Latest Feedback */}
-      {showcaseNode ?? (
-        <footer
-          className="relative z-10 w-full max-w-5xl mx-auto px-4 sm:px-6 pb-24 sm:pb-28 pt-4"
-          aria-hidden="true"
-        />
-      )}
+        if (renderShowcase) {
+          return renderShowcase(quickActionsNode);
+        }
+        if (showcaseNode) {
+          return (
+            <>
+              {showcaseNode}
+              <div className="relative z-10 w-full max-w-4xl mx-auto px-4 sm:px-6 pb-6 sm:pb-8">
+                {quickActionsNode}
+              </div>
+            </>
+          );
+        }
+        return (
+          <footer
+            className="relative z-10 w-full max-w-5xl mx-auto px-4 sm:px-6 pb-24 sm:pb-28 pt-6"
+            aria-hidden="true"
+          />
+        );
+      })()}
 
       {activeModal && (
         <Suspense fallback={null}>

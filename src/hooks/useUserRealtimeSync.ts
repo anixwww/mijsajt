@@ -105,6 +105,29 @@ export function useUserRealtimeSync({
           return msgTime > lastReadTime;
         });
         setHasUnreadReply(hasUnread);
+
+        // Ghost message preview for any new incoming message when chat is closed
+        if (list.length > 0 && !chatOpen) {
+          const sorted = [...list].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          const latest = sorted[0];
+          if (latest && !ownUids.has(latest.authorUid)) {
+            const seenGhostId = sessionStorage.getItem('dankiv_seen_ghost_msg_id');
+            if (latest.id !== seenGhostId) {
+              sessionStorage.setItem('dankiv_seen_ghost_msg_id', latest.id);
+              useUiStore.getState().setLatestGhostMessage({
+                authorName: latest.authorName || 'Читач',
+                text: latest.text,
+                id: latest.id,
+              });
+              window.setTimeout(() => {
+                const current = useUiStore.getState().latestGhostMessage;
+                if (current?.id === latest.id) {
+                  useUiStore.getState().setLatestGhostMessage(null);
+                }
+              }, 7500);
+            }
+          }
+        }
       };
 
       const startFallbackPoll = () => {
@@ -285,6 +308,66 @@ export function useUserRealtimeSync({
     [mySiteFeedback]
   );
 
+  const isAdmin = useAuthStore((s) => s.isAdmin);
+  const setAdminDonationNotification = useUiStore((s) => s.setAdminDonationNotification);
+  const setUnreadDonationsCount = useUiStore((s) => s.setUnreadDonationsCount);
+  const unreadDonationsCount = useUiStore((s) => s.unreadDonationsCount);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setUnreadDonationsCount(0);
+      return;
+    }
+    let active = true;
+
+    const checkDonations = async () => {
+      try {
+        const res = await fetch('/api/leaderboard', { cache: 'no-store' });
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as { donors?: Array<{ id: string; displayName: string; amountUah: number }> };
+        if (!active || !Array.isArray(data.donors) || data.donors.length === 0) return;
+
+        const latest = data.donors[0];
+        const lastSeenId = localStorage.getItem('dankiv_last_seen_donation_id');
+
+        if (!lastSeenId) {
+          localStorage.setItem('dankiv_last_seen_donation_id', latest.id);
+          return;
+        }
+
+        if (latest.id !== lastSeenId) {
+          let unreadCount = 0;
+          for (const d of data.donors) {
+            if (d.id === lastSeenId) break;
+            unreadCount++;
+          }
+          if (unreadCount > 0) {
+            setUnreadDonationsCount(unreadCount);
+            setAdminDonationNotification({
+              donorName: latest.displayName,
+              amountUah: latest.amountUah,
+            });
+            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+              try {
+                new Notification('Новий донат! ☕', {
+                  body: `${latest.displayName} підтримав(ла) проєкт на ${latest.amountUah} ₴`,
+                  icon: '/pwa-192x192.png',
+                });
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+    };
+
+    void checkDonations();
+    const interval = window.setInterval(checkDonations, 25000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [isAdmin, setAdminDonationNotification, setUnreadDonationsCount]);
+
   useEffect(() => {
     if (!guestUser?.uid) return;
     const sendHeartbeat = async () => {
@@ -359,6 +442,7 @@ export function useUserRealtimeSync({
 
   return {
     unreadFeedbackRepliesCount,
+    unreadDonationsCount,
     handleOpenChatModal,
   };
 }

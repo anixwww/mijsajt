@@ -173,6 +173,11 @@ interface CatalogState {
   setWeeklySelectionsInCatalog: (selections: WeeklyMusicSelection[]) => void;
   removeWeeklyPoem: (id: string) => void;
   removeWeeklyProse: (id: string) => void;
+  removeReviewFromCatalog: (
+    targetType: 'poem' | 'prose' | 'product',
+    targetId: string,
+    reviewId: string
+  ) => void;
 }
 
 const initialHomeShell = readCachedHomeShell();
@@ -258,6 +263,23 @@ export const useCatalogStore = create<CatalogState>((set) => ({
           ? {
               ...state.catalog,
               poems: state.catalog.poems.map((p) => (p.id === updatedPoem.id ? updatedPoem : p)),
+              ...(Array.isArray(state.catalog.recentFeedback)
+                ? {
+                    recentFeedback: state.catalog.recentFeedback
+                      .filter(
+                        (fb) =>
+                          fb.targetType !== 'poem' ||
+                          fb.targetId !== updatedPoem.id ||
+                          !fb.comment?.trim() ||
+                          updatedPoem.reviews.some((r) => r.id === fb.id)
+                      )
+                      .map((fb) => {
+                        if (fb.targetType !== 'poem' || fb.targetId !== updatedPoem.id) return fb;
+                        const match = updatedPoem.reviews.find((r) => r.id === fb.id);
+                        return match ? { ...fb, comment: match.comment } : fb;
+                      }),
+                  }
+                : {}),
             }
           : state.catalog,
       };
@@ -283,6 +305,23 @@ export const useCatalogStore = create<CatalogState>((set) => ({
           ? {
               ...state.catalog,
               prose: state.catalog.prose.map((w) => (w.id === updatedProse.id ? updatedProse : w)),
+              ...(Array.isArray(state.catalog.recentFeedback)
+                ? {
+                    recentFeedback: state.catalog.recentFeedback
+                      .filter(
+                        (fb) =>
+                          fb.targetType !== 'prose' ||
+                          fb.targetId !== updatedProse.id ||
+                          !fb.comment?.trim() ||
+                          updatedProse.reviews.some((r) => r.id === fb.id)
+                      )
+                      .map((fb) => {
+                        if (fb.targetType !== 'prose' || fb.targetId !== updatedProse.id) return fb;
+                        const match = updatedProse.reviews.find((r) => r.id === fb.id);
+                        return match ? { ...fb, comment: match.comment } : fb;
+                      }),
+                  }
+                : {}),
             }
           : state.catalog,
       };
@@ -319,6 +358,23 @@ export const useCatalogStore = create<CatalogState>((set) => ({
               products: state.catalog.products.map((prod) =>
                 prod.id === updatedProduct.id ? updatedProduct : prod
               ),
+              ...(Array.isArray(state.catalog.recentFeedback)
+                ? {
+                    recentFeedback: state.catalog.recentFeedback
+                      .filter(
+                        (fb) =>
+                          fb.targetType !== 'product' ||
+                          fb.targetId !== updatedProduct.id ||
+                          !fb.comment?.trim() ||
+                          updatedProduct.reviews.some((r) => r.id === fb.id)
+                      )
+                      .map((fb) => {
+                        if (fb.targetType !== 'product' || fb.targetId !== updatedProduct.id) return fb;
+                        const match = updatedProduct.reviews.find((r) => r.id === fb.id);
+                        return match ? { ...fb, comment: match.comment } : fb;
+                      }),
+                  }
+                : {}),
             }
           : state.catalog,
       };
@@ -417,4 +473,42 @@ export const useCatalogStore = create<CatalogState>((set) => ({
           }
         : state.catalog,
     })),
+  removeReviewFromCatalog: (targetType, targetId, reviewId) =>
+    set((state) => {
+      if (!state.catalog) return {};
+      return {
+        catalog: {
+          ...state.catalog,
+          poems:
+            targetType === 'poem'
+              ? state.catalog.poems.map((p) =>
+                  p.id === targetId
+                    ? { ...p, reviews: p.reviews.filter((r) => r.id !== reviewId) }
+                    : p
+                )
+              : state.catalog.poems,
+          prose:
+            targetType === 'prose'
+              ? state.catalog.prose.map((w) =>
+                  w.id === targetId
+                    ? { ...w, reviews: w.reviews.filter((r) => r.id !== reviewId) }
+                    : w
+                )
+              : state.catalog.prose,
+          products:
+            targetType === 'product'
+              ? state.catalog.products.map((prod) =>
+                  prod.id === targetId
+                    ? { ...prod, reviews: prod.reviews.filter((r) => r.id !== reviewId) }
+                    : prod
+                )
+              : state.catalog.products,
+          ...(Array.isArray(state.catalog.recentFeedback)
+            ? {
+                recentFeedback: state.catalog.recentFeedback.filter((fb) => fb.id !== reviewId),
+              }
+            : {}),
+        },
+      };
+    }),
 }));

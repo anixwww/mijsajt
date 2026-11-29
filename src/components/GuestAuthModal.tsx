@@ -91,11 +91,7 @@ interface UserWorkEditDraft {
   kind: 'poem' | 'prose';
   id: string;
   title: string;
-  subtitle: string;
-  noteOrSlogan: string;
-  excerpt: string;
   content: string;
-  workStatus: ProseStatus;
 }
 
 const BRIDGE_SUCCESS_TYPE = 'dankiv-google-auth-bridge-success';
@@ -565,11 +561,7 @@ export const GuestAuthModal = memo(function GuestAuthModal({
       kind: 'poem',
       id: sub.id,
       title: sub.title,
-      subtitle: sub.cycle || '',
-      noteOrSlogan: sub.note || '',
-      excerpt: '',
       content: sub.content,
-      workStatus: sub.workStatus || 'completed',
     });
   }, []);
 
@@ -580,11 +572,7 @@ export const GuestAuthModal = memo(function GuestAuthModal({
       kind: 'prose',
       id: sub.id,
       title: sub.title,
-      subtitle: sub.genre || 'Оповідання',
-      noteOrSlogan: sub.slogan || '',
-      excerpt: sub.excerpt || '',
       content: sub.content,
-      workStatus: sub.workStatus || 'completed',
     });
   }, []);
 
@@ -1226,23 +1214,10 @@ export const GuestAuthModal = memo(function GuestAuthModal({
         editDraft.kind === 'poem'
           ? `/api/poems/submissions/${encodeURIComponent(editDraft.id)}`
           : `/api/prose/submissions/${encodeURIComponent(editDraft.id)}`;
-      const bodyPayload =
-        editDraft.kind === 'poem'
-          ? {
-              title: cleanTitle,
-              cycle: editDraft.subtitle.trim(),
-              note: editDraft.noteOrSlogan.trim() || null,
-              content: cleanContent,
-              workStatus: editDraft.workStatus,
-            }
-          : {
-              title: cleanTitle,
-              genre: editDraft.subtitle.trim() || 'Оповідання',
-              slogan: editDraft.noteOrSlogan.trim() || null,
-              excerpt: editDraft.excerpt.trim() || null,
-              content: cleanContent,
-              workStatus: editDraft.workStatus,
-            };
+      const bodyPayload = {
+        title: cleanTitle,
+        content: cleanContent,
+      };
 
       let res = await fetch(url, {
         method: 'PUT',
@@ -1789,11 +1764,6 @@ export const GuestAuthModal = memo(function GuestAuthModal({
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-ink-muted dark:text-sandstone leading-relaxed">
-                          {guestUser.hasPin
-                            ? 'Вхід на цьому пристрої за 6-значним кодом без повторного логіну в Google.'
-                            : 'Входьте на цьому пристрої за 6 цифрами без повторного вибору акаунту.'}
-                        </p>
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
@@ -2023,114 +1993,28 @@ export const GuestAuthModal = memo(function GuestAuthModal({
                               Після збереження правок твір знову надійде на підтвердження адміністратору (і тимчасово не показуватиметься на сайті до схвалення).
                             </p>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              <div>
-                                <label className="block text-[11px] font-medium text-ink-muted dark:text-parchment mb-1">
-                                  Назва *
-                                </label>
-                                <input
-                                  type="text"
-                                  required
-                                  maxLength={240}
-                                  value={editDraft.title}
-                                  onChange={(e) =>
-                                    setEditDraft({ ...editDraft, title: e.target.value })
-                                  }
-                                  className="w-full bg-paper-warm dark:bg-night-lift rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:bg-white dark:focus:bg-night-elevated"
-                                />
-                              </div>
-                              <div>
-                                <label className="block text-[11px] font-medium text-ink-muted dark:text-parchment mb-1">
-                                  {editDraft.kind === 'poem' ? 'Цикл / тема' : 'Жанр'}
-                                </label>
-                                <input
-                                  type="text"
-                                  maxLength={160}
-                                  value={editDraft.subtitle}
-                                  onChange={(e) =>
-                                    setEditDraft({ ...editDraft, subtitle: e.target.value })
-                                  }
-                                  className="w-full bg-paper-warm dark:bg-night-lift rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:bg-white dark:focus:bg-night-elevated"
-                                />
-                              </div>
-                            </div>
-
                             <div>
                               <label className="block text-[11px] font-medium text-ink-muted dark:text-parchment mb-1">
-                                Статус твору
-                              </label>
-                              <div className="flex flex-wrap gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEditDraft({ ...editDraft, workStatus: 'completed' })
-                                  }
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
-                                    editDraft.workStatus === 'completed'
-                                      ? 'bg-emerald-50 text-emerald-800 dark:bg-night-elevated dark:text-silver font-semibold'
-                                      : 'bg-paper-warm dark:bg-night-lift text-ink-muted dark:text-parchment'
-                                  }`}
-                                >
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  <span>Закінчено</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEditDraft({ ...editDraft, workStatus: 'in_progress' })
-                                  }
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer ${
-                                    editDraft.workStatus === 'in_progress'
-                                      ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 font-semibold'
-                                      : 'bg-paper-warm dark:bg-night-lift text-ink-muted dark:text-parchment'
-                                  }`}
-                                >
-                                  <Clock className="w-3 h-3" />
-                                  <span>У процесі</span>
-                                </button>
-                              </div>
-                            </div>
-
-                            <div>
-                              <label className="block text-[11px] font-medium text-ink-muted dark:text-parchment mb-1">
-                                {editDraft.kind === 'poem'
-                                  ? 'Примітка або епіграф'
-                                  : 'Слоган або епіграф'}
+                                Назва *
                               </label>
                               <input
                                 type="text"
-                                maxLength={500}
-                                value={editDraft.noteOrSlogan}
+                                required
+                                maxLength={editDraft.kind === 'poem' ? 200 : 240}
+                                value={editDraft.title}
                                 onChange={(e) =>
-                                  setEditDraft({ ...editDraft, noteOrSlogan: e.target.value })
+                                  setEditDraft({ ...editDraft, title: e.target.value })
                                 }
                                 className="w-full bg-paper-warm dark:bg-night-lift rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:bg-white dark:focus:bg-night-elevated"
                               />
                             </div>
-
-                            {editDraft.kind === 'prose' && (
-                              <div>
-                                <label className="block text-[11px] font-medium text-ink-muted dark:text-parchment mb-1">
-                                  Короткий опис для картки
-                                </label>
-                                <textarea
-                                  rows={2}
-                                  maxLength={2000}
-                                  value={editDraft.excerpt}
-                                  onChange={(e) =>
-                                    setEditDraft({ ...editDraft, excerpt: e.target.value })
-                                  }
-                                  className="w-full bg-paper-warm dark:bg-night-lift rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:bg-white dark:focus:bg-night-elevated"
-                                />
-                              </div>
-                            )}
 
                             <div>
                               <label className="block text-[11px] font-medium text-ink-muted dark:text-parchment mb-1">
                                 Текст * (відступи й перенесення зберігаються)
                               </label>
                               <textarea
-                                rows={7}
+                                rows={8}
                                 required
                                 maxLength={editDraft.kind === 'poem' ? 50000 : 250000}
                                 value={editDraft.content}

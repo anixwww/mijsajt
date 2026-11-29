@@ -3142,12 +3142,34 @@ export async function deleteSingleReviewInFirestore(
 ): Promise<boolean> {
   markReviewDeletedInFirestoreSync(reviewId);
   const urls = getBaseUrls();
-  const safeId = sanitizeId(reviewId);
-  if (!urls || !safeId || !adminToken) return false;
+  const trimmedId = reviewId.trim();
+  const safeId = sanitizeId(trimmedId);
+  if (!urls || !trimmedId || !adminToken) return false;
 
-  const docPath = `${urls.docRoot}/reviews/${safeId}`;
+  const deleteTargets = new Set<string>();
+  if (safeId) {
+    deleteTargets.add(`${urls.docRoot}/reviews/${safeId}`);
+  }
+
   try {
-    const res = await commitWritesDetailed([{ delete: docPath }], adminToken);
+    const listRes = await fetchFsList('reviews', adminToken);
+    if (listRes.ok) {
+      for (const doc of listRes.docs) {
+        const { id: docId, data } = fromFsDocument(doc);
+        const fieldId = typeof data.id === 'string' ? data.id.trim() : '';
+        if (docId === trimmedId || fieldId === trimmedId || (safeId && (docId === safeId || fieldId === safeId))) {
+          deleteTargets.add(doc.name);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal fallback to direct docPath delete
+  }
+
+  if (deleteTargets.size === 0) return true;
+  try {
+    const writes: CommitWrite[] = Array.from(deleteTargets).map((name) => ({ delete: name }));
+    const res = await commitWritesDetailed(writes, adminToken);
     return res.ok;
   } catch {
     return false;

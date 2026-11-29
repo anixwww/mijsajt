@@ -168,9 +168,6 @@ export function TelegramVerifyModal({
 
   const channelUrl = subscription.channelUrl || challenge?.channelUrl || 'https://t.me/andriidankiv';
   const channelLabel = subscription.channelLabel || challenge?.channelLabel || '@andriidankiv';
-  const subscriberHandle = subscription.telegramUser?.username
-    ? `@${subscription.telegramUser.username}`
-    : subscription.telegramUser?.firstName || 'Підписник';
 
   return (
     <m.div
@@ -217,14 +214,12 @@ export function TelegramVerifyModal({
 
         <div className="p-5 space-y-3.5">
           {subscription.subscribed ? (
-            <div className="p-4 rounded-xl bg-[#ECF3EE] dark:bg-night-card space-y-1.5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-pine-deep dark:text-silver">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Підписку підтверджено</span>
-              </div>
-              <p className="text-xs text-[#344038] dark:text-[#D4D4D4]">
-                {subscriberHandle} · знижка −{discountPercent}% активна
-              </p>
+            <div className="p-4 rounded-xl bg-[#ECF3EE] dark:bg-night-card flex items-center gap-2 text-sm font-semibold text-ink dark:text-cream-soft">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span>
+                Знижка -{discountPercent}%:{' '}
+                <span className="text-emerald-600 dark:text-emerald-400">активна</span>
+              </span>
             </div>
           ) : loadingChallenge ? (
             <div className="py-6 text-center text-xs text-ink-muted dark:text-sandstone">

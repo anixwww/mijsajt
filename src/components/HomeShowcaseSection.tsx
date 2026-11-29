@@ -34,6 +34,7 @@ import {
   type PurchasedAccess,
   type SectionId,
   type StoreProduct,
+  type WeeklyPoemWinner,
 } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
 import { extractBlogFilmMeta, stripBlogMediaTokens } from '../utils/blogMedia.ts';
@@ -45,6 +46,7 @@ import { UserRankBadges } from './UserRankBadges.tsx';
 
 interface HomeShowcaseSectionProps {
   poems: Poem[];
+  weeklyPoems?: WeeklyPoemWinner[];
   prose: ProseWork[];
   proseTags?: ProseTag[];
   blog: BlogPost[];
@@ -61,6 +63,7 @@ interface HomeShowcaseSectionProps {
   onOpenProduct: (productId: string) => void;
   onAddToCart: (productId: string) => void;
   onOpenLibrary: () => void;
+  quickActionsNode?: ReactNode;
 }
 
 type FeedbackFilter = 'all' | 'poem' | 'prose' | 'product';
@@ -259,7 +262,7 @@ function FeedbackAvatar({ photoUrl, name }: { photoUrl?: string; name: string })
 interface VitrineSlide {
   id: string;
   meta?: ReactNode | ((hasCustomText: boolean) => ReactNode);
-  metaPosition?: 'top' | 'bottom';
+  metaPosition?: 'top' | 'below-title' | 'bottom';
   title: string;
   body?: string;
   preserveLines?: boolean;
@@ -526,18 +529,20 @@ function WorkGlassVitrine({
                 }`}
               >
                 <div className="min-w-0 flex-1 space-y-1">
-                  {renderedMeta && activeSlide.metaPosition !== 'bottom' && (
-                    <div
-                      style={hasCustomText ? { color: customTextColor } : undefined}
-                      className={`flex items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums ${
-                        hasCustomText ? '' : 'text-ink-muted dark:text-parchment'
-                      } ${
-                        activeSlide.smoothScrollBody ? 'flex-nowrap min-w-0 overflow-hidden' : 'flex-wrap'
-                      }`}
-                    >
-                      {renderedMeta}
-                    </div>
-                  )}
+                  {renderedMeta &&
+                    activeSlide.metaPosition !== 'below-title' &&
+                    activeSlide.metaPosition !== 'bottom' && (
+                      <div
+                        style={hasCustomText ? { color: customTextColor } : undefined}
+                        className={`flex items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums ${
+                          hasCustomText ? '' : 'text-ink-muted dark:text-parchment'
+                        } ${
+                          activeSlide.smoothScrollBody ? 'flex-nowrap min-w-0 overflow-hidden' : 'flex-wrap'
+                        }`}
+                      >
+                        {renderedMeta}
+                      </div>
+                    )}
 
                   <h3
                     style={customTextColor ? { color: customTextColor } : undefined}
@@ -551,6 +556,17 @@ function WorkGlassVitrine({
                   >
                     {activeSlide.title}
                   </h3>
+
+                  {renderedMeta && activeSlide.metaPosition === 'below-title' && (
+                    <div
+                      style={hasCustomText ? { color: customTextColor } : undefined}
+                      className={`flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] tabular-nums ${
+                        hasCustomText ? '' : 'text-ink-muted dark:text-parchment'
+                      }`}
+                    >
+                      {renderedMeta}
+                    </div>
+                  )}
 
                   {activeSlide.body &&
                     (activeSlide.smoothScrollBody ? (
@@ -620,7 +636,9 @@ function WorkGlassVitrine({
                     ) : (
                       <p
                         style={customTextColor ? { color: customTextColor, opacity: 0.9 } : undefined}
-                        className={`text-[13px] leading-relaxed line-clamp-2 ${
+                        className={`text-[13px] leading-relaxed ${
+                          activeSlide.metaPosition === 'below-title' ? 'line-clamp-1' : 'line-clamp-2'
+                        } ${
                           customTextColor ? '' : 'text-[#444440] dark:text-parchment'
                         } ${
                           activeSlide.preserveLines ? 'font-serif italic whitespace-pre-wrap' : ''
@@ -724,6 +742,7 @@ function WorkGlassVitrine({
 
 export const HomeShowcaseSection = memo(function HomeShowcaseSection({
   poems,
+  weeklyPoems = [],
   prose,
   proseTags = [],
   blog,
@@ -738,6 +757,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
   onOpenProse,
   onOpenBlog,
   onOpenProduct,
+  quickActionsNode,
 }: HomeShowcaseSectionProps) {
   const prefersReducedMotion = useReducedMotion();
   const repeatersConfig = useMemo(
@@ -745,17 +765,32 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
     [homeRepeaters]
   );
 
-  // Ретранслятор віршів: чергує адмінські (авторські) твори та вірші користувачів
-  const selectedPoems = useMemo(() => {
-    const adminPoems = poems.filter((p) => !p.isCommunity);
-    const userPoems = poems.filter((p) => Boolean(p.isCommunity));
-    if (adminPoems.length > 0 && userPoems.length > 0) {
-      const interleaved = interleaveAdminAndUserWorks(poems, (p) => Boolean(p.isCommunity));
-      return interleaved.slice(0, Math.max(repeatersConfig.poemLimit, 6));
+  // Ретранслятор віршів: по колу чергує найновіший вірш адміна та «Вірш тижня»
+  const newestAdminPoem = useMemo(
+    () => poems.find((p) => !p.isCommunity) ?? null,
+    [poems]
+  );
+
+  const weeklyPoemEntry = useMemo(() => {
+    const weeklySorted = [...weeklyPoems].sort((a, b) =>
+      b.periodStart.localeCompare(a.periodStart)
+    );
+    if (weeklySorted.length > 0) {
+      return { kind: 'winner' as const, winner: weeklySorted[0] };
     }
-    if (adminPoems.length > 0) return [adminPoems[0]];
-    return userPoems.length > 0 ? [userPoems[0]] : [];
-  }, [poems, repeatersConfig.poemLimit]);
+    const ratedCommunity = poems.filter((p) => Boolean(p.isCommunity) && p.ratingCount > 0);
+    if (ratedCommunity.length === 0) return null;
+    const leader = [...ratedCommunity].sort((a, b) => {
+      const avgDiff = (b.ratingAverage || 0) - (a.ratingAverage || 0);
+      if (Math.abs(avgDiff) > 0.001) return avgDiff;
+      const countDiff = (b.ratingCount || 0) - (a.ratingCount || 0);
+      if (countDiff !== 0) return countDiff;
+      const revDiff = b.reviews.length - a.reviews.length;
+      if (revDiff !== 0) return revDiff;
+      return (b.viewsCount || 0) - (a.viewsCount || 0);
+    })[0];
+    return leader ? { kind: 'leader' as const, poem: leader } : null;
+  }, [weeklyPoems, poems]);
 
   const selectedProse = useMemo(() => {
     const isPaidWork = (w: ProseWork) =>
@@ -799,17 +834,10 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
 
   // Build dynamic slides for Вірші, Проза, Блог, Крамниця
   const poemSlides: VitrineSlide[] = useMemo(() => {
-    if (selectedPoems.length === 0) {
-      return [
-        {
-          id: 'poem-empty-1',
-          title: 'Тут поки що тиша',
-          onOpen: () => onNavigateSection('poetry'),
-        },
-      ];
-    }
-
-    return selectedPoems.map((p) => {
+    const buildPoemSlide = (
+      p: Poem,
+      options?: { isWeekly?: boolean; slideId?: string; openId?: string }
+    ): VitrineSlide => {
       const fullPoemText = preserveFormattedText(p.content || p.excerpt || '');
       const poemTracks = (
         p.soundcloudTracks && p.soundcloudTracks.length > 0
@@ -822,7 +850,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       const authorLabel = p.authorName || (p.isCommunity ? 'Читач' : 'Андрій Даньків');
 
       return {
-        id: p.id,
+        id: options?.slideId || p.id,
         title: p.title,
         body: fullPoemText,
         preserveLines: true,
@@ -832,13 +860,30 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
         ...(p.backgroundColor ? { manualBackgroundColor: p.backgroundColor } : {}),
         ...(p.textColor ? { manualTextColor: p.textColor } : {}),
         onOpen: () => {
-          trackClick(`home_repeater:poem:${p.id}`, `Головна · Вірш: «${p.title}»`, 'content');
-          onOpenPoem(p.id);
+          const targetId = options?.openId || p.id;
+          trackClick(
+            `home_repeater:${options?.isWeekly ? 'weekly_poem' : 'poem'}:${p.id}`,
+            `Головна · ${options?.isWeekly ? 'Вірш тижня' : 'Вірш'}: «${p.title}»`,
+            'content'
+          );
+          onOpenPoem(targetId);
         },
         meta: (hasCustomText: boolean) => (
           <>
-            <span className="font-medium truncate max-w-[18ch]">{authorLabel}</span>
-            {p.workStatus && (
+            {options?.isWeekly && (
+              <>
+                <span className="font-semibold shrink-0">Вірш тижня</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
+            <span
+              className={`font-medium truncate ${
+                options?.isWeekly ? 'max-w-[14ch]' : 'max-w-[18ch]'
+              }`}
+            >
+              {authorLabel}
+            </span>
+            {!options?.isWeekly && p.workStatus && (
               <>
                 <span aria-hidden="true">·</span>
                 <span>{p.workStatus === 'completed' ? 'Закінчено' : 'У процесі'}</span>
@@ -874,8 +919,104 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
           </>
         ),
       };
-    });
-  }, [selectedPoems, onNavigateSection, onOpenPoem]);
+    };
+
+    const slides: VitrineSlide[] = [];
+    if (newestAdminPoem) {
+      slides.push(buildPoemSlide(newestAdminPoem));
+    }
+
+    if (weeklyPoemEntry?.kind === 'winner') {
+      const winner = weeklyPoemEntry.winner;
+      const fullPoemText = preserveFormattedText(winner.content || '');
+      const winnerTracks = (
+        winner.soundcloudTracks && winner.soundcloudTracks.length > 0
+          ? winner.soundcloudTracks
+          : winner.soundcloudTrack
+            ? [winner.soundcloudTrack]
+            : []
+      ).filter((t) => Boolean(t && (t.soundcloudUrl?.trim() || t.embedTargetUrl?.trim())));
+      const hasSong = winnerTracks.length > 0;
+      const authorLabel = winner.authorName || 'Читач';
+
+      slides.push({
+        id: `weekly-${winner.id}`,
+        title: winner.title,
+        body: fullPoemText,
+        preserveLines: true,
+        smoothScrollBody: true,
+        ...(winner.imageUrl ? { thumbnailUrl: winner.imageUrl } : {}),
+        ...(winner.imagePalette ? { imagePalette: winner.imagePalette } : {}),
+        ...(winner.backgroundColor ? { manualBackgroundColor: winner.backgroundColor } : {}),
+        ...(winner.textColor ? { manualTextColor: winner.textColor } : {}),
+        onOpen: () => {
+          trackClick(
+            `home_repeater:weekly_poem:${winner.id}`,
+            `Головна · Вірш тижня: «${winner.title}»`,
+            'content'
+          );
+          onOpenPoem(winner.id);
+        },
+        meta: (hasCustomText: boolean) => (
+          <>
+            <span className="font-semibold shrink-0">Вірш тижня</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-medium truncate max-w-[14ch]">{authorLabel}</span>
+            {winner.ratingCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={`inline-flex items-center gap-0.5 font-mono shrink-0 ${
+                    hasCustomText ? '' : 'text-pine-night dark:text-cream'
+                  }`}
+                >
+                  <Star className="w-3 h-3 fill-[#FACC15] text-[#EAB308]" strokeWidth={1.75} />
+                  <span>{winner.ratingAverage.toFixed(1)}</span>
+                </span>
+              </>
+            )}
+            {hasSong && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  title="Є аудіозапис"
+                  aria-label="Є аудіозапис"
+                  className={`inline-flex items-center shrink-0 ${
+                    hasCustomText ? '' : 'text-pine dark:text-silver'
+                  }`}
+                >
+                  <Music2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                </span>
+              </>
+            )}
+          </>
+        ),
+      });
+    } else if (weeklyPoemEntry?.kind === 'leader') {
+      slides.push(
+        buildPoemSlide(weeklyPoemEntry.poem, {
+          isWeekly: true,
+          slideId: `weekly-leader-${weeklyPoemEntry.poem.id}`,
+          openId: 'weekly',
+        })
+      );
+    }
+
+    if (slides.length === 0) {
+      if (poems.length > 0) {
+        return [buildPoemSlide(poems[0])];
+      }
+      return [
+        {
+          id: 'poem-empty-1',
+          title: 'Тут поки що тиша',
+          onOpen: () => onNavigateSection('poetry'),
+        },
+      ];
+    }
+
+    return slides;
+  }, [newestAdminPoem, weeklyPoemEntry, poems, onNavigateSection, onOpenPoem]);
 
   const proseTagMap = useMemo(
     () => new Map(proseTags.map((tag) => [tag.id, tag])),
@@ -1005,7 +1146,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
                 <span className="font-mono tabular-nums">{filmMeta.releaseYear}</span>
               </>
             )}
-            {typeof filmMeta?.rating === 'number' && filmMeta.rating > 0 && (
+            {typeof filmMeta?.rating === 'number' && (
               <>
                 <span aria-hidden="true">·</span>
                 <span
@@ -1151,39 +1292,21 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
 
       return (
         <>
-          {promoText && (
-            <>
-              <span
-                style={redTextStyle}
-                className={`font-bold uppercase tracking-[0.04em] ${redTextClass}`}
-              >
-                {promoText}
-              </span>
-              <span aria-hidden="true">·</span>
-            </>
-          )}
-          <span className="truncate max-w-[14ch]">{getProductTypeLabel(entry.product.type)}</span>
+          <span className="truncate max-w-[16ch] font-medium">
+            {getProductTypeLabel(entry.product.type)}
+          </span>
           <span aria-hidden="true">·</span>
           {hasDiscount ? (
-            <>
-              <span className="font-mono line-through opacity-70">{basePriceUah} ₴</span>
-              <span
-                style={redTextStyle}
-                className={`font-mono font-bold ${redTextClass}`}
-              >
+            <span className="inline-flex items-center gap-1.5">
+              <span className="font-mono line-through opacity-65">{basePriceUah} ₴</span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-500 text-white font-mono text-[12.5px] sm:text-[13px] font-bold leading-tight shadow-[0_2px_8px_rgba(16,185,129,0.4)]">
                 {finalPriceUah} ₴
               </span>
-              <span
-                style={redTextStyle}
-                className={`font-mono font-semibold ${redTextClass}`}
-              >
-                −{entry.discountPct}%
-              </span>
-            </>
+            </span>
           ) : (
             <span
               style={isPromoActive ? redTextStyle : undefined}
-              className={`font-mono font-semibold ${
+              className={`font-mono text-[12.5px] font-bold ${
                 isPromoActive
                   ? redTextClass
                   : hasCustomText
@@ -1193,6 +1316,32 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
             >
               {finalPriceUah} ₴
             </span>
+          )}
+          {(promoText || hasDiscount) && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1">
+                {promoText && (
+                  <span
+                    style={redTextStyle}
+                    className={`font-bold uppercase tracking-[0.04em] ${redTextClass}`}
+                  >
+                    {promoText}
+                  </span>
+                )}
+                {hasDiscount && (
+                  <span
+                    style={redTextStyle}
+                    className={`font-mono font-semibold ${redTextClass}`}
+                  >
+                    −{entry.discountPct}%
+                  </span>
+                )}
+              </span>
+            </>
+          )}
+          {entry.product.promoActive && entry.parsed.promoEndsAt && (
+            <PromoCountdown endsAtIso={entry.parsed.promoEndsAt} variant="vitrine" />
           )}
           {entry.parsed.isBestseller && (
             <>
@@ -1205,9 +1354,6 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
                 Бестселлер
               </span>
             </>
-          )}
-          {entry.product.promoActive && entry.parsed.promoEndsAt && (
-            <PromoCountdown endsAtIso={entry.parsed.promoEndsAt} variant="vitrine" />
           )}
           {entry.product.ratingCount > 0 && (
             <>
@@ -1236,6 +1382,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
         id: product.id,
         title: product.title,
         body: product.description,
+        metaPosition: 'below-title' as const,
         thumbnailUrl: product.coverImage,
         onOpen: () => {
           trackClick(`home_store:${product.id}`, `Головна · Крамниця: «${product.title}»`, 'store');
@@ -1326,7 +1473,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
   );
 
   return (
-    <div className="relative z-10 w-full max-w-4xl mx-auto px-4 sm:px-6 pt-1 pb-20 sm:pb-24 space-y-6 sm:space-y-8">
+    <div className="relative z-10 w-full max-w-4xl mx-auto px-4 sm:px-6 pt-5 sm:pt-7 pb-20 sm:pb-24 space-y-6 sm:space-y-8">
       {/* 1. Four Electronic Glass Vitrines: Вірші · Проза · Блог · Крамниця */}
       <section aria-label="Електронні вітрини розділів Вірші, Проза, Блог та Крамниця">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
@@ -1351,6 +1498,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
             slides={blogSlides}
             autoIntervalMs={10400}
             catalogLoaded={catalogLoaded}
+            fullHeightThumbnail
           />
 
           <WorkGlassVitrine
@@ -1362,6 +1510,8 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
           />
         </div>
       </section>
+
+      {quickActionsNode}
 
       {/* 3. Fifth Electronic Glass Vitrine: Оцінки та коментарі читачів */}
       <section

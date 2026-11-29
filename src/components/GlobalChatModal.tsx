@@ -885,7 +885,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   getGuestToken,
   getAdminToken,
   onOpenAuthModal,
-  onGuestUserUpdated,
   onOpenAttachment,
 }: GlobalChatModalProps) {
   const initialCacheRef = useRef<ReturnType<typeof getCachedGlobalChatState> | null>(null);
@@ -953,10 +952,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const [mentionIndex, setMentionIndex] = useState(0);
 
   const [liveBadges, setLiveBadges] = useState<UserTopBadges | undefined>(guestUser?.badges);
-  const [donorTextDraft, setDonorTextDraft] = useState(guestUser?.donorChatText || '');
   const [savedDonorText, setSavedDonorText] = useState(guestUser?.donorChatText || '');
-  const [savingDonorText, setSavingDonorText] = useState(false);
-  const [donorTextSavedFlash, setDonorTextSavedFlash] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -1347,7 +1343,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         }
         if (typeof json.currentUserDonorText === 'string') {
           setSavedDonorText(json.currentUserDonorText);
-          setDonorTextDraft(json.currentUserDonorText);
         }
         if (json.myMute !== undefined) {
           setMyMute(json.myMute);
@@ -1511,7 +1506,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               setLiveBadges(payload.badges);
               if (typeof payload.donorChatText === 'string') {
                 setSavedDonorText(payload.donorChatText);
-                setDonorTextDraft(payload.donorChatText);
               }
               if (payload.myMute !== undefined) {
                 setMyMute(payload.myMute);
@@ -1731,7 +1725,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   // Sync local donor badge/text when guestUser changes
   useEffect(() => {
     setLiveBadges(guestUser?.badges);
-    setDonorTextDraft(guestUser?.donorChatText || '');
     setSavedDonorText(guestUser?.donorChatText || '');
     const uids = [guestUser?.firebaseUid, guestUser?.uid].filter((v): v is string => Boolean(v));
     for (const uid of uids) {
@@ -2744,49 +2737,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     }
   };
 
-  const handleSaveDonorText = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSetDonorText || savingDonorText) return;
-    setSavingDonorText(true);
-    setError(null);
-    try {
-      const token = await getGuestToken();
-      if (!token) {
-        setError('Сесія входу застаріла. Увійдіть повторно.');
-        return;
-      }
-      const res = await fetch('/api/chat/donor-text', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ text: donorTextDraft.trim() }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        donorChatText?: string;
-        user?: GuestUser;
-        error?: string;
-      };
-      if (!res.ok) {
-        setError(data.error || 'Не вдалося зберегти власний текст.');
-        return;
-      }
-      const nextText = typeof data.donorChatText === 'string' ? data.donorChatText : '';
-      setSavedDonorText(nextText);
-      setDonorTextDraft(nextText);
-      setDonorTextSavedFlash(true);
-      window.setTimeout(() => setDonorTextSavedFlash(false), 1800);
-      if (data.user && onGuestUserUpdated) {
-        onGuestUserUpdated(data.user);
-      }
-    } catch {
-      setError('Помилка мережі при збереженні тексту.');
-    } finally {
-      setSavingDonorText(false);
-    }
-  };
-
   const chatRowProps = useMemo<ChatMessageRowData>(
     () => ({
       messages,
@@ -2849,11 +2799,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       handleReportMessage,
       onOpenAttachment,
     ]
-  );
-
-  const effectiveDonorRank = liveBadges?.donorRank ?? guestUser?.badges?.donorRank;
-  const canSetDonorText = Boolean(
-    guestUser && effectiveDonorRank && effectiveDonorRank >= 1 && effectiveDonorRank <= 3
   );
 
   const typingLabel = useMemo(() => {
@@ -3343,45 +3288,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
         {/* Composer */}
         <div className="relative p-3 sm:p-4 bg-night-card border-t border-white/5 shrink-0 space-y-2.5">
-          {canSetDonorText && (
-            <form
-              onSubmit={(e) => void handleSaveDonorText(e)}
-              className="flex flex-col sm:flex-row sm:items-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#1E1A1D] border border-[#F5C6CE]/20"
-            >
-              <label
-                htmlFor="top3-donor-chat-text"
-                className="text-[11px] font-medium text-[#F5C6CE] whitespace-nowrap shrink-0"
-              >
-                Топ-{effectiveDonorRank} донат · Ваш текст:
-              </label>
-              <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                <input
-                  id="top3-donor-chat-text"
-                  type="text"
-                  maxLength={80}
-                  value={donorTextDraft}
-                  onChange={(e) => setDonorTextDraft(e.target.value.slice(0, 80))}
-                  placeholder="Введіть власний текст у чаті..."
-                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg bg-ink focus:bg-night-panel text-paper placeholder:text-ink-subtle focus:outline-none transition-colors"
-                />
-                <button
-                  type="submit"
-                  disabled={savingDonorText || donorTextDraft.trim() === savedDonorText.trim()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-silver text-night text-[11px] font-semibold hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:pointer-events-none"
-                >
-                  {donorTextSavedFlash ? (
-                    <>
-                      <Check className="w-3 h-3" />
-                      <span>Збережено</span>
-                    </>
-                  ) : (
-                    <span>{savingDonorText ? '...' : 'Зберегти'}</span>
-                  )}
-                </button>
-              </div>
-            </form>
-          )}
-
           {guestUser ? (
             isUserMutedActive ? (
               <div className="px-3 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200 flex items-center gap-2">

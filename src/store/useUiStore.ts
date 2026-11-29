@@ -1,11 +1,26 @@
 import { create } from 'zustand';
 import type { SectionId } from '../types.ts';
+import {
+  EMPTY_NEW_SECTION_COUNTS,
+  type NewSectionCounts,
+} from '../utils/newItemsTracker.ts';
 
 export interface NewWorkNotificationState {
   section: 'poetry' | 'prose' | 'blog' | 'store';
   itemId: string;
   kindLabel: string;
   title: string;
+}
+
+export interface AdminDonationNotification {
+  donorName: string;
+  amountUah: number;
+}
+
+export interface GhostMessageState {
+  authorName: string;
+  text: string;
+  id: string;
 }
 
 export interface PoetrySpaceState {
@@ -35,6 +50,10 @@ interface UiState {
   poetryImmersionMode: boolean;
   poetrySpaceState: PoetrySpaceState;
   newWorkNotification: NewWorkNotificationState | null;
+  adminDonationNotification: AdminDonationNotification | null;
+  unreadDonationsCount: number;
+  latestGhostMessage: GhostMessageState | null;
+  newSectionCounts: NewSectionCounts;
   setActiveSection: (section: SectionId) => void;
   setDeepLinkItemId: (itemId: string | null) => void;
   setDrawerOpen: (open: boolean) => void;
@@ -51,6 +70,11 @@ interface UiState {
   setPoetryImmersionMode: (active: boolean | ((prev: boolean) => boolean)) => void;
   setPoetrySpaceState: (state: PoetrySpaceState) => void;
   setNewWorkNotification: (notif: NewWorkNotificationState | null) => void;
+  setAdminDonationNotification: (notif: AdminDonationNotification | null) => void;
+  setUnreadDonationsCount: (count: number) => void;
+  markDonationsSeen: (latestId?: string) => void;
+  setLatestGhostMessage: (msg: GhostMessageState | null) => void;
+  setNewSectionCounts: (counts: NewSectionCounts) => void;
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -69,6 +93,10 @@ export const useUiStore = create<UiState>((set) => ({
   poetryImmersionMode: false,
   poetrySpaceState: { swipeDirection: 1 },
   newWorkNotification: null,
+  adminDonationNotification: null,
+  unreadDonationsCount: 0,
+  latestGhostMessage: null,
+  newSectionCounts: EMPTY_NEW_SECTION_COUNTS,
 
   setActiveSection: (activeSection) => set({ activeSection }),
   setDeepLinkItemId: (deepLinkItemId) => set({ deepLinkItemId }),
@@ -97,4 +125,16 @@ export const useUiStore = create<UiState>((set) => ({
     })),
   setPoetrySpaceState: (poetrySpaceState) => set({ poetrySpaceState }),
   setNewWorkNotification: (newWorkNotification) => set({ newWorkNotification }),
+  setAdminDonationNotification: (adminDonationNotification) => set({ adminDonationNotification }),
+  setUnreadDonationsCount: (unreadDonationsCount) => set({ unreadDonationsCount }),
+  markDonationsSeen: (latestId) => {
+    if (latestId) {
+      try {
+        localStorage.setItem('dankiv_last_seen_donation_id', latestId);
+      } catch {}
+    }
+    set({ unreadDonationsCount: 0, adminDonationNotification: null });
+  },
+  setLatestGhostMessage: (latestGhostMessage) => set({ latestGhostMessage }),
+  setNewSectionCounts: (newSectionCounts) => set({ newSectionCounts }),
 }));

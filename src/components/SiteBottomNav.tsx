@@ -7,6 +7,7 @@ import { AnimatePresence, LayoutGroup, m } from 'motion/react';
 import { memo, useEffect, useState, type CSSProperties } from 'react';
 import { usePageVisibility, usePrefersReducedMotion } from '../hooks/useViewportActivity.ts';
 import type { SectionId } from '../types.ts';
+import type { NewSectionCounts, TrackedNewSection } from '../utils/newItemsTracker.ts';
 import { useTouchFeedback } from '../utils/useTouchFeedback.ts';
 
 const FESTIVE_LIGHTS_STORAGE_KEY = 'dankiv_festive_lights_enabled';
@@ -210,6 +211,7 @@ interface SiteBottomNavProps {
   onPrefetchSection?: (section: SectionId) => void;
   cartCount: number;
   unlockedCount: number;
+  newCounts?: NewSectionCounts;
   onOpenDrawer: (tab?: 'cart' | 'library') => void;
 }
 
@@ -234,6 +236,7 @@ export const SiteBottomNav = memo(function SiteBottomNav({
   onPrefetchSection,
   cartCount,
   unlockedCount,
+  newCounts,
   onOpenDrawer,
 }: SiteBottomNavProps) {
   const { getTouchProps, isTouchActive } = useTouchFeedback();
@@ -361,14 +364,21 @@ export const SiteBottomNav = memo(function SiteBottomNav({
               );
             }
 
+            const tabNewCount =
+              tab.id === 'poetry' || tab.id === 'prose' || tab.id === 'blog' || tab.id === 'store'
+                ? (newCounts?.[tab.id as TrackedNewSection] ?? 0)
+                : 0;
+
             return (
               <button
                 key={tab.id}
                 type="button"
                 role="tab"
                 aria-selected={isActive}
-                aria-label={tab.label}
-                title={tab.label}
+                aria-label={
+                  tabNewCount > 0 ? `${tab.label} — нових: ${tabNewCount}` : tab.label
+                }
+                title={tabNewCount > 0 ? `${tab.label} (нових: ${tabNewCount})` : tab.label}
                 {...touchProps}
                 data-touch-active={isTouchActive(tab.touchId) ? 'true' : undefined}
                 onPointerDown={(e) => {
@@ -401,10 +411,28 @@ export const SiteBottomNav = memo(function SiteBottomNav({
                   <span className="tracking-[-0.01em]">{tab.label}</span>
                 </span>
 
+                <AnimatePresence>
+                  {tabNewCount > 0 && (
+                    <m.span
+                      key={`new-count-${tab.id}`}
+                      initial={{ scale: 0.65, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={{ scale: 0.65, opacity: 0 }}
+                      transition={{ duration: 0.16, ease: 'easeOut' }}
+                      aria-label={`Нових у розділі «${tab.label}»: ${tabNewCount}`}
+                      className="pointer-events-none absolute -top-1.5 right-0.5 z-20 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-white font-mono text-[10px] font-bold leading-[18px] text-center tabular-nums shadow-[0_2px_8px_rgba(16,185,129,0.45)] ring-1 ring-night"
+                    >
+                      {tabNewCount > 99 ? '99+' : tabNewCount}
+                    </m.span>
+                  )}
+                </AnimatePresence>
+
                 {tab.id === 'store' && storeBadgeCount > 0 && (
                   <span
                     aria-label={`Кількість у крамниці: ${storeBadgeCount}`}
-                    className={`pointer-events-none absolute -top-1.5 right-0.5 z-20 min-w-[17px] h-[17px] px-1 rounded-full font-mono text-[10px] font-semibold leading-[17px] text-center tabular-nums shadow-xs transition-colors duration-150 ${
+                    className={`pointer-events-none absolute -top-1.5 z-20 min-w-[17px] h-[17px] px-1 rounded-full font-mono text-[10px] font-semibold leading-[17px] text-center tabular-nums shadow-xs transition-colors duration-150 ${
+                      tabNewCount > 0 ? 'left-0.5' : 'right-0.5'
+                    } ${
                       isActive
                         ? 'bg-[#52525B] text-white'
                         : 'bg-[#27272A] text-[#A1A1AA]'

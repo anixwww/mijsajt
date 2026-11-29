@@ -4392,9 +4392,24 @@ export function registerCatalogRoutes(app: express.Express): void {
     }
 
     const reviewId = req.params.id;
+    const bearerToken = extractBearerToken(req);
+    const firebaseToken =
+      (adminAuth.ok && bearerToken ? bearerToken : undefined) ||
+      (guestAuth.ok ? guestAuth.firebaseIdToken : undefined) ||
+      (isAdminActor ? getCachedAdminToken()?.token : undefined);
+
     const reviewIndex = db.reviews.findIndex((r) => r.id === reviewId);
     if (reviewIndex === -1) {
-      res.status(404).json({ error: 'Коментар не знайдено.' });
+      const prevDeleted = Array.isArray(db.deletedReviewIds) ? db.deletedReviewIds : [];
+      if (!prevDeleted.includes(reviewId)) {
+        db.deletedReviewIds = Array.from(new Set([...prevDeleted, reviewId])).slice(-500);
+        saveDatabase(db, { flushDelayMs: 0, slices: ['products'] });
+      }
+      markReviewDeletedInFirestoreSync(reviewId);
+      if (firebaseToken) {
+        await deleteSingleReviewInFirestore(reviewId, firebaseToken);
+      }
+      res.status(404).json({ error: 'Коментар не знайдено.', alreadyDeleted: true });
       return;
     }
     const review = db.reviews[reviewIndex];
@@ -4421,11 +4436,6 @@ export function registerCatalogRoutes(app: express.Express): void {
     markReviewDeletedInFirestoreSync(reviewId);
     saveDatabase(db, { flushDelayMs: 0, slices: ['products'] });
 
-    const bearerToken = extractBearerToken(req);
-    const firebaseToken =
-      (adminAuth.ok && bearerToken ? bearerToken : undefined) ||
-      (guestAuth.ok ? guestAuth.firebaseIdToken : undefined) ||
-      (isAdminActor ? getCachedAdminToken()?.token : undefined);
     if (firebaseToken) {
       await deleteSingleReviewInFirestore(reviewId, firebaseToken);
     }
