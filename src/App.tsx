@@ -30,6 +30,7 @@ const PoetrySpaceBackdrop = lazy(() =>
 import { getFirebaseAuth } from './firebase.ts';
 import { useAuthSession } from './hooks/useAuthSession.ts';
 import { useCatalogSync } from './hooks/useCatalogSync.ts';
+import { usePendingPaymentRecovery } from './hooks/usePendingPaymentRecovery.ts';
 import { useUserRealtimeSync } from './hooks/useUserRealtimeSync.ts';
 import { useAuthStore } from './store/useAuthStore.ts';
 import { useCartStore } from './store/useCartStore.ts';
@@ -60,7 +61,7 @@ import {
   updateDocumentSeoMetadata,
 } from './utils/urlRouting.ts';
 
-const loadMotionFeatures = () => import('motion/react').then((mod) => mod.domAnimation);
+const loadMotionFeatures = () => import('motion/react').then((mod) => mod.domMax);
 
 const SECTION_TRANSITION_VARIANTS = {
   initial: {
@@ -192,6 +193,8 @@ export default function App() {
     initialSection: initialLocation.section,
     getGuestToken,
   });
+
+  usePendingPaymentRecovery({ getGuestToken });
 
   const isPoetryImmersed = activeSection === 'poetry' && poetryImmersionMode;
 

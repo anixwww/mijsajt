@@ -2341,6 +2341,51 @@ export function registerCatalogRoutes(app: express.Express): void {
       }
     }
 
+    const normalizedAccountEmail = optionalAuth.account.email?.trim().toLowerCase() || '';
+    const emailHash = normalizedAccountEmail
+      ? crypto
+          .createHash('sha256')
+          .update(`dankiv-email-lookup-v1:${normalizedAccountEmail}`)
+          .digest('hex')
+      : null;
+
+    const purchasedMap = new Map<string, any>();
+    for (const order of db.orders) {
+      if (order.payment?.status !== 'paid' || !Array.isArray(order.items) || order.items.length === 0) {
+        continue;
+      }
+      const belongsToUser =
+        (order.guestUid && order.guestUid === optionalAuth.account.uid) ||
+        (emailHash && order.buyerEmailHash === emailHash) ||
+        (!order.encryptedPii &&
+          normalizedAccountEmail.length > 0 &&
+          order.buyerEmail?.trim().toLowerCase() === normalizedAccountEmail);
+      if (!belongsToUser) continue;
+      for (const item of order.items) {
+        let enrichedItem = {
+          ...item,
+          shippingSummary: item.shippingSummary
+            ? item.shippingSummary.replace(/\([^)]*\)/g, '').split('·')[0].trim() || 'Доставку оформлено'
+            : undefined,
+        };
+        if (enrichedItem.type === 'prose_access') {
+          const targetProseId = enrichedItem.proseId || enrichedItem.productId;
+          const work = db.prose.find((p) => p.id === targetProseId);
+          if (work) {
+            enrichedItem = {
+              ...enrichedItem,
+              proseId: work.id,
+              title: work.title || enrichedItem.title,
+              hasPdf: Boolean(work.pdfStorageKey),
+              pdfFileName: work.pdfFileName || enrichedItem.pdfFileName,
+              pdfFileSize: work.pdfFileSize ?? enrichedItem.pdfFileSize,
+            };
+          }
+        }
+        purchasedMap.set(enrichedItem.productId, enrichedItem);
+      }
+    }
+
     res.json({
       authenticated: true,
       isAuthorized: true,
@@ -2354,6 +2399,7 @@ export function registerCatalogRoutes(app: express.Express): void {
       proseUserRatings,
       productUserRatings,
       radioEmbedTargets,
+      purchasedAccess: Array.from(purchasedMap.values()),
       ...(radioHydratedChanged ? { radioHydratedChanged: true } : {}),
     });
   });

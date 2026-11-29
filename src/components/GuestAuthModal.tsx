@@ -11,12 +11,15 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Download,
+  FileText,
   Heart,
   KeyRound,
   Loader2,
   Pencil,
   RefreshCw,
   Save,
+  Search,
   Settings2,
   ShieldCheck,
   Trash2,
@@ -52,12 +55,20 @@ import type {
   GuestUser,
   Poem,
   PoemSubmission,
+  ProseChapter,
   ProseStatus,
   ProseSubmission,
+  ProseWork,
+  PurchasedAccess,
   RememberedGuestHint,
   UserTopBadges,
 } from '../types.ts';
-import { readLocalUserLikedPoemIds, writeLocalUserLikedPoemIds } from '../utils/offlineCache.ts';
+import {
+  readLocalUserLikedPoemIds,
+  readOfflineProseContent,
+  saveOfflineProseContent,
+  writeLocalUserLikedPoemIds,
+} from '../utils/offlineCache.ts';
 import { preserveFormattedText } from '../utils/textFormatting.ts';
 import { PinPad } from './PinPad.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
@@ -79,13 +90,28 @@ interface GuestAuthModalProps {
   onLogout: (mode?: 'lock' | 'forget') => Promise<void> | void;
   onForgetRemembered?: () => void;
   poems?: Poem[];
+  proseList?: ProseWork[];
+  unlockedItems?: PurchasedAccess[];
+  onPurchasedAccessMerged?: (items: PurchasedAccess[]) => void;
   onOpenPoem?: (poemId: string) => void;
   onOpenProse?: (proseId: string) => void;
   onCatalogUpdated?: () => void;
   onOpenAuthorStudio?: () => void;
 }
 
-type CabinetTab = 'profile' | 'works' | 'likes';
+type CabinetTab = 'profile' | 'purchased' | 'works' | 'likes';
+
+interface UnlockedPaidProseEntry {
+  proseId: string;
+  title: string;
+  genre?: string;
+  pages?: number;
+  orderCode: string;
+  hasPdf: boolean;
+  pdfFileName?: string;
+  pdfFileSize?: number;
+  work?: ProseWork;
+}
 
 interface UserWorkEditDraft {
   kind: 'poem' | 'prose';
@@ -347,6 +373,9 @@ export const GuestAuthModal = memo(function GuestAuthModal({
   onForgetRemembered,
   onAuthenticated,
   poems = [],
+  proseList = [],
+  unlockedItems = [],
+  onPurchasedAccessMerged,
   onOpenPoem,
   onOpenProse,
   onCatalogUpdated,
@@ -391,6 +420,22 @@ export const GuestAuthModal = memo(function GuestAuthModal({
   const [loadingAvatarPhotos, setLoadingAvatarPhotos] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [avatarSavingUrl, setAvatarSavingUrl] = useState<string | null>(null);
+
+  const [syncingPurchased, setSyncingPurchased] = useState(false);
+  const [expandedPurchasedId, setExpandedPurchasedId] = useState<string | null>(null);
+  const [purchasedReaderChapterId, setPurchasedReaderChapterId] = useState<string>('base');
+  const [purchasedLoadedTexts, setPurchasedLoadedTexts] = useState<
+    Record<string, { content: string; chapters: ProseChapter[] }>
+  >({});
+  const [loadingPurchasedTextId, setLoadingPurchasedTextId] = useState<string | null>(null);
+  const [downloadingPurchasedPdfId, setDownloadingPurchasedPdfId] = useState<string | null>(null);
+  const [purchasedReaderError, setPurchasedReaderError] = useState<string | null>(null);
+  const [cabinetRestoreQuery, setCabinetRestoreQuery] = useState('');
+  const [cabinetRestoring, setCabinetRestoring] = useState(false);
+  const [cabinetRestoreFeedback, setCabinetRestoreFeedback] = useState<{
+    text: string;
+    isError?: boolean;
+  } | null>(null);
 
   const googleBundleRef = useRef<GoogleAuthBundle | null>(null);
   const bridgeCleanupRef = useRef<(() => void) | null>(null);
@@ -451,6 +496,35 @@ export const GuestAuthModal = memo(function GuestAuthModal({
     }
   }, [guestUser, fetchValidToken, getGuestToken]);
 
+  const syncPurchasedFromServer = useCallback(async () => {
+    if (!guestUser) return;
+    setSyncingPurchased(true);
+    try {
+      const token = await fetchValidToken();
+      const fetchMe = (authToken: string | null) =>
+        fetch('/api/catalog/me', {
+          credentials: 'include',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        });
+      let res = await fetchMe(token);
+      if (res.status === 401) {
+        const refreshed = await getGuestToken(true);
+        if (refreshed && refreshed !== token) {
+          res = await fetchMe(refreshed);
+        }
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as { purchasedAccess?: PurchasedAccess[] };
+      if (Array.isArray(data.purchasedAccess) && data.purchasedAccess.length > 0) {
+        onPurchasedAccessMerged?.(data.purchasedAccess);
+      }
+    } catch {
+      // Ignore transient purchased sync errors
+    } finally {
+      setSyncingPurchased(false);
+    }
+  }, [guestUser, fetchValidToken, getGuestToken, onPurchasedAccessMerged]);
+
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg(null);
@@ -472,6 +546,10 @@ export const GuestAuthModal = memo(function GuestAuthModal({
     setAvatarPickerOpen(false);
     setAvatarSavingUrl(null);
     setAvatarUploading(false);
+    setExpandedPurchasedId(null);
+    setPurchasedReaderChapterId('base');
+    setPurchasedReaderError(null);
+    setCabinetRestoreFeedback(null);
 
     let active = true;
     if (guestUser) {
@@ -479,6 +557,7 @@ export const GuestAuthModal = memo(function GuestAuthModal({
       setDonorChatTextInput(guestUser.donorChatText || '');
       setLiveBadges(guestUser.badges);
       void loadMyWorks();
+      void syncPurchasedFromServer();
       void getGuestToken()
         .then(async (token) => {
           const headers: Record<string, string> = {};
@@ -494,6 +573,7 @@ export const GuestAuthModal = memo(function GuestAuthModal({
       setLiveBadges(undefined);
       setMyPoemSubmissions([]);
       setMyProseSubmissions([]);
+      setPurchasedLoadedTexts({});
     }
 
     void preloadGoogleAuthBundle()
@@ -512,7 +592,7 @@ export const GuestAuthModal = memo(function GuestAuthModal({
         pinSubmitTimerRef.current = null;
       }
     };
-  }, [isOpen, guestUser, getGuestToken, loadMyWorks]);
+  }, [isOpen, guestUser, getGuestToken, loadMyWorks, syncPurchasedFromServer]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -548,6 +628,31 @@ export const GuestAuthModal = memo(function GuestAuthModal({
     }
     return poems.filter((poem: Poem) => Boolean(poem.isLiked));
   }, [poems, guestUser]);
+
+  const unlockedPaidProse = useMemo<UnlockedPaidProseEntry[]>(() => {
+    const byProseId = new Map<string, UnlockedPaidProseEntry>();
+    for (const item of unlockedItems) {
+      if (item.type !== 'prose_access') continue;
+      const targetId = (item.proseId || item.productId || '').trim();
+      if (!targetId) continue;
+      const matchedWork = proseList.find((w) => w.id === targetId);
+      if (matchedWork && matchedWork.accessMode !== 'paid' && !matchedWork.isPaid) {
+        continue;
+      }
+      byProseId.set(targetId, {
+        proseId: targetId,
+        title: matchedWork?.title || item.title,
+        genre: matchedWork?.genre,
+        pages: matchedWork?.pages,
+        orderCode: item.orderCode || '',
+        hasPdf: Boolean(matchedWork?.hasPdf || item.hasPdf),
+        pdfFileName: matchedWork?.pdfFileName || item.pdfFileName,
+        pdfFileSize: matchedWork?.pdfFileSize ?? item.pdfFileSize,
+        work: matchedWork,
+      });
+    }
+    return Array.from(byProseId.values());
+  }, [unlockedItems, proseList]);
 
   const worksRowHeight = useDynamicRowHeight({
     defaultRowHeight: 168,
@@ -595,6 +700,209 @@ export const GuestAuthModal = memo(function GuestAuthModal({
     },
     [onOpenPoem, onOpenProse, onClose]
   );
+
+  const handleToggleReadPurchasedProse = useCallback(
+    async (entry: UnlockedPaidProseEntry) => {
+      if (expandedPurchasedId === entry.proseId) {
+        setExpandedPurchasedId(null);
+        setPurchasedReaderError(null);
+        return;
+      }
+
+      setExpandedPurchasedId(entry.proseId);
+      setPurchasedReaderChapterId('base');
+      setPurchasedReaderError(null);
+
+      if (purchasedLoadedTexts[entry.proseId]) {
+        return;
+      }
+
+      const inlineText = entry.work?.content?.trim() || '';
+      const inlineChapters = Array.isArray(entry.work?.chapters) ? entry.work.chapters : [];
+      if (inlineText || inlineChapters.some((ch) => Boolean(ch.content?.trim()))) {
+        setPurchasedLoadedTexts((prev) => ({
+          ...prev,
+          [entry.proseId]: {
+            content: entry.work?.content || '',
+            chapters: inlineChapters,
+          },
+        }));
+        return;
+      }
+
+      setLoadingPurchasedTextId(entry.proseId);
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          const cached = await readOfflineProseContent(entry.proseId);
+          if (cached) {
+            setPurchasedLoadedTexts((prev) => ({
+              ...prev,
+              [entry.proseId]: {
+                content: cached.content,
+                chapters: cached.chapters ?? [],
+              },
+            }));
+            return;
+          }
+          setPurchasedReaderError(
+            'Текст ще не збережений на цьому пристрої для читання без інтернету.'
+          );
+          return;
+        }
+
+        const token = await fetchValidToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+
+        const res = await fetch(`/api/prose/${encodeURIComponent(entry.proseId)}/read`, {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify(entry.orderCode ? { orderCode: entry.orderCode } : {}),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          content?: string;
+          chapters?: ProseChapter[];
+          error?: string;
+        };
+
+        if (!res.ok || typeof data.content !== 'string') {
+          const cached = await readOfflineProseContent(entry.proseId);
+          if (cached) {
+            setPurchasedLoadedTexts((prev) => ({
+              ...prev,
+              [entry.proseId]: {
+                content: cached.content,
+                chapters: cached.chapters ?? [],
+              },
+            }));
+            return;
+          }
+          setPurchasedReaderError(data.error || 'Не вдалося завантажити повний текст твору.');
+          return;
+        }
+
+        const chapters = Array.isArray(data.chapters) ? data.chapters : [];
+        setPurchasedLoadedTexts((prev) => ({
+          ...prev,
+          [entry.proseId]: {
+            content: data.content ?? '',
+            chapters,
+          },
+        }));
+        void saveOfflineProseContent(entry.proseId, data.content ?? '', chapters);
+      } catch {
+        const cached = await readOfflineProseContent(entry.proseId);
+        if (cached) {
+          setPurchasedLoadedTexts((prev) => ({
+            ...prev,
+            [entry.proseId]: {
+              content: cached.content,
+              chapters: cached.chapters ?? [],
+            },
+          }));
+          return;
+        }
+        setPurchasedReaderError('Помилка з’єднання із сервером.');
+      } finally {
+        setLoadingPurchasedTextId((curr) => (curr === entry.proseId ? null : curr));
+      }
+    },
+    [expandedPurchasedId, purchasedLoadedTexts, fetchValidToken]
+  );
+
+  const handleDownloadPurchasedPdf = useCallback(
+    async (entry: UnlockedPaidProseEntry) => {
+      if (downloadingPurchasedPdfId) return;
+      setDownloadingPurchasedPdfId(entry.proseId);
+      setPurchasedReaderError(null);
+      try {
+        const token = await fetchValidToken();
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+        const res = await fetch(`/api/prose/${encodeURIComponent(entry.proseId)}/pdf`, {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({ orderCode: entry.orderCode || '' }),
+        });
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as { error?: string };
+          setPurchasedReaderError(errData.error || 'Не вдалося завантажити PDF-файл.');
+          return;
+        }
+        const blob = await res.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = entry.pdfFileName || `${entry.proseId}.pdf`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+      } catch {
+        setPurchasedReaderError('Помилка з’єднання із сервером під час завантаження PDF.');
+      } finally {
+        setDownloadingPurchasedPdfId(null);
+      }
+    },
+    [downloadingPurchasedPdfId, fetchValidToken]
+  );
+
+  const handleRestoreInCabinet = async (e: FormEvent) => {
+    e.preventDefault();
+    const query = cabinetRestoreQuery.trim();
+    if (!query || cabinetRestoring) return;
+    setCabinetRestoring(true);
+    setCabinetRestoreFeedback(null);
+    try {
+      const res = await fetch('/api/orders/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        items?: PurchasedAccess[];
+        ordersCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setCabinetRestoreFeedback({
+          text: data.error || 'Не вдалося знайти замовлення.',
+          isError: true,
+        });
+        return;
+      }
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (items.length === 0) {
+        setCabinetRestoreFeedback({
+          text: 'Оплачених замовлень за цим запитом не знайдено.',
+          isError: true,
+        });
+        return;
+      }
+      onPurchasedAccessMerged?.(items);
+      const proseRestoredCount = items.filter((item) => item.type === 'prose_access').length;
+      setCabinetRestoreFeedback({
+        text:
+          proseRestoredCount > 0
+            ? `Доступ відновлено! Відкрито творів: ${proseRestoredCount}.`
+            : `Відновлено позицій із замовлень: ${items.length}.`,
+      });
+      setCabinetRestoreQuery('');
+    } catch {
+      setCabinetRestoreFeedback({
+        text: 'Помилка з’єднання із сервером.',
+        isError: true,
+      });
+    } finally {
+      setCabinetRestoring(false);
+    }
+  };
 
   const likedPoemRowProps = useMemo<VirtualLikedPoemRowData>(
     () => ({ poems: likedPoems, onSelectPoem: handleSelectLikedPoem }),
@@ -1298,7 +1606,11 @@ export const GuestAuthModal = memo(function GuestAuthModal({
         exit={{ opacity: 0, scale: 0.98, y: 8 }}
         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
         className={`bg-paper dark:bg-night-panel rounded-2xl w-full p-6 shadow-2xl text-ink dark:text-cream max-h-[92vh] overflow-y-auto transition-[max-width] duration-200 ${
-          guestUser && cabinetTab === 'works' ? 'max-w-xl' : 'max-w-sm'
+          guestUser && (cabinetTab === 'works' || cabinetTab === 'purchased')
+            ? 'max-w-xl'
+            : guestUser
+              ? 'max-w-md'
+              : 'max-w-sm'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
@@ -1636,11 +1948,11 @@ export const GuestAuthModal = memo(function GuestAuthModal({
             )}
 
             {/* Simple Tab Switcher */}
-            <div className="flex gap-1 p-1 rounded-xl bg-paper-warm dark:bg-night-card">
+            <div className="flex gap-1 p-1 rounded-xl bg-paper-warm dark:bg-night-card overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setCabinetTab('profile')}
-                className={`flex-1 py-2 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`flex-1 min-h-[38px] py-2 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   cabinetTab === 'profile'
                     ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream shadow-2xs'
                     : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
@@ -1651,31 +1963,48 @@ export const GuestAuthModal = memo(function GuestAuthModal({
               <button
                 type="button"
                 onClick={() => {
+                  setCabinetTab('purchased');
+                  void syncPurchasedFromServer();
+                }}
+                className={`flex-1 min-h-[38px] py-2 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  cabinetTab === 'purchased'
+                    ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream shadow-2xs'
+                    : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
+                }`}
+              >
+                <span>Відкриті</span>
+                <span className="font-mono text-[10px] text-ink-muted dark:text-parchment tabular-nums">
+                  {unlockedPaidProse.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setCabinetTab('works');
                   void loadMyWorks();
                 }}
-                className={`flex-1 py-2 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1 ${
+                className={`flex-1 min-h-[38px] py-2 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
                   cabinetTab === 'works'
                     ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream shadow-2xs'
                     : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
                 }`}
               >
                 <span>Мої твори</span>
-                <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-paper-warm dark:bg-night-card text-ink-muted dark:text-parchment">
+                <span className="font-mono text-[10px] text-ink-muted dark:text-parchment tabular-nums">
                   {myWorksList.length}
                 </span>
               </button>
               <button
                 type="button"
                 onClick={() => setCabinetTab('likes')}
-                className={`flex-1 py-2 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1 ${
+                className={`flex-1 min-h-[38px] py-2 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
                   cabinetTab === 'likes'
                     ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream shadow-2xs'
                     : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
                 }`}
               >
                 <span>Вподобано</span>
-                <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-paper-warm dark:bg-night-card text-ink-muted dark:text-parchment">
+                <span className="font-mono text-[10px] text-ink-muted dark:text-parchment tabular-nums">
                   {likedPoems.length}
                 </span>
               </button>
@@ -1739,6 +2068,45 @@ export const GuestAuthModal = memo(function GuestAuthModal({
                         placeholder="Ваш підпис або статус на вибір..."
                         className="w-full bg-paper-warm dark:bg-night-lift rounded-xl px-3 py-2 text-xs text-ink dark:text-cream focus:outline-none focus:bg-white dark:focus:bg-night-elevated transition-colors"
                       />
+                    </div>
+                  )}
+
+                  {unlockedPaidProse.length > 0 && (
+                    <div className="p-4 rounded-xl border border-emerald-600/20 dark:border-emerald-400/20 bg-emerald-50/60 dark:bg-emerald-950/20">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <BookOpen
+                              className="w-4 h-4 text-emerald-700 dark:text-emerald-300 shrink-0"
+                              strokeWidth={1.85}
+                              aria-hidden="true"
+                            />
+                            <p className="text-[13px] font-semibold tracking-tight text-ink dark:text-cream">
+                              Придбана проза
+                            </p>
+                            <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                              · Відкрито: {unlockedPaidProse.length}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
+                            {unlockedPaidProse
+                              .slice(0, 2)
+                              .map((entry) => `«${entry.title}»`)
+                              .join(', ')}
+                            {unlockedPaidProse.length > 2
+                              ? ` та ще ${unlockedPaidProse.length - 2}`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setCabinetTab('purchased')}
+                          className="min-h-[40px] px-4 py-2 rounded-lg bg-ink text-paper dark:bg-cream dark:text-ink text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Читати у кабінеті
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -1842,6 +2210,247 @@ export const GuestAuthModal = memo(function GuestAuthModal({
                   </div>
                 </form>
               )
+            ) : cabinetTab === 'purchased' ? (
+              <div className="space-y-3.5 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-ink-muted dark:text-parchment">
+                    Куплені платні твори з розділу «Проза»
+                  </p>
+                  <button
+                    type="button"
+                    disabled={syncingPurchased}
+                    onClick={() => void syncPurchasedFromServer()}
+                    aria-label="Оновити придбані твори"
+                    className="p-1.5 rounded-lg text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-paper-warm dark:hover:bg-night-elevated cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingPurchased ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+
+                {purchasedReaderError && (
+                  <div
+                    role="alert"
+                    className="px-3 py-2 rounded-xl text-xs bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2"
+                  >
+                    <span>{purchasedReaderError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPurchasedReaderError(null)}
+                      aria-label="Сховати помилку"
+                      className="p-0.5 rounded hover:bg-black/5 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {unlockedPaidProse.length === 0 ? (
+                  <div className="py-7 text-center space-y-2 rounded-xl bg-white dark:bg-night-card p-5 text-ink-muted dark:text-parchment">
+                    <BookOpen className="w-5 h-5 mx-auto opacity-45" strokeWidth={1.6} />
+                    <p className="text-xs leading-relaxed">
+                      Поки немає куплених платних творів із «Прози». Після оплати доступ автоматично дублюється сюди та у розділ «Проза».
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-[54vh] overflow-y-auto pr-1">
+                    {unlockedPaidProse.map((entry) => {
+                      const isExpanded = expandedPurchasedId === entry.proseId;
+                      const loadedRecord = purchasedLoadedTexts[entry.proseId];
+                      const isLoadingText = loadingPurchasedTextId === entry.proseId;
+                      const chapters = loadedRecord?.chapters ?? [];
+                      const selectedChapter =
+                        purchasedReaderChapterId === 'base'
+                          ? null
+                          : chapters.find((ch) => ch.id === purchasedReaderChapterId) || null;
+                      const displayedContent = selectedChapter
+                        ? selectedChapter.content
+                        : loadedRecord?.content || '';
+
+                      return (
+                        <article
+                          key={entry.proseId}
+                          className="p-3.5 rounded-xl bg-white dark:bg-night-card border border-black/[0.06] dark:border-white/[0.08] space-y-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <h4 className="font-serif text-sm font-semibold text-ink dark:text-cream leading-snug">
+                                {entry.title}
+                              </h4>
+                              <p className="text-[11px] text-ink-muted dark:text-parchment">
+                                {[
+                                  entry.genre || 'Проза',
+                                  entry.pages ? `${entry.pages} стор.` : null,
+                                  entry.orderCode ? `Замовлення #${entry.orderCode}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </div>
+
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Відкрито</span>
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isLoadingText}
+                              onClick={() => void handleToggleReadPurchasedProse(entry)}
+                              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-ink text-paper dark:bg-cream dark:text-ink text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                            >
+                              {isLoadingText ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <FileText className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>{isExpanded ? 'Згорнути текст' : 'Читати тут'}</span>
+                            </button>
+
+                            {onOpenProse && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onOpenProse(entry.proseId);
+                                  onClose();
+                                }}
+                                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-paper-warm dark:bg-night-elevated hover:bg-paper-sand dark:hover:bg-night-muted text-xs font-medium text-ink dark:text-cream transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                                <span>Відкрити в «Прозі»</span>
+                              </button>
+                            )}
+
+                            {entry.hasPdf &&
+                              (entry.orderCode ? (
+                                <a
+                                  href={`/api/prose/${encodeURIComponent(entry.proseId)}/pdf?order=${encodeURIComponent(entry.orderCode)}&download=1`}
+                                  download={entry.pdfFileName || `${entry.proseId}.pdf`}
+                                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-black/10 dark:border-white/15 hover:bg-paper-warm dark:hover:bg-night-elevated text-xs font-medium text-ink dark:text-cream transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <Download className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Завантажити PDF</span>
+                                </a>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={downloadingPurchasedPdfId === entry.proseId}
+                                  onClick={() => void handleDownloadPurchasedPdf(entry)}
+                                  className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-black/10 dark:border-white/15 hover:bg-paper-warm dark:hover:bg-night-elevated text-xs font-medium text-ink dark:text-cream transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                                >
+                                  {downloadingPurchasedPdfId === entry.proseId ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                  ) : (
+                                    <Download className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  <span>Завантажити PDF</span>
+                                </button>
+                              ))}
+                          </div>
+
+                          {isExpanded && (
+                            <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.08] space-y-2.5">
+                              {isLoadingText && !loadedRecord ? (
+                                <div className="py-6 flex items-center justify-center gap-2 text-ink-muted dark:text-parchment">
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                  <span>Завантаження тексту твору...</span>
+                                </div>
+                              ) : (
+                                <>
+                                  {chapters.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setPurchasedReaderChapterId('base')}
+                                        className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                          purchasedReaderChapterId === 'base'
+                                            ? 'bg-ink text-paper dark:bg-cream dark:text-ink'
+                                            : 'bg-paper-warm dark:bg-night-elevated text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
+                                        }`}
+                                      >
+                                        Основний текст
+                                      </button>
+                                      {chapters.map((ch) => (
+                                        <button
+                                          key={ch.id}
+                                          type="button"
+                                          onClick={() => setPurchasedReaderChapterId(ch.id)}
+                                          className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                            purchasedReaderChapterId === ch.id
+                                              ? 'bg-ink text-paper dark:bg-cream dark:text-ink'
+                                              : 'bg-paper-warm dark:bg-night-elevated text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
+                                          }`}
+                                        >
+                                          {ch.title}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {displayedContent.trim() ? (
+                                    <div className="max-h-[38vh] overflow-y-auto rounded-lg bg-paper dark:bg-night-panel p-3.5 font-serif text-[13px] leading-relaxed text-ink dark:text-cream whitespace-pre-wrap">
+                                      {preserveFormattedText(displayedContent)}
+                                    </div>
+                                  ) : (
+                                    <p className="text-[11px] text-ink-muted dark:text-parchment py-2">
+                                      {entry.hasPdf
+                                        ? 'Цей твір доступний у форматі PDF — скористайтеся кнопкою завантаження вище або відкрийте його у розділі «Проза».'
+                                        : 'Текст твору наразі порожній.'}
+                                    </p>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Quick restore by order code or email */}
+                <form
+                  onSubmit={handleRestoreInCabinet}
+                  className="p-3 rounded-xl bg-white/80 dark:bg-night-card border border-black/[0.06] dark:border-white/[0.08] space-y-2"
+                >
+                  <p className="text-[11px] font-medium text-ink-muted dark:text-parchment">
+                    Купували з іншим email або як гість? Підтягніть покупку за email чи кодом замовлення:
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={cabinetRestoreQuery}
+                      onChange={(e) => setCabinetRestoreQuery(e.target.value)}
+                      placeholder="Email або код (напр. AD-1042)"
+                      className="flex-1 min-w-0 bg-paper-warm dark:bg-night-lift rounded-lg px-3 py-2 text-xs text-ink dark:text-cream focus:outline-none focus:bg-white dark:focus:bg-night-elevated"
+                    />
+                    <button
+                      type="submit"
+                      disabled={cabinetRestoring || !cabinetRestoreQuery.trim()}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-paper-warm dark:bg-night-elevated hover:bg-paper-sand dark:hover:bg-night-muted text-xs font-medium text-ink dark:text-cream transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {cabinetRestoring ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <Search className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>Знайти</span>
+                    </button>
+                  </div>
+                  {cabinetRestoreFeedback && (
+                    <p
+                      className={`text-[11px] ${
+                        cabinetRestoreFeedback.isError
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {cabinetRestoreFeedback.text}
+                    </p>
+                  )}
+                </form>
+              </div>
             ) : cabinetTab === 'works' ? (
               <div className="space-y-3 pt-1">
                 <div className="flex items-center justify-between gap-2">

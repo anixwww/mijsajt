@@ -135,6 +135,8 @@ export function getSqliteDb(): DatabaseSync {
       display_name TEXT,
       photo_url TEXT,
       ip_hash TEXT NOT NULL,
+      check_token_hash TEXT,
+      product_ids_json TEXT,
       status TEXT NOT NULL,
       credited_amount_uah REAL,
       donation_id TEXT,
@@ -145,8 +147,20 @@ export function getSqliteDb(): DatabaseSync {
     );
   `);
 
+  migrateMonobankJarIntentsColumns(dbInstance);
   runOneTimeMigrationIfNeeded(dbInstance);
   return dbInstance;
+}
+
+function migrateMonobankJarIntentsColumns(db: DatabaseSync): void {
+  const cols = db.prepare('PRAGMA table_info(monobank_jar_intents)').all() as Array<{ name?: string }>;
+  const existing = new Set(cols.map((c) => String(c.name || '')));
+  if (!existing.has('check_token_hash')) {
+    db.exec('ALTER TABLE monobank_jar_intents ADD COLUMN check_token_hash TEXT;');
+  }
+  if (!existing.has('product_ids_json')) {
+    db.exec('ALTER TABLE monobank_jar_intents ADD COLUMN product_ids_json TEXT;');
+  }
 }
 
 const COMPROMISED_SMOKE_UIDS = new Set([
@@ -883,10 +897,11 @@ export function purgeExpiredMonobankInvoicesSqlite(): void {
 
 export interface SqliteMonobankJarIntent {
   intentId: string;
-  kind: 'donation' | 'prose';
+  kind: 'donation' | 'prose' | 'store';
   jarId: string;
   baselineKopecks: number;
   proseId?: string;
+  productIds?: string[];
   expectedAmountUah?: number;
   expectedAmountKopecks?: number;
   orderCode?: string;
@@ -896,6 +911,7 @@ export interface SqliteMonobankJarIntent {
   displayName?: string;
   photoUrl?: string;
   ipHash: string;
+  checkTokenHash?: string;
   status: 'pending' | 'credited' | 'paid';
   creditedAmountUah?: number;
   donationId?: string;
@@ -904,15 +920,66 @@ export interface SqliteMonobankJarIntent {
   expiresAtMs: number;
 }
 
+function mapMonobankJarIntentRow(row: any): SqliteMonobankJarIntent {
+  let parsedProductIds: string[] | undefined;
+  if (typeof row.product_ids_json === 'string' && row.product_ids_json) {
+    try {
+      const parsed = JSON.parse(row.product_ids_json);
+      if (Array.isArray(parsed)) {
+        parsedProductIds = parsed.filter((id): id is string => typeof id === 'string');
+      }
+    } catch {
+      parsedProductIds = undefined;
+    }
+  }
+  const kind: SqliteMonobankJarIntent['kind'] =
+    row.kind === 'prose' ? 'prose' : row.kind === 'store' ? 'store' : 'donation';
+
+  return {
+    intentId: row.intent_id,
+    kind,
+    jarId: row.jar_id,
+    baselineKopecks: Number(row.baseline_kopecks) || 0,
+    proseId: row.prose_id || undefined,
+    productIds: parsedProductIds,
+    expectedAmountUah:
+      row.expected_amount_uah !== null && row.expected_amount_uah !== undefined
+        ? Number(row.expected_amount_uah)
+        : undefined,
+    expectedAmountKopecks:
+      row.expected_amount_kopecks !== null && row.expected_amount_kopecks !== undefined
+        ? Number(row.expected_amount_kopecks)
+        : undefined,
+    orderCode: row.order_code || undefined,
+    buyerName: row.buyer_name || undefined,
+    buyerEmail: row.buyer_email || undefined,
+    guestUid: row.guest_uid || undefined,
+    displayName: row.display_name || undefined,
+    photoUrl: row.photo_url || undefined,
+    ipHash: row.ip_hash,
+    checkTokenHash: row.check_token_hash || undefined,
+    status: row.status,
+    creditedAmountUah:
+      row.credited_amount_uah !== null && row.credited_amount_uah !== undefined
+        ? Number(row.credited_amount_uah)
+        : undefined,
+    donationId: row.donation_id || undefined,
+    finalizedOrderCode: row.finalized_order_code || undefined,
+    createdAtMs: Number(row.created_at_ms) || 0,
+    expiresAtMs: Number(row.expires_at_ms) || 0,
+  };
+}
+
 export function upsertMonobankJarIntentSqlite(intent: SqliteMonobankJarIntent): void {
   const db = getSqliteDb();
   const stmt = db.prepare(`
     INSERT OR REPLACE INTO monobank_jar_intents (
-      intent_id, kind, jar_id, baseline_kopecks, prose_id, expected_amount_uah, expected_amount_kopecks,
-      order_code, buyer_name, buyer_email, guest_uid, display_name, photo_url, ip_hash,
+      intent_id, kind, jar_id, baseline_kopecks, prose_id, product_ids_json,
+      expected_amount_uah, expected_amount_kopecks,
+      order_code, buyer_name, buyer_email, guest_uid, display_name, photo_url, ip_hash, check_token_hash,
       status, credited_amount_uah, donation_id, finalized_order_code,
       created_at_ms, expires_at_ms, updated_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   stmt.run(
     intent.intentId,
@@ -920,6 +987,7 @@ export function upsertMonobankJarIntentSqlite(intent: SqliteMonobankJarIntent): 
     intent.jarId,
     Math.round(intent.baselineKopecks),
     intent.proseId || null,
+    intent.productIds ? JSON.stringify(intent.productIds) : null,
     intent.expectedAmountUah ?? null,
     intent.expectedAmountKopecks ?? null,
     intent.orderCode || null,
@@ -929,6 +997,7 @@ export function upsertMonobankJarIntentSqlite(intent: SqliteMonobankJarIntent): 
     intent.displayName || null,
     intent.photoUrl || null,
     intent.ipHash,
+    intent.checkTokenHash || null,
     intent.status,
     intent.creditedAmountUah ?? null,
     intent.donationId || null,
@@ -944,28 +1013,19 @@ export function getMonobankJarIntentSqlite(intentId: string): SqliteMonobankJarI
   const stmt = db.prepare('SELECT * FROM monobank_jar_intents WHERE intent_id = ?');
   const row = stmt.get(intentId) as any;
   if (!row) return null;
-  return {
-    intentId: row.intent_id,
-    kind: row.kind === 'prose' ? 'prose' : 'donation',
-    jarId: row.jar_id,
-    baselineKopecks: Number(row.baseline_kopecks) || 0,
-    proseId: row.prose_id || undefined,
-    expectedAmountUah: row.expected_amount_uah !== null && row.expected_amount_uah !== undefined ? Number(row.expected_amount_uah) : undefined,
-    expectedAmountKopecks: row.expected_amount_kopecks !== null && row.expected_amount_kopecks !== undefined ? Number(row.expected_amount_kopecks) : undefined,
-    orderCode: row.order_code || undefined,
-    buyerName: row.buyer_name || undefined,
-    buyerEmail: row.buyer_email || undefined,
-    guestUid: row.guest_uid || undefined,
-    displayName: row.display_name || undefined,
-    photoUrl: row.photo_url || undefined,
-    ipHash: row.ip_hash,
-    status: row.status,
-    creditedAmountUah: row.credited_amount_uah !== null && row.credited_amount_uah !== undefined ? Number(row.credited_amount_uah) : undefined,
-    donationId: row.donation_id || undefined,
-    finalizedOrderCode: row.finalized_order_code || undefined,
-    createdAtMs: Number(row.created_at_ms) || 0,
-    expiresAtMs: Number(row.expires_at_ms) || 0,
-  };
+  return mapMonobankJarIntentRow(row);
+}
+
+export function listActivePendingPurchaseJarIntentsSqlite(
+  jarId: string,
+  nowMs = Date.now()
+): SqliteMonobankJarIntent[] {
+  const db = getSqliteDb();
+  const stmt = db.prepare(
+    "SELECT * FROM monobank_jar_intents WHERE jar_id = ? AND kind IN ('prose', 'store') AND status = 'pending' AND expires_at_ms > ? ORDER BY created_at_ms DESC"
+  );
+  const rows = stmt.all(jarId, nowMs) as Array<any>;
+  return rows.map(mapMonobankJarIntentRow);
 }
 
 export function purgeExpiredMonobankJarIntentsSqlite(): void {

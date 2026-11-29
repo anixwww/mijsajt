@@ -285,6 +285,7 @@ export interface PaymentSummary {
   receiptSignature?: string;
   transactionId: string;
   paidAt: string;
+  receiptEmailSentAt?: string;
 }
 
 export interface EncryptedPiiEnvelope {
@@ -677,6 +678,7 @@ export interface CatalogMeResponse {
   productUserRatings: Record<string, number>;
   radioEmbedTargets: Record<string, string>;
   radioHydratedChanged?: boolean;
+  purchasedAccess?: PurchasedAccess[];
 }
 
 export function isPhysicalProduct(type: UnlockedAccessType): boolean {

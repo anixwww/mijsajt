@@ -97,6 +97,7 @@ export const HeroActionModals = memo(function HeroActionModals({
     goalUah?: number | null;
   } | null>(null);
   const [jarIntentId, setJarIntentId] = useState<string | null>(null);
+  const [jarCheckToken, setJarCheckToken] = useState<string | null>(null);
   const [donorNameDraft, setDonorNameDraft] = useState('');
   const [jarCheckState, setJarCheckState] = useState<
     'idle' | 'watching' | 'checking' | 'credited'
@@ -181,15 +182,18 @@ export const HeroActionModals = memo(function HeroActionModals({
   );
 
   const ensureMonobankIntent = useCallback(
-    async (forceNew = false): Promise<string | null> => {
+    async (forceNew = false): Promise<{ intentId: string; checkToken?: string } | null> => {
       if (!monobankJarUrl) return null;
-      if (!forceNew && jarIntentId) return jarIntentId;
+      if (!forceNew && jarIntentId) {
+        return { intentId: jarIntentId, ...(jarCheckToken ? { checkToken: jarCheckToken } : {}) };
+      }
       try {
         if (!forceNew) {
           const raw = localStorage.getItem(MONOBANK_INTENT_STORAGE_KEY);
           if (raw) {
             const parsed = JSON.parse(raw) as {
               intentId?: string;
+              checkToken?: string;
               createdAtMs?: number;
               donorName?: string;
             };
@@ -199,10 +203,14 @@ export const HeroActionModals = memo(function HeroActionModals({
               Date.now() - parsed.createdAtMs < 55 * 60 * 1000
             ) {
               setJarIntentId(parsed.intentId);
+              setJarCheckToken(typeof parsed.checkToken === 'string' ? parsed.checkToken : null);
               if (!guestUser && parsed.donorName && !donorNameDraft) {
                 setDonorNameDraft(parsed.donorName);
               }
-              return parsed.intentId;
+              return {
+                intentId: parsed.intentId,
+                ...(typeof parsed.checkToken === 'string' ? { checkToken: parsed.checkToken } : {}),
+              };
             }
           }
         }
@@ -223,12 +231,15 @@ export const HeroActionModals = memo(function HeroActionModals({
         if (!res.ok) return null;
         const data = (await res.json()) as {
           intentId?: string;
+          checkToken?: string;
           jarTitle?: string;
           amountUah?: number;
           goalUah?: number | null;
         };
         if (data.intentId) {
+          const nextCheckToken = typeof data.checkToken === 'string' ? data.checkToken : undefined;
           setJarIntentId(data.intentId);
+          setJarCheckToken(nextCheckToken || null);
           if (typeof data.amountUah === 'number') {
             setJarInfo((prev) => ({
               enabled: true,
@@ -242,6 +253,7 @@ export const HeroActionModals = memo(function HeroActionModals({
               MONOBANK_INTENT_STORAGE_KEY,
               JSON.stringify({
                 intentId: data.intentId,
+                ...(nextCheckToken ? { checkToken: nextCheckToken } : {}),
                 createdAtMs: Date.now(),
                 donorName: guestUser?.displayName || donorNameDraft.trim() || undefined,
               })
@@ -249,20 +261,25 @@ export const HeroActionModals = memo(function HeroActionModals({
           } catch {
             // Ignore storage write failures
           }
-          return data.intentId;
+          return {
+            intentId: data.intentId,
+            ...(nextCheckToken ? { checkToken: nextCheckToken } : {}),
+          };
         }
         return null;
       } catch {
         return null;
       }
     },
-    [buildMonobankHeaders, donorNameDraft, guestUser, jarIntentId, monobankJarUrl]
+    [buildMonobankHeaders, donorNameDraft, guestUser, jarCheckToken, jarIntentId, monobankJarUrl]
   );
 
   const checkMonobankDonation = useCallback(
     async (manualTrigger = false) => {
-      const activeId = jarIntentId || (await ensureMonobankIntent(false));
-      if (!activeId) return;
+      const resolved = jarIntentId
+        ? { intentId: jarIntentId, checkToken: jarCheckToken || undefined }
+        : await ensureMonobankIntent(false);
+      if (!resolved?.intentId) return;
       if (manualTrigger) {
         setJarCheckState('checking');
         setJarStatusNote(null);
@@ -274,7 +291,8 @@ export const HeroActionModals = memo(function HeroActionModals({
           credentials: 'include',
           headers,
           body: JSON.stringify({
-            intentId: activeId,
+            intentId: resolved.intentId,
+            ...(resolved.checkToken ? { checkToken: resolved.checkToken } : {}),
             donorName: !guestUser && donorNameDraft.trim() ? donorNameDraft.trim() : undefined,
           }),
         });
@@ -298,6 +316,7 @@ export const HeroActionModals = memo(function HeroActionModals({
           setCreditedAmountUah(data.amountUah);
           setJarStatusNote(null);
           setJarIntentId(null);
+          setJarCheckToken(null);
           try {
             localStorage.removeItem(MONOBANK_INTENT_STORAGE_KEY);
           } catch {
@@ -312,8 +331,9 @@ export const HeroActionModals = memo(function HeroActionModals({
             // Ignore storage removal errors
           }
           setJarIntentId(null);
-          const freshId = await ensureMonobankIntent(true);
-          setJarCheckState(freshId ? 'watching' : 'idle');
+          setJarCheckToken(null);
+          const fresh = await ensureMonobankIntent(true);
+          setJarCheckState(fresh?.intentId ? 'watching' : 'idle');
           if (manualTrigger) {
             setJarStatusNote('Очікуємо надходження донату на банку...');
           }
@@ -332,7 +352,7 @@ export const HeroActionModals = memo(function HeroActionModals({
         }
       }
     },
-    [buildMonobankHeaders, donorNameDraft, ensureMonobankIntent, guestUser, jarIntentId]
+    [buildMonobankHeaders, donorNameDraft, ensureMonobankIntent, guestUser, jarCheckToken, jarIntentId]
   );
 
   useEffect(() => {

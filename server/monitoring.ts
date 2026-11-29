@@ -4,6 +4,8 @@ export type AlertType =
   | 'SQLITE_SAVE_FAILED'
   | 'MONOBANK_WEBHOOK_REJECTED'
   | 'MONOBANK_PAYMENT_MISMATCH'
+  | 'MAILER_NOT_CONFIGURED'
+  | 'RECEIPT_EMAIL_FAILED'
   | 'UNHANDLED_SERVER_ERROR';
 
 export interface ProductionAlertOptions {

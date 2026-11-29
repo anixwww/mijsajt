@@ -48,6 +48,18 @@ import {
   createEncryptedPaymentEnvelope,
 } from '../utils/paymentCrypto.ts';
 import {
+  clearPendingProseInvoice,
+  clearPendingProseJarIntent,
+  PAYMENT_UNLOCKED_EVENT,
+  readPendingProseInvoice,
+  readPendingProseJarIntent,
+  writePendingProseInvoice,
+  writePendingProseJarIntent,
+  type PaymentUnlockedDetail,
+  type PendingProseInvoice,
+  type PendingProseJarIntent,
+} from '../utils/pendingPayments.ts';
+import {
   readOfflineProseContent,
   readOfflineProsePdf,
   saveOfflineProseContent,
@@ -268,23 +280,10 @@ export const ProseSection = memo(function ProseSection({
   const [buyerEmail, setBuyerEmail] = useState('');
   const [submittingPayment, setSubmittingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
-  const [pendingMonobankInvoice, setPendingMonobankInvoice] = useState<{
-    workId: string;
-    invoiceId: string;
-    pageUrl: string;
-    orderCode: string;
-    amountUah: number;
-    statusText?: string;
-  } | null>(null);
-  const [pendingProseJarIntent, setPendingProseJarIntent] = useState<{
-    workId: string;
-    intentId: string;
-    jarUrl: string;
-    orderCode: string;
-    amountUah: number;
-    createdAtMs: number;
-    statusText?: string;
-  } | null>(null);
+  const [pendingMonobankInvoice, setPendingMonobankInvoice] =
+    useState<PendingProseInvoice | null>(null);
+  const [pendingProseJarIntent, setPendingProseJarIntent] =
+    useState<PendingProseJarIntent | null>(null);
   const [copiedJarLink, setCopiedJarLink] = useState(false);
   const [checkingMonobankStatus, setCheckingMonobankStatus] = useState(false);
   const hasMonobankJar = Boolean(monobankJarUrl.trim());
@@ -497,15 +496,21 @@ export const ProseSection = memo(function ProseSection({
 
   const openWork = (work: ProseWork, initialView: PaywallView ='offer', openComments = false) => {
     trackClick(`prose:${work.id}`,`Проза: «${work.title}»`,'content');
+    const unlocked = Boolean(unlockedMap[work.id]);
+    const storedJar = !unlocked ? readPendingProseJarIntent() : null;
+    const storedInv = !unlocked ? readPendingProseInvoice() : null;
+    const matchingJar = storedJar && storedJar.workId === work.id ? storedJar : null;
+    const matchingInv = !matchingJar && storedInv && storedInv.workId === work.id ? storedInv : null;
+
     setActiveWorkId(work.id);
     setActiveChapterId('base');
     setActivePageIndex(0);
-    setPaywallView(initialView);
+    setPaywallView(matchingJar || matchingInv ? 'checkout' : initialView);
     setShowRestoreBox(false);
     setRestoreMessage(null);
     setPaymentError(null);
-    setPendingMonobankInvoice(null);
-    setPendingProseJarIntent(null);
+    setPendingMonobankInvoice(matchingInv);
+    setPendingProseJarIntent(matchingJar);
     setCopiedJarLink(false);
     setLoadContentError(null);
     setJustUnlockedOrder(null);
@@ -912,6 +917,7 @@ export const ProseSection = memo(function ProseSection({
           if (Array.isArray(data.chapters)) {
             setLoadedChapters((prev) => ({ ...prev, [work.id]: data.chapters }));
           }
+          clearPendingProseInvoice();
           setPendingMonobankInvoice(null);
           setJustUnlockedOrder({ workId: work.id, orderCode: data.orderCode });
           onProsePurchased(data.unlockedAccess, data.orderCode);
@@ -928,6 +934,9 @@ export const ProseSection = memo(function ProseSection({
         }
 
         if (data.status === 'failure' || data.status === 'expired' || data.status === 'reversed') {
+          if (data.status === 'expired') {
+            clearPendingProseInvoice();
+          }
           setPendingMonobankInvoice((prev) =>
             prev && prev.invoiceId === invoiceId
               ? {
@@ -964,68 +973,95 @@ export const ProseSection = memo(function ProseSection({
   );
 
   const clearStoredProseJarIntent = useCallback(() => {
-    try {
-      localStorage.removeItem('dankiv_pending_prose_jar_intent');
-    } catch {
-      // Ignore storage errors
-    }
+    clearPendingProseJarIntent();
   }, []);
 
   useEffect(() => {
     if (!activeWork) return;
     if (unlockedMap[activeWork.id]) {
-      clearStoredProseJarIntent();
+      const storedJar = readPendingProseJarIntent();
+      if (storedJar?.workId === activeWork.id) {
+        clearPendingProseJarIntent();
+      }
+      const storedInv = readPendingProseInvoice();
+      if (storedInv?.workId === activeWork.id) {
+        clearPendingProseInvoice();
+      }
       setPendingProseJarIntent(null);
+      setPendingMonobankInvoice(null);
       return;
     }
-    try {
-      const raw = localStorage.getItem('dankiv_pending_prose_jar_intent');
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        workId?: string;
-        intentId?: string;
-        jarUrl?: string;
-        orderCode?: string;
-        amountUah?: number;
-        createdAtMs?: number;
-      };
-      if (
-        parsed?.workId === activeWork.id &&
-        parsed?.intentId &&
-        parsed?.jarUrl &&
-        typeof parsed.createdAtMs === 'number' &&
-        Date.now() - parsed.createdAtMs < 60 * 60 * 1000
-      ) {
-        setPendingProseJarIntent({
-          workId: parsed.workId,
-          intentId: parsed.intentId,
-          jarUrl: parsed.jarUrl,
-          orderCode: parsed.orderCode || '',
-          amountUah: Number(parsed.amountUah || activeWork.priceUah || 0),
-          createdAtMs: parsed.createdAtMs,
-        });
-        setPaywallView('checkout');
-      }
-    } catch {
-      // Ignore storage parse failures
+
+    const storedJar = readPendingProseJarIntent();
+    if (storedJar && storedJar.workId === activeWork.id) {
+      setPendingProseJarIntent(storedJar);
+      setPaywallView('checkout');
+      return;
     }
-  }, [activeWork, unlockedMap, clearStoredProseJarIntent]);
+
+    const storedInv = readPendingProseInvoice();
+    if (storedInv && storedInv.workId === activeWork.id) {
+      setPendingMonobankInvoice(storedInv);
+      setPaywallView('checkout');
+    }
+  }, [activeWork, unlockedMap]);
+
+  useEffect(() => {
+    const onPaymentUnlocked = (e: Event) => {
+      const detail = (e as CustomEvent<PaymentUnlockedDetail>).detail;
+      if (!detail || detail.kind !== 'prose') return;
+      if (typeof detail.content === 'string') {
+        setLoadedContents((prev) => ({ ...prev, [detail.workId]: detail.content! }));
+      }
+      if (Array.isArray(detail.chapters)) {
+        setLoadedChapters((prev) => ({ ...prev, [detail.workId]: detail.chapters! }));
+      }
+      if (activeWork?.id === detail.workId) {
+        setPendingProseJarIntent(null);
+        setPendingMonobankInvoice(null);
+        setJustUnlockedOrder({ workId: detail.workId, orderCode: detail.orderCode });
+        setPaywallView('offer');
+        setBuyerName('');
+        setBuyerEmail('');
+        if ((detail.hasPdf || activeWork.hasPdf) && !pdfBlobUrls[activeWork.id]) {
+          void fetchUnlockedPdf(activeWork, detail.orderCode);
+        }
+        if (modalScrollRef.current) {
+          modalScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }
+    };
+    window.addEventListener(PAYMENT_UNLOCKED_EVENT, onPaymentUnlocked);
+    return () => window.removeEventListener(PAYMENT_UNLOCKED_EVENT, onPaymentUnlocked);
+  }, [activeWork, pdfBlobUrls]);
 
   useEffect(() => {
     if (!activeWork || !pendingMonobankInvoice || pendingMonobankInvoice.workId !== activeWork.id) {
       return;
     }
-    const timer = window.setInterval(() => {
-      checkMonobankInvoiceStatus(activeWork, pendingMonobankInvoice.invoiceId);
-    }, 3200);
-    return () => window.clearInterval(timer);
+    const checkNow = () => {
+      void checkMonobankInvoiceStatus(activeWork, pendingMonobankInvoice.invoiceId);
+    };
+    checkNow();
+    const timer = window.setInterval(checkNow, 3200);
+    const onFocus = () => checkNow();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkNow();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [activeWork, pendingMonobankInvoice, checkMonobankInvoiceStatus]);
 
   const checkMonobankJarProseStatus = useCallback(
     async (
       work: ProseWork,
       intentId: string,
-      options?: { manual?: boolean }
+      options?: { manual?: boolean; checkToken?: string }
     ) => {
       if (options?.manual) {
         setCheckingMonobankStatus(true);
@@ -1033,6 +1069,10 @@ export const ProseSection = memo(function ProseSection({
       }
       try {
         const authToken = getGuestToken ? await getGuestToken().catch(() => null) : null;
+        const resolvedCheckToken =
+          options?.checkToken ||
+          (pendingProseJarIntent?.intentId === intentId ? pendingProseJarIntent.checkToken : undefined) ||
+          readPendingProseJarIntent()?.checkToken;
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
@@ -1043,7 +1083,10 @@ export const ProseSection = memo(function ProseSection({
           method: 'POST',
           credentials: 'include',
           headers,
-          body: JSON.stringify({ intentId }),
+          body: JSON.stringify({
+            intentId,
+            ...(resolvedCheckToken ? { checkToken: resolvedCheckToken } : {}),
+          }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -1122,7 +1165,7 @@ export const ProseSection = memo(function ProseSection({
         }
       }
     },
-    [clearStoredProseJarIntent, getGuestToken, onProsePurchased]
+    [clearStoredProseJarIntent, getGuestToken, onProsePurchased, pendingProseJarIntent]
   );
 
   useEffect(() => {
@@ -1130,8 +1173,11 @@ export const ProseSection = memo(function ProseSection({
       return;
     }
     const checkNow = () => {
-      void checkMonobankJarProseStatus(activeWork, pendingProseJarIntent.intentId);
+      void checkMonobankJarProseStatus(activeWork, pendingProseJarIntent.intentId, {
+        checkToken: pendingProseJarIntent.checkToken,
+      });
     };
+    checkNow();
     const timer = window.setInterval(checkNow, 3500);
     const onFocus = () => checkNow();
     const onVisibility = () => {
@@ -1177,20 +1223,19 @@ export const ProseSection = memo(function ProseSection({
         return;
       }
 
-      const nextIntent = {
+      const nextIntent: PendingProseJarIntent = {
         workId: work.id,
         intentId: String(data.intentId || ''),
+        ...(typeof data.checkToken === 'string' && data.checkToken
+          ? { checkToken: data.checkToken }
+          : {}),
         jarUrl: String(data.jarUrl || monobankJarUrl),
         orderCode: String(data.orderCode || ''),
         amountUah: Number(data.amountUah || 0),
         createdAtMs: Date.now(),
       };
       setPendingProseJarIntent(nextIntent);
-      try {
-        localStorage.setItem('dankiv_pending_prose_jar_intent', JSON.stringify(nextIntent));
-      } catch {
-        // Ignore storage errors
-      }
+      writePendingProseJarIntent(nextIntent);
     } catch (err) {
       setPaymentError(err instanceof Error && err.message ? err.message : 'Помилка з’єднання із сервером.');
     } finally {
@@ -1237,13 +1282,16 @@ export const ProseSection = memo(function ProseSection({
       }
 
       if (data.mode === 'acquiring' && typeof data.invoiceId === 'string' && typeof data.pageUrl === 'string') {
-        setPendingMonobankInvoice({
+        const nextInvoice: PendingProseInvoice = {
           workId: work.id,
           invoiceId: data.invoiceId,
           pageUrl: data.pageUrl,
           orderCode: data.orderCode || '',
           amountUah: Number(data.amountUah || sealed.amountUah),
-        });
+          createdAtMs: Date.now(),
+        };
+        setPendingMonobankInvoice(nextInvoice);
+        writePendingProseInvoice(nextInvoice);
         return;
       }
 
@@ -1605,21 +1653,40 @@ export const ProseSection = memo(function ProseSection({
                       </span>
                     );
                   })()}
-                  {authOnly && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={`inline-flex items-center gap-1 font-medium ${
-                          unlocked
-                            ? 'text-pine-deep dark:text-silver'
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={`inline-flex items-center gap-1 font-semibold ${
+                      unlocked
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : paid
+                          ? 'text-amber-800 dark:text-amber-300'
+                          : authOnly
+                            ? 'text-pine dark:text-silver'
                             : 'text-pine dark:text-silver'
-                        }`}
-                      >
+                    }`}
+                  >
+                    {unlocked ? (
+                      <>
+                        <ShieldCheck className="w-3 h-3 shrink-0" strokeWidth={2} />
+                        <span>Відкрито</span>
+                      </>
+                    ) : paid ? (
+                      <>
+                        <HryvniaIcon className="w-3 h-3 shrink-0" />
+                        <span>Платно · {effectivePrice} ₴</span>
+                      </>
+                    ) : authOnly ? (
+                      <>
                         <UserCheck className="w-3 h-3 shrink-0" strokeWidth={2} />
-                        <span>{unlocked ? 'Відкрито' : 'Для авторизованих'}</span>
-                      </span>
-                    </>
-                  )}
+                        <span>Для акаунтів</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={2} />
+                        <span>Безкоштовно</span>
+                      </>
+                    )}
+                  </span>
                 </div>
 
                 {work.ratingCount > 0 && (
@@ -3653,6 +3720,7 @@ export const ProseSection = memo(function ProseSection({
                                     onClick={() =>
                                       checkMonobankJarProseStatus(activeWork, pendingProseJarIntent.intentId, {
                                         manual: true,
+                                        checkToken: pendingProseJarIntent.checkToken,
                                       })
                                     }
                                     className="btn-editorial-secondary min-h-[46px] px-4 py-2.5 text-xs"
@@ -3677,6 +3745,7 @@ export const ProseSection = memo(function ProseSection({
                             <button
                               type="button"
                               onClick={() => {
+                                clearPendingProseInvoice();
                                 setPendingMonobankInvoice(null);
                                 setPaymentError(null);
                               }}

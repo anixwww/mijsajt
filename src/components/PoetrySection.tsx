@@ -13,7 +13,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { AnimatePresence, m, type PanInfo } from 'motion/react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   GuestUser,
@@ -106,7 +106,7 @@ function PoemViewsIcon({ className = 'w-4 h-4' }: { className?: string }) {
 
 const SWIPE_VARIANTS = {
   enter: (direction: number) => ({
-    x: direction >= 0 ? 50 : -50,
+    x: direction >= 0 ? 44 : -44,
     opacity: 0,
   }),
   center: {
@@ -114,7 +114,7 @@ const SWIPE_VARIANTS = {
     opacity: 1,
   },
   exit: (direction: number) => ({
-    x: direction >= 0 ? -50 : 50,
+    x: direction >= 0 ? -44 : 44,
     opacity: 0,
   }),
 };
@@ -171,6 +171,14 @@ export const PoetrySection = memo(function PoetrySection({
   const handledDeepLinkRef = useRef<string | null>(null);
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const fetchingPoemIdsRef = useRef<Set<string>>(new Set());
+  const lastSwipeTriggerRef = useRef<number>(0);
+  const didDragRef = useRef<boolean>(false);
+  const touchSwipeStartRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    blocked: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (!sortMenuOpen) return;
@@ -574,15 +582,90 @@ export const PoetrySection = memo(function PoetrySection({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handlePrev, handleNext, immersionMode, zoomedPhotoUrl, submitModalOpen, onToggleImmersionMode]);
 
-  const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    const count = poemSourceTab === 'weekly' ? weeklySorted.length : sortedPoems.length;
-    if (count <= 1 || isRatingDragging) return;
-    if (info.offset.x < -40 || info.velocity.x < -250) {
-      handleNext();
-    } else if (info.offset.x > 40 || info.velocity.x > 250) {
-      handlePrev();
+  const triggerSwipeNavigation = useCallback(
+    (direction: 'prev' | 'next') => {
+      const now = Date.now();
+      if (now - lastSwipeTriggerRef.current < 300) return;
+      lastSwipeTriggerRef.current = now;
+      if (direction === 'next') {
+        handleNext();
+      } else {
+        handlePrev();
+      }
+    },
+    [handleNext, handlePrev]
+  );
+
+  const handleDragStart = () => {
+    didDragRef.current = false;
+  };
+
+  const handleDrag = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+    if (Math.abs(info.offset.x) > 8) {
+      didDragRef.current = true;
     }
   };
+
+  const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+    const count = poemSourceTab === 'weekly' ? weeklySorted.length : sortedPoems.length;
+    if (didDragRef.current) {
+      window.setTimeout(() => {
+        didDragRef.current = false;
+      }, 60);
+    }
+    if (count <= 1 || isRatingDragging) return;
+    if (info.offset.x < -36 || info.velocity.x < -220) {
+      triggerSwipeNavigation('next');
+    } else if (info.offset.x > 36 || info.velocity.x > 220) {
+      triggerSwipeNavigation('prev');
+    }
+  };
+
+  const handlePoemTouchStart = useCallback(
+    (e: ReactTouchEvent<HTMLElement>) => {
+      const count = poemSourceTab === 'weekly' ? weeklySorted.length : sortedPoems.length;
+      if (count <= 1 || isRatingDragging || e.touches.length !== 1) {
+        touchSwipeStartRef.current = null;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const blocked = Boolean(
+        target?.closest(
+          'input, textarea, select, iframe, [role="slider"], [data-no-poem-swipe="true"]'
+        )
+      );
+      const touch = e.touches[0];
+      touchSwipeStartRef.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        time: Date.now(),
+        blocked,
+      };
+    },
+    [poemSourceTab, weeklySorted.length, sortedPoems.length, isRatingDragging]
+  );
+
+  const handlePoemTouchEnd = useCallback(
+    (e: ReactTouchEvent<HTMLElement>) => {
+      const start = touchSwipeStartRef.current;
+      touchSwipeStartRef.current = null;
+      if (!start || start.blocked || isRatingDragging || e.changedTouches.length !== 1) {
+        return;
+      }
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      const dt = Date.now() - start.time;
+      if (dt <= 800 && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        triggerSwipeNavigation(dx < 0 ? 'next' : 'prev');
+      }
+    },
+    [isRatingDragging, triggerSwipeNavigation]
+  );
+
+  const handlePoemTouchCancel = useCallback(() => {
+    touchSwipeStartRef.current = null;
+  }, []);
 
   const getPoemShareUrl = (poemId: string) =>
 `${window.location.origin}${window.location.pathname}#poetry/${encodeURIComponent(poemId)}`;
@@ -1021,12 +1104,18 @@ export const PoetrySection = memo(function PoetrySection({
                     initial="enter"
                     animate="center"
                     exit="exit"
-                    transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                    transition={{ duration: 0.17, ease: [0.16, 1, 0.3, 1] }}
                     drag={isFixedSnapshot && weeklySorted.length > 1 ? 'x' : false}
                     dragConstraints={{ left: 0, right: 0 }}
                     dragElastic={0.22}
+                    dragMomentum={false}
                     dragDirectionLock
+                    onDragStart={handleDragStart}
+                    onDrag={handleDrag}
                     onDragEnd={handleDragEnd}
+                    onTouchStart={handlePoemTouchStart}
+                    onTouchEnd={handlePoemTouchEnd}
+                    onTouchCancel={handlePoemTouchCancel}
                     style={
                       immersionMode
                         ? { color: '#F4F1EA' }
@@ -1034,7 +1123,7 @@ export const PoetrySection = memo(function PoetrySection({
                           ? { color: activeTextColor }
                           : undefined
                     }
-                    className={`rounded-2xl select-text will-change-transform transition-all duration-[2000ms] ease-out ${
+                    className={`rounded-2xl select-text will-change-transform transition-[color,background-color,padding] duration-[2000ms] ease-out ${
                       isFixedSnapshot && weeklySorted.length > 1
                         ? 'cursor-grab active:cursor-grabbing'
                         : ''
@@ -1063,14 +1152,14 @@ export const PoetrySection = memo(function PoetrySection({
                             overflow: 'hidden',
                             pointerEvents: 'none',
                           }}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onTouchStart={(e) => e.stopPropagation()}
-                          onMouseDown={(e) => e.stopPropagation()}
                           className="mb-6 cursor-auto w-screen relative left-1/2 -translate-x-1/2"
                         >
                           <button
                             type="button"
-                            onClick={() => setZoomedPhotoUrl(item.imageUrl || null)}
+                            onClick={() => {
+                              if (didDragRef.current) return;
+                              setZoomedPhotoUrl(item.imageUrl || null);
+                            }}
                             aria-label={`Переглянути фото до вірша «${item.title}»`}
                             className="group relative block w-full overflow-hidden bg-black/10 cursor-zoom-in shadow-[0_12px_30px_-14px_rgba(0,0,0,0.42)]"
                           >
@@ -1437,73 +1526,128 @@ export const PoetrySection = memo(function PoetrySection({
           )}
 
       {currentPoem && (
-        <m.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="overflow-visible"
-        >
-          <AnimatePresence mode="wait" custom={swipeDirection} initial={false}>
-            <m.article
-              key={currentPoem.id}
-              custom={swipeDirection}
-              variants={SWIPE_VARIANTS}
-              initial="enter"
-              animate="center"
-              exit="exit"
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-              drag={sortedPoems.length > 1 && !isRatingDragging ? 'x' : false}
-              dragConstraints={{ left: 0, right: 0 }}
-              dragElastic={0.22}
-              dragDirectionLock
-              onDragEnd={handleDragEnd}
-              style={
-                immersionMode
-                  ? { color: '#F4F1EA' }
-                  : activeTextColor
-                    ? { color: activeTextColor }
-                    : undefined
-              }
-              className={`rounded-2xl cursor-grab active:cursor-grabbing select-text will-change-transform transition-all duration-[2000ms] ease-out ${
-                immersionMode
-                  ? 'bg-transparent min-h-[calc(100dvh-6rem)] flex flex-col justify-center px-2 sm:px-8 md:px-10 py-10'
-                  : `perf-card p-6 sm:p-8 md:p-10 ${
-                      hasCustomSurface
-                        ? 'bg-transparent'
-                        : isHomeSurfaceTab
-                          ? 'bg-white dark:bg-night-lift shadow-[0_18px_42px_-22px_rgba(24,48,33,0.28)] dark:shadow-[0_20px_46px_-20px_rgba(0,0,0,0.82)]'
-                          : 'bg-white dark:bg-night-card'
-                    }`
-              }`}
+        <>
+          {!immersionMode && sortedPoems.length > 1 && (
+            <nav
+              aria-label="Навігація віршами"
+              className="mb-3 flex items-center justify-between gap-2"
             >
-              {/* Poem Photo (slowly dims out during space immersion) */}
-              <AnimatePresence initial={false}>
-                {!immersionMode && currentPoem.imageUrl && (
-                  <m.div
-                    key="poem-photo"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1, height: 'auto', marginBottom: 24, transition: { duration: 0.5 } }}
-                    exit={{
-                      opacity: 0,
-                      height: 0,
-                      marginBottom: 0,
-                      overflow: 'hidden',
-                      pointerEvents: 'none',
-                      transition: {
-                        opacity: { duration: 1.4, ease: [0.22, 1, 0.36, 1] },
-                        height: { duration: 0.9, delay: 0.5, ease: [0.22, 1, 0.36, 1] },
-                        marginBottom: { duration: 0.9, delay: 0.5, ease: [0.22, 1, 0.36, 1] },
-                      },
-                    }}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onTouchStart={(e) => e.stopPropagation()}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    className="mb-6 cursor-auto w-screen relative left-1/2 -translate-x-1/2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setZoomedPhotoUrl(currentPoem.imageUrl || null)}
-                      aria-label={`Переглянути фото до вірша «${currentPoem.title}»`}
+              <button
+                type="button"
+                onClick={handlePrev}
+                aria-label="Попередній вірш"
+                style={hasCustomSurface ? actionIconStyle : undefined}
+                className={`touch-surface inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                  hasCustomSurface
+                    ? 'hover:opacity-90'
+                    : 'text-ink dark:text-cream bg-paper-warm dark:bg-night-surface hover:bg-paper-sand dark:hover:bg-night-soft'
+                }`}
+              >
+                <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={1.9} />
+                <span>Попередній</span>
+              </button>
+
+              <span
+                style={activeTextColor ? { color: activeTextColor, opacity: 0.85 } : undefined}
+                className={`text-xs font-mono tabular-nums select-none ${
+                  activeTextColor ? '' : 'text-ink-muted dark:text-sandstone-light'
+                }`}
+              >
+                {safeIndex + 1} / {sortedPoems.length}
+              </span>
+
+              <button
+                type="button"
+                onClick={handleNext}
+                aria-label="Наступний вірш"
+                style={hasCustomSurface ? actionIconStyle : undefined}
+                className={`touch-surface inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                  hasCustomSurface
+                    ? 'hover:opacity-90'
+                    : 'text-ink dark:text-cream bg-paper-warm dark:bg-night-surface hover:bg-paper-sand dark:hover:bg-night-soft'
+                }`}
+              >
+                <span>Наступний</span>
+                <ChevronRight className="w-4 h-4 shrink-0" strokeWidth={1.9} />
+              </button>
+            </nav>
+          )}
+
+          <m.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="overflow-visible"
+          >
+            <AnimatePresence mode="wait" custom={swipeDirection} initial={false}>
+              <m.article
+                key={currentPoem.id}
+                custom={swipeDirection}
+                variants={SWIPE_VARIANTS}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                transition={{ duration: 0.17, ease: [0.16, 1, 0.3, 1] }}
+                drag={sortedPoems.length > 1 && !isRatingDragging ? 'x' : false}
+                dragConstraints={{ left: 0, right: 0 }}
+                dragElastic={0.22}
+                dragMomentum={false}
+                dragDirectionLock
+                onDragStart={handleDragStart}
+                onDrag={handleDrag}
+                onDragEnd={handleDragEnd}
+                onTouchStart={handlePoemTouchStart}
+                onTouchEnd={handlePoemTouchEnd}
+                onTouchCancel={handlePoemTouchCancel}
+                style={
+                  immersionMode
+                    ? { color: '#F4F1EA' }
+                    : activeTextColor
+                      ? { color: activeTextColor }
+                      : undefined
+                }
+                className={`rounded-2xl select-text will-change-transform transition-[color,background-color,padding] duration-[2000ms] ease-out ${
+                  sortedPoems.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''
+                } ${
+                  immersionMode
+                    ? 'bg-transparent min-h-[calc(100dvh-6rem)] flex flex-col justify-center px-2 sm:px-8 md:px-10 py-10'
+                    : `perf-card p-6 sm:p-8 md:p-10 ${
+                        hasCustomSurface
+                          ? 'bg-transparent'
+                          : isHomeSurfaceTab
+                            ? 'bg-white dark:bg-night-lift shadow-[0_18px_42px_-22px_rgba(24,48,33,0.28)] dark:shadow-[0_20px_46px_-20px_rgba(0,0,0,0.82)]'
+                            : 'bg-white dark:bg-night-card'
+                      }`
+                }`}
+              >
+                {/* Poem Photo (slowly dims out during space immersion) */}
+                <AnimatePresence initial={false}>
+                  {!immersionMode && currentPoem.imageUrl && (
+                    <m.div
+                      key="poem-photo"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1, height: 'auto', marginBottom: 24, transition: { duration: 0.5 } }}
+                      exit={{
+                        opacity: 0,
+                        height: 0,
+                        marginBottom: 0,
+                        overflow: 'hidden',
+                        pointerEvents: 'none',
+                        transition: {
+                          opacity: { duration: 1.4, ease: [0.22, 1, 0.36, 1] },
+                          height: { duration: 0.9, delay: 0.5, ease: [0.22, 1, 0.36, 1] },
+                          marginBottom: { duration: 0.9, delay: 0.5, ease: [0.22, 1, 0.36, 1] },
+                        },
+                      }}
+                      className="mb-6 cursor-auto w-screen relative left-1/2 -translate-x-1/2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (didDragRef.current) return;
+                          setZoomedPhotoUrl(currentPoem.imageUrl || null);
+                        }}
+                        aria-label={`Переглянути фото до вірша «${currentPoem.title}»`}
                       className="group relative block w-full overflow-hidden bg-black/10 cursor-zoom-in shadow-[0_12px_30px_-14px_rgba(0,0,0,0.42)]"
                     >
                       <img
@@ -1980,6 +2124,52 @@ export const PoetrySection = memo(function PoetrySection({
                       </div>
                     )}
                   </div>
+
+                  {sortedPoems.length > 1 && (
+                    <nav
+                      aria-label="Перемикання віршів"
+                      className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-1.5 sm:ml-auto shrink-0 pt-1 sm:pt-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={handlePrev}
+                        aria-label="Попередній вірш"
+                        style={hasCustomSurface ? actionIconStyle : undefined}
+                        className={`touch-surface inline-flex items-center justify-center gap-1 min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                          hasCustomSurface
+                            ? 'hover:opacity-90'
+                            : 'text-ink dark:text-cream bg-paper-warm dark:bg-night-surface hover:bg-paper-sand dark:hover:bg-night-soft'
+                        }`}
+                      >
+                        <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={1.9} />
+                        <span>Попередній</span>
+                      </button>
+
+                      <span
+                        style={activeTextColor ? { color: activeTextColor, opacity: 0.8 } : undefined}
+                        className={`px-1 text-xs font-mono tabular-nums select-none ${
+                          activeTextColor ? '' : 'text-ink-muted dark:text-sandstone-light'
+                        }`}
+                      >
+                        {safeIndex + 1}/{sortedPoems.length}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={handleNext}
+                        aria-label="Наступний вірш"
+                        style={hasCustomSurface ? actionIconStyle : undefined}
+                        className={`touch-surface inline-flex items-center justify-center gap-1 min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                          hasCustomSurface
+                            ? 'hover:opacity-90'
+                            : 'text-ink dark:text-cream bg-paper-warm dark:bg-night-surface hover:bg-paper-sand dark:hover:bg-night-soft'
+                        }`}
+                      >
+                        <span>Наступний</span>
+                        <ChevronRight className="w-4 h-4 shrink-0" strokeWidth={1.9} />
+                      </button>
+                    </nav>
+                  )}
                 </div>
 
                 {!guestUser && !commentsOpen && (
@@ -2088,6 +2278,36 @@ export const PoetrySection = memo(function PoetrySection({
             </m.article>
           </AnimatePresence>
         </m.div>
+
+        {immersionMode && sortedPoems.length > 1 && (
+          <nav
+            aria-label="Навігація віршами в режимі занурення"
+            className="mt-4 flex items-center justify-center gap-3 text-[#F4F1EA]"
+          >
+            <button
+              type="button"
+              onClick={handlePrev}
+              aria-label="Попередній вірш"
+              className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-[#F4F1EA] opacity-75 hover:opacity-100 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={1.9} />
+              <span>Попередній</span>
+            </button>
+            <span className="text-xs font-mono tabular-nums opacity-70 select-none">
+              {safeIndex + 1} / {sortedPoems.length}
+            </span>
+            <button
+              type="button"
+              onClick={handleNext}
+              aria-label="Наступний вірш"
+              className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-[#F4F1EA] opacity-75 hover:opacity-100 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Наступний</span>
+              <ChevronRight className="w-4 h-4 shrink-0" strokeWidth={1.9} />
+            </button>
+          </nav>
+        )}
+        </>
       )}
         </>
       )}

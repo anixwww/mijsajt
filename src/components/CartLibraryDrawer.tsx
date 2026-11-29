@@ -28,7 +28,18 @@ import {
   type StoreProduct,
 } from '../types.ts';
 import { setActiveMoment, trackClick } from '../utils/analytics.ts';
-import { createEncryptedPaymentEnvelope } from '../utils/paymentCrypto.ts';
+import {
+  buildMonobankJarPayUrl,
+  createEncryptedPaymentEnvelope,
+} from '../utils/paymentCrypto.ts';
+import {
+  clearPendingStorePayment,
+  PAYMENT_UNLOCKED_EVENT,
+  readPendingStorePayment,
+  writePendingStorePayment,
+  type PaymentUnlockedDetail,
+  type PendingStorePayment,
+} from '../utils/pendingPayments.ts';
 import { sanitizeSafeHref } from '../utils/urlRouting.ts';
 import { EditorialImage } from './EditorialImage.tsx';
 
@@ -44,13 +55,14 @@ interface CartLibraryDrawerProps {
   guestUser?: GuestUser | null;
   getGuestToken?: () => Promise<string | null>;
   monobankJarUrl?: string;
+  monobankAcquiringEnabled?: boolean;
   onOpenAuthModal?: () => void;
   onRestoreOrders: (restored: PurchasedAccess[]) => void;
   onClearDeviceLibrary?: () => void;
   onOpenProse?: (proseId: string) => void;
 }
 
-type CheckoutStep = 'review' | 'checkout' | 'acquiring';
+type CheckoutStep = 'review' | 'checkout' | 'jar_pending' | 'acquiring';
 type ShippingCarrier = 'nova_poshta';
 
 
@@ -113,12 +125,14 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
   unlockedItems,
   guestUser = null,
   getGuestToken,
-  monobankJarUrl: _monobankJarUrl = '',
+  monobankJarUrl = '',
+  monobankAcquiringEnabled = false,
   onOpenAuthModal: _onOpenAuthModal,
   onRestoreOrders,
   onClearDeviceLibrary,
   onOpenProse,
 }: CartLibraryDrawerProps) {
+  const hasMonobankJar = Boolean(monobankJarUrl.trim());
   const [checkoutStep, setCheckoutStep] = useState<CheckoutStep>('review');
   const scrollBodyRef = useRef<HTMLDivElement>(null);
 
@@ -136,6 +150,10 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastOrderCode, setLastOrderCode] = useState<string | null>(null);
   const [copiedUrlId, setCopiedUrlId] = useState<string | null>(null);
+  const [copiedJarLink, setCopiedJarLink] = useState(false);
+  const [pendingStoreJarIntent, setPendingStoreJarIntent] = useState<
+    Extract<PendingStorePayment, { mode: 'jar' }> | null
+  >(null);
   const [pendingStoreInvoice, setPendingStoreInvoice] = useState<{
     invoiceId: string;
     pageUrl: string;
@@ -187,29 +205,47 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
     };
   }, [cartProducts]);
 
-  // Reset to cart review when cart empties or drawer closes
+  // Reset to cart review only when cart becomes empty
   useEffect(() => {
-    if (cartProducts.length === 0 && checkoutStep !=='review') {
+    if (cartProducts.length === 0 && checkoutStep !== 'review') {
       setCheckoutStep('review');
     }
   }, [cartProducts.length, checkoutStep]);
 
   useEffect(() => {
     if (!isOpen) {
-      setCheckoutStep('review');
       setErrorMsg(null);
-      setPendingStoreInvoice(null);
       setCheckingStorePayment(false);
       setConfirmClearDevice(false);
       setDeviceClearedNotice(false);
+      setCopiedJarLink(false);
       return;
     }
 
+    if (cartProducts.length > 0) {
+      const storedPending = readPendingStorePayment();
+      if (storedPending?.mode === 'jar') {
+        setPendingStoreJarIntent(storedPending);
+        setPendingStoreInvoice(null);
+        setCheckoutStep('jar_pending');
+      } else if (storedPending?.mode === 'acquiring') {
+        setPendingStoreInvoice({
+          invoiceId: storedPending.invoiceId,
+          pageUrl: storedPending.pageUrl,
+          orderCode: storedPending.orderCode,
+          totalUah: storedPending.totalUah,
+          statusText: storedPending.statusText,
+        });
+        setPendingStoreJarIntent(null);
+        setCheckoutStep('acquiring');
+      }
+    }
+
     const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow ='hidden';
+    document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key ==='Escape') {
+      if (e.key === 'Escape') {
         onClose();
       }
     };
@@ -219,7 +255,7 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, cartProducts.length, onClose]);
 
   useEffect(() => {
     if (guestUser) {
@@ -258,6 +294,134 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
     }
   }, [isOpen, activeTab, checkoutStep]);
 
+  const resetFormFields = useCallback(() => {
+    setBuyerName('');
+    setBuyerEmail('');
+    setPhone('');
+    setCity('');
+    setAddressOrBranch('');
+    setDeliveryComment('');
+  }, []);
+
+  useEffect(() => {
+    const onPaymentUnlocked = (e: Event) => {
+      const detail = (e as CustomEvent<PaymentUnlockedDetail>).detail;
+      if (!detail || detail.kind !== 'store') return;
+      setPendingStoreJarIntent(null);
+      setPendingStoreInvoice(null);
+      setLastOrderCode(detail.orderCode);
+      setCheckoutStep('review');
+      onTabChange('library');
+      resetFormFields();
+    };
+    window.addEventListener(PAYMENT_UNLOCKED_EVENT, onPaymentUnlocked);
+    return () => window.removeEventListener(PAYMENT_UNLOCKED_EVENT, onPaymentUnlocked);
+  }, [onTabChange, resetFormFields]);
+
+  const checkStoreJarStatus = useCallback(
+    async (
+      intentId: string,
+      options?: { manual?: boolean; checkToken?: string }
+    ) => {
+      if (options?.manual) {
+        setCheckingStorePayment(true);
+        setErrorMsg(null);
+      }
+      try {
+        const authToken = getGuestToken ? await getGuestToken().catch(() => null) : null;
+        const storedPending = readPendingStorePayment();
+        const resolvedCheckToken =
+          options?.checkToken ||
+          (pendingStoreJarIntent?.intentId === intentId
+            ? pendingStoreJarIntent.checkToken
+            : undefined) ||
+          (storedPending?.mode === 'jar' && storedPending.intentId === intentId
+            ? storedPending.checkToken
+            : undefined);
+
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+        const response = await fetch('/api/orders/monobank-jar/check', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({
+            intentId,
+            ...(resolvedCheckToken ? { checkToken: resolvedCheckToken } : {}),
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          if (response.status === 404 || data?.status === 'expired') {
+            clearPendingStorePayment();
+            setPendingStoreJarIntent((prev) =>
+              prev && prev.intentId === intentId
+                ? {
+                    ...prev,
+                    statusText:
+                      data?.error ||
+                      'Термін дії запиту на оплату завершився. Натисніть «Змінити дані замовлення», щоб створити новий.',
+                  }
+                : prev
+            );
+            return;
+          }
+          if (options?.manual) {
+            setErrorMsg(data?.error || 'Не вдалося перевірити оплату через Монобанк.');
+          }
+          return;
+        }
+
+        if (data.paid && data.order) {
+          clearPendingStorePayment();
+          setPendingStoreJarIntent(null);
+          setLastOrderCode(data.order.orderCode);
+          onCheckoutSuccess(data.order.items || [], data.order.orderCode);
+          setCheckoutStep('review');
+          onTabChange('library');
+          resetFormFields();
+          return;
+        }
+
+        if (data.status === 'expired') {
+          clearPendingStorePayment();
+          setPendingStoreJarIntent((prev) =>
+            prev && prev.intentId === intentId
+              ? {
+                  ...prev,
+                  statusText:
+                    'Час очікування оплати вийшов. Натисніть «Змінити дані замовлення», щоб створити нову оплату.',
+                }
+              : prev
+          );
+        } else if (options?.manual) {
+          setPendingStoreJarIntent((prev) =>
+            prev && prev.intentId === intentId
+              ? {
+                  ...prev,
+                  statusText:
+                    'Поповнення Банки ще не зафіксовано. Перекажіть зазначену суму у Монобанку та зачекайте кілька секунд.',
+                }
+              : prev
+          );
+        }
+      } catch {
+        if (options?.manual) {
+          setErrorMsg('Помилка з’єднання із сервером під час перевірки оплати.');
+        }
+      } finally {
+        if (options?.manual) {
+          setCheckingStorePayment(false);
+        }
+      }
+    },
+    [getGuestToken, onCheckoutSuccess, onTabChange, pendingStoreJarIntent, resetFormFields]
+  );
+
   const checkStoreInvoiceStatus = useCallback(
     async (
       invoiceId: string,
@@ -285,21 +449,20 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
         }
 
         if (data.paid && data.order) {
+          clearPendingStorePayment();
           setPendingStoreInvoice(null);
           setLastOrderCode(data.order.orderCode);
           onCheckoutSuccess(data.order.items || [], data.order.orderCode);
           setCheckoutStep('review');
           onTabChange('library');
-          setBuyerName('');
-          setBuyerEmail('');
-          setPhone('');
-          setCity('');
-          setAddressOrBranch('');
-          setDeliveryComment('');
+          resetFormFields();
           return;
         }
 
         if (data.status === 'failure' || data.status === 'expired' || data.status === 'reversed') {
+          if (data.status === 'expired') {
+            clearPendingStorePayment();
+          }
           setPendingStoreInvoice((prev) =>
             prev && prev.invoiceId === invoiceId
               ? {
@@ -332,21 +495,124 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
         }
       }
     },
-    [getGuestToken, onCheckoutSuccess, onTabChange]
+    [getGuestToken, onCheckoutSuccess, onTabChange, resetFormFields]
   );
+
+  useEffect(() => {
+    if (!isOpen || checkoutStep !== 'jar_pending' || !pendingStoreJarIntent) {
+      return;
+    }
+    const checkNow = () => {
+      void checkStoreJarStatus(pendingStoreJarIntent.intentId, {
+        checkToken: pendingStoreJarIntent.checkToken,
+      });
+    };
+    checkNow();
+    const timer = window.setInterval(checkNow, 3500);
+    const onFocus = () => checkNow();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkNow();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isOpen, checkoutStep, pendingStoreJarIntent, checkStoreJarStatus]);
 
   useEffect(() => {
     if (!isOpen || checkoutStep !== 'acquiring' || !pendingStoreInvoice) {
       return;
     }
-    const timer = window.setInterval(() => {
+    const checkNow = () => {
       void checkStoreInvoiceStatus(
         pendingStoreInvoice.invoiceId,
         pendingStoreInvoice.orderCode
       );
-    }, 3200);
-    return () => window.clearInterval(timer);
+    };
+    checkNow();
+    const timer = window.setInterval(checkNow, 3200);
+    const onFocus = () => checkNow();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkNow();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [isOpen, checkoutStep, pendingStoreInvoice, checkStoreInvoiceStatus]);
+
+  const executeStoreJarOrder = async () => {
+    if (cartProducts.length === 0) return;
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const authToken = getGuestToken ? await getGuestToken() : null;
+      const response = await fetch('/api/orders/monobank-jar/intent', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify({
+          productIds: cartProducts.map((p) => p.id),
+          buyerName: buyerName.trim(),
+          buyerEmail: buyerEmail.trim(),
+          shipping: hasPhysicalItems
+            ? {
+                recipientName: buyerName.trim(),
+                phone,
+                carrier,
+                city,
+                addressOrBranch,
+                comment: deliveryComment || undefined,
+              }
+            : undefined,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setErrorMsg(data.error || 'Не вдалося підготувати оплату через «Підтримати через Монобанк».');
+        return;
+      }
+
+      if (
+        data.mode === 'jar' &&
+        typeof data.intentId === 'string' &&
+        typeof data.orderCode === 'string'
+      ) {
+        const nextPending: Extract<PendingStorePayment, { mode: 'jar' }> = {
+          mode: 'jar',
+          intentId: data.intentId,
+          ...(typeof data.checkToken === 'string' && data.checkToken
+            ? { checkToken: data.checkToken }
+            : {}),
+          jarUrl: String(data.jarUrl || monobankJarUrl),
+          orderCode: data.orderCode,
+          totalUah: Number(data.totalUah || totalUah),
+          createdAtMs: Date.now(),
+        };
+        writePendingStorePayment(nextPending);
+        setPendingStoreJarIntent(nextPending);
+        setPendingStoreInvoice(null);
+        setCheckoutStep('jar_pending');
+        return;
+      }
+
+      setErrorMsg('Не вдалося створити запит на оплату через Банку Монобанку.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error && err.message ? err.message : 'Помилка з’єднання із сервером.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const executeStoreMonobankOrder = async () => {
     if (cartProducts.length === 0) return;
@@ -396,27 +662,33 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
         typeof data.pageUrl === 'string' &&
         typeof data.orderCode === 'string'
       ) {
+        const nextInvoice: Extract<PendingStorePayment, { mode: 'acquiring' }> = {
+          mode: 'acquiring',
+          invoiceId: data.invoiceId,
+          pageUrl: data.pageUrl,
+          orderCode: data.orderCode,
+          totalUah: Number(data.totalUah || totalUah),
+          createdAtMs: Date.now(),
+        };
+        writePendingStorePayment(nextInvoice);
         setPendingStoreInvoice({
           invoiceId: data.invoiceId,
           pageUrl: data.pageUrl,
           orderCode: data.orderCode,
           totalUah: Number(data.totalUah || totalUah),
         });
+        setPendingStoreJarIntent(null);
         setCheckoutStep('acquiring');
         return;
       }
 
       if (data.order?.payment?.status === 'paid' && Array.isArray(data.order.items)) {
+        clearPendingStorePayment();
         setLastOrderCode(data.order.orderCode);
         onCheckoutSuccess(data.order.items, data.order.orderCode);
         setCheckoutStep('review');
         onTabChange('library');
-        setBuyerName('');
-        setBuyerEmail('');
-        setPhone('');
-        setCity('');
-        setAddressOrBranch('');
-        setDeliveryComment('');
+        resetFormFields();
         return;
       }
 
@@ -446,7 +718,15 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
       }
     }
 
-    await executeStoreMonobankOrder();
+    if (hasMonobankJar) {
+      await executeStoreJarOrder();
+      return;
+    }
+    if (monobankAcquiringEnabled) {
+      await executeStoreMonobankOrder();
+      return;
+    }
+    setErrorMsg('Оплату через «Підтримати через Монобанк» наразі не налаштовано.');
   };
 
   const handleCopyGdocLink = async (productId: string, url: string) => {
@@ -565,12 +845,15 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
               {/* Contextual Step Bar inside Cart tab when items exist */}
               {activeTab ==='cart'&& cartProducts.length > 0 && (
                 <div className="flex items-center justify-between gap-3 pt-1 text-xs">
-                  {checkoutStep === 'acquiring' ? (
+                  {checkoutStep === 'acquiring' || checkoutStep === 'jar_pending' ? (
                     <button
                       type="button"
                       onClick={() => {
+                        clearPendingStorePayment();
                         setCheckoutStep('checkout');
                         setPendingStoreInvoice(null);
+                        setPendingStoreJarIntent(null);
+                        setCopiedJarLink(false);
                         setErrorMsg(null);
                       }}
                       className="inline-flex items-center gap-1.5 min-h-[32px] -ml-1.5 px-1.5 text-ink-muted dark:text-sandstone-light hover:text-pine dark:hover:text-white font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
@@ -744,6 +1027,81 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
                       )}
                     </div>
                   </div>
+                ) : checkoutStep === 'jar_pending' && pendingStoreJarIntent ? (
+                  /* STEP 2A: Verified Monobank Jar Store Payment */
+                  (() => {
+                    const jarPayUrl = buildMonobankJarPayUrl(
+                      pendingStoreJarIntent.jarUrl,
+                      pendingStoreJarIntent.totalUah,
+                      `Крамниця: #${pendingStoreJarIntent.orderCode}`
+                    );
+                    return (
+                      <div className="space-y-5">
+                        <div className="p-4 sm:p-5 rounded-xl bg-white dark:bg-night-card space-y-4">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-sm font-semibold text-ink dark:text-cream">
+                              Оплата через «Підтримати через Монобанк»
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-ink text-white text-[11px] font-semibold font-mono tabular-nums">
+                              #{pendingStoreJarIntent.orderCode} · {pendingStoreJarIntent.totalUah} ₴
+                            </span>
+                          </div>
+
+                          <p className="text-xs text-ink-muted dark:text-sandstone-light leading-relaxed">
+                            Перейдіть у Монобанк і поповніть Банку на{' '}
+                            <strong className="font-mono text-ink dark:text-cream tabular-nums">
+                              {pendingStoreJarIntent.totalUah} ₴
+                            </strong>{' '}
+                            — суму вже підставлено автоматично. Щойно переказ надійде, замовлення підтвердиться саме й квитанція прийде на пошту.
+                          </p>
+
+                          {pendingStoreJarIntent.statusText && (
+                            <p className="text-xs font-medium text-pine dark:text-silver" role="status">
+                              {pendingStoreJarIntent.statusText}
+                            </p>
+                          )}
+
+                          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                            <a
+                              href={sanitizeSafeHref(jarPayUrl)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex-1 inline-flex items-center justify-center gap-2 min-h-[46px] px-5 py-2.5 rounded-xl bg-ink dark:bg-white text-white dark:text-ink text-xs sm:text-sm font-semibold hover:opacity-92 transition-opacity"
+                            >
+                              <span>Підтримати через Монобанк · {pendingStoreJarIntent.totalUah} ₴</span>
+                              <ExternalLink className="w-4 h-4 shrink-0" />
+                            </a>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (jarPayUrl && navigator.clipboard?.writeText) {
+                                  void navigator.clipboard.writeText(jarPayUrl).then(() => {
+                                    setCopiedJarLink(true);
+                                    window.setTimeout(() => setCopiedJarLink(false), 2500);
+                                  });
+                                }
+                              }}
+                              className="btn-editorial-secondary min-h-[46px] px-3.5 py-2.5 text-xs"
+                              title="Скопіювати посилання на оплату"
+                            >
+                              {copiedJarLink ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-silver" />
+                                  <span>Скопійовано</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Посилання</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()
                 ) : checkoutStep === 'acquiring' && pendingStoreInvoice ? (
                   /* STEP 2B: Verified Monobank Acquiring Invoice Status */
                   <div className="space-y-5">
@@ -929,17 +1287,21 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
                         </legend>
                         <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-800 dark:text-silver">
                           <Lock className="w-3 h-3" />
-                          <span>Монобанк · E2EE</span>
+                          <span>{hasMonobankJar ? 'Монобанк · Банка' : 'Монобанк · E2EE'}</span>
                         </span>
                       </div>
 
                       <div className="p-3.5 sm:p-4 rounded-xl bg-ink dark:bg-night-card text-white flex items-center justify-between gap-3">
                         <div className="min-w-0">
                           <p className="text-sm font-semibold tracking-tight">
-                            Оплата тільки через Монобанк
+                            {hasMonobankJar
+                              ? 'Оплата через «Підтримати через Монобанк»'
+                              : 'Оплата тільки через Монобанк'}
                           </p>
                           <p className="text-[11px] text-white/70 mt-0.5 truncate">
-                            Безпечна оплата замовлення через еквайринг Монобанку
+                            {hasMonobankJar
+                              ? 'Автоматичне підтвердження після поповнення Банки'
+                              : 'Безпечна оплата замовлення через еквайринг Монобанку'}
                           </p>
                         </div>
                         <div className="text-right shrink-0 font-mono tabular-nums">
@@ -954,8 +1316,16 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
                         </div>
                       </div>
 
+                      {!hasMonobankJar && !monobankAcquiringEnabled && (
+                        <p className="text-xs text-amber-800 dark:text-amber-300 font-medium" role="status">
+                          Оплату через «Підтримати через Монобанк» наразі не налаштовано.
+                        </p>
+                      )}
+
                       <p className="text-[11px] text-ink-muted dark:text-sandstone-light leading-relaxed">
-                        Дані замовлення шифруються на вашому пристрої (ECDH P-256 + AES-256-GCM). Оплата приймається виключно через Монобанк.
+                        {hasMonobankJar
+                          ? 'Оплата підтверджується автоматично після зарахування поповнення в Банку Монобанку, а квитанція надходить на вказаний email.'
+                          : 'Дані замовлення шифруються на вашому пристрої (ECDH P-256 + AES-256-GCM). Оплата приймається виключно через Монобанк.'}
                       </p>
                     </fieldset>
                   </form>
@@ -1304,6 +1674,28 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
                     <span>Оформити замовлення</span>
                     <ArrowRight className="w-4 h-4"strokeWidth={1.85} />
                   </button>
+                ) : checkoutStep === 'jar_pending' && pendingStoreJarIntent ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void checkStoreJarStatus(pendingStoreJarIntent.intentId, {
+                        manual: true,
+                        checkToken: pendingStoreJarIntent.checkToken,
+                      })
+                    }
+                    disabled={checkingStorePayment}
+                    className="w-full btn-editorial-primary min-h-[48px] py-3 text-sm tabular-nums"
+                  >
+                    <RefreshCw
+                      className={`w-4 h-4 ${checkingStorePayment ? 'animate-spin' : ''}`}
+                      strokeWidth={1.85}
+                    />
+                    <span>
+                      {checkingStorePayment
+                        ? 'Перевірка платежу...'
+                        : 'Я оплатив(ла) — перевірити оплату'}
+                    </span>
+                  </button>
                 ) : checkoutStep === 'acquiring' && pendingStoreInvoice ? (
                   <button
                     type="button"
@@ -1331,14 +1723,16 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
                   <button
                     type="submit"
                     form="checkout-form"
-                    disabled={submitting}
-                    className="w-full btn-editorial-primary min-h-[48px] py-3 text-sm tabular-nums"
+                    disabled={submitting || (!hasMonobankJar && !monobankAcquiringEnabled)}
+                    className="w-full btn-editorial-primary min-h-[48px] py-3 text-sm tabular-nums disabled:opacity-55"
                   >
                     <Lock className="w-4 h-4"strokeWidth={1.85} />
                     <span>
                       {submitting
-                        ? 'Створення рахунку Монобанк...'
-                        : `Оплатити через Монобанк · ${totalUah} ₴`}
+                        ? 'Підготовка оплати Монобанк...'
+                        : hasMonobankJar
+                          ? `Підтримати через Монобанк · ${totalUah} ₴`
+                          : `Оплатити через Монобанк · ${totalUah} ₴`}
                     </span>
                   </button>
                 )}

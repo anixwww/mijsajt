@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useAuthStore } from '../store/useAuthStore.ts';
+import { useCartStore } from '../store/useCartStore.ts';
 import { useCatalogStore, writeCachedHomeShell } from '../store/useCatalogStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import type {
@@ -272,6 +273,9 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
         if (!response.ok) return;
         const data = (await response.json()) as CatalogMeResponse;
         setCatalogMe(data);
+        if (Array.isArray(data.purchasedAccess) && data.purchasedAccess.length > 0) {
+          useCartStore.getState().mergeUnlocked(data.purchasedAccess);
+        }
         if (data.radioHydratedChanged) {
           catalogPromiseRef.current = null;
           void fetchCatalog();

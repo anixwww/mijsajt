@@ -259,6 +259,7 @@ export const UserLeaderboardModal = memo(function UserLeaderboardModal({
         if (rawIntent) {
           const parsed = JSON.parse(rawIntent) as {
             intentId?: string;
+            checkToken?: string;
             createdAtMs?: number;
             donorName?: string;
           };
@@ -278,6 +279,9 @@ export const UserLeaderboardModal = memo(function UserLeaderboardModal({
               headers: checkHeaders,
               body: JSON.stringify({
                 intentId: parsed.intentId,
+                ...(typeof parsed.checkToken === 'string' && parsed.checkToken
+                  ? { checkToken: parsed.checkToken }
+                  : {}),
                 donorName: parsed.donorName,
               }),
             }).catch(() => null);

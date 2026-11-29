@@ -60,11 +60,13 @@ import {
 } from './paymentState.ts';
 import {
   getMonobankJarIntentSqlite,
+  listActivePendingPurchaseJarIntentsSqlite,
   purgeExpiredMonobankInvoicesSqlite,
   purgeExpiredMonobankJarIntentsSqlite,
   purgeExpiredPaymentSessionsSqlite,
   upsertMonobankJarIntentSqlite,
 } from './sqliteStore.ts';
+import { sendOrderReceiptEmailIfNeeded } from './mailer.ts';
 import { verifyTelegramSubscriberForRequest } from '../src/api/telegramBot.ts';
 
 const DEV_VAULT_KEY_FILE = path.join(DATA_DIR, '.dev-vault-key');
@@ -362,14 +364,16 @@ export function createPendingProseOrder(
     cleanEmail: string;
     effectivePriceUah: number;
     guestUid?: string;
+    providerLabel?: string;
+    encryptionProtocol?: string;
   }
 ): OrderRecord {
   const createdAt = new Date().toISOString();
   const paymentSummary: PaymentSummary = {
     status: 'pending',
-    providerLabel: 'monobank Acquiring',
+    providerLabel: options.providerLabel || 'monobank Acquiring',
     method: 'monobank',
-    encryptionProtocol: 'monobank Acquiring · ECDH P-256 + AES-256-GCM',
+    encryptionProtocol: options.encryptionProtocol || 'monobank Acquiring · ECDH P-256 + AES-256-GCM',
     transactionId: options.invoiceId,
     paidAt: '',
   };
@@ -504,7 +508,11 @@ export function finalizeProsePaidOrder(
 
 export function finalizePendingStoreOrder(
   db: SiteDatabase,
-  pending: PendingMonobankStoreInvoice
+  pending: PendingMonobankStoreInvoice,
+  paymentMeta?: {
+    providerLabel?: string;
+    encryptionProtocol?: string;
+  }
 ): { orderRecord: OrderRecord; unlockedItems: PurchasedAccess[] } {
   const existing = db.orders.find((o) => o.orderCode === pending.orderCode);
   if (existing && existing.payment?.status === 'paid' && existing.items.length > 0) {
@@ -535,9 +543,10 @@ export function finalizePendingStoreOrder(
 
   const paymentSummary: PaymentSummary = {
     status: 'paid',
-    providerLabel: 'monobank Acquiring',
+    providerLabel: paymentMeta?.providerLabel || 'monobank Acquiring',
     method: 'monobank',
-    encryptionProtocol: 'monobank Acquiring · ECDH P-256 + AES-256-GCM',
+    encryptionProtocol:
+      paymentMeta?.encryptionProtocol || 'monobank Acquiring · ECDH P-256 + AES-256-GCM',
     receiptSignature,
     transactionId: pending.invoiceId,
     paidAt,
@@ -708,6 +717,7 @@ interface MonobankJarIntent {
   displayName: string;
   photoUrl?: string;
   ipHash: string;
+  checkTokenHash?: string;
   createdAtMs: number;
   expiresAtMs: number;
   status: 'pending' | 'credited';
@@ -727,6 +737,26 @@ interface MonobankProseJarIntent {
   buyerEmail: string;
   guestUid?: string;
   ipHash: string;
+  checkTokenHash?: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  status: 'pending' | 'paid';
+  finalizedOrderCode?: string;
+}
+
+interface MonobankStoreJarIntent {
+  intentId: string;
+  jarId: string;
+  baselineKopecks: number;
+  productIds: string[];
+  expectedAmountUah: number;
+  expectedAmountKopecks: number;
+  orderCode: string;
+  buyerName: string;
+  buyerEmail: string;
+  guestUid?: string;
+  ipHash: string;
+  checkTokenHash?: string;
   createdAtMs: number;
   expiresAtMs: number;
   status: 'pending' | 'paid';
@@ -777,11 +807,46 @@ export function registerPaymentRoutes(app: express.Express): void {
     'Забагато спроб завантаження. Зачекайте кілька хвилин.'
   );
 
-  // Monobank Jar Automatic Donation & Prose Payment Tracking
+  // Monobank Jar Automatic Donation, Prose & Store Payment Tracking
   const monobankJarIntents = new Map<string, MonobankJarIntent>();
   const monobankProseJarIntents = new Map<string, MonobankProseJarIntent>();
+  const monobankStoreJarIntents = new Map<string, MonobankStoreJarIntent>();
   let cachedMonobankJarSnapshot: LiveMonobankJarSnapshot | null = null;
-  let inflightMonobankJarFetch: Promise<LiveMonobankJarSnapshot | null> | null = null;
+  let inflightMonobankJarFetch: {
+    jarId: string;
+    forceFresh: boolean;
+    promise: Promise<LiveMonobankJarSnapshot | null>;
+  } | null = null;
+
+  const hashJarCheckToken = (token: string): string =>
+    crypto.createHash('sha256').update(`dankiv-jar-check-v1:${token}`).digest('hex');
+
+  const generateJarCheckToken = (): { checkToken: string; checkTokenHash: string } => {
+    const checkToken = crypto.randomBytes(18).toString('base64url');
+    return { checkToken, checkTokenHash: hashJarCheckToken(checkToken) };
+  };
+
+  const verifyJarIntentAccess = (
+    reqIpHash: string,
+    intent: { ipHash: string; guestUid?: string; checkTokenHash?: string },
+    rawCheckToken: unknown,
+    optionalAuthUid?: string | null
+  ): boolean => {
+    if (typeof rawCheckToken === 'string' && rawCheckToken.trim() && intent.checkTokenHash) {
+      const providedHash = Buffer.from(hashJarCheckToken(rawCheckToken.trim()), 'utf8');
+      const expectedHash = Buffer.from(intent.checkTokenHash, 'utf8');
+      if (
+        providedHash.length === expectedHash.length &&
+        crypto.timingSafeEqual(providedHash, expectedHash)
+      ) {
+        return true;
+      }
+    }
+    if (optionalAuthUid && intent.guestUid && optionalAuthUid === intent.guestUid) {
+      return true;
+    }
+    return intent.ipHash === reqIpHash;
+  };
 
   const extractMonobankJarShortId = (rawUrl: string): string | null => {
     const trimmed = String(rawUrl || '').trim();
@@ -813,11 +878,16 @@ export function registerPaymentRoutes(app: express.Express): void {
       return cachedMonobankJarSnapshot;
     }
 
-    if (inflightMonobankJarFetch) {
-      return inflightMonobankJarFetch;
+    if (
+      inflightMonobankJarFetch &&
+      inflightMonobankJarFetch.jarId === jarId &&
+      (!forceFresh || inflightMonobankJarFetch.forceFresh)
+    ) {
+      return inflightMonobankJarFetch.promise;
     }
 
-    inflightMonobankJarFetch = (async () => {
+    let fetchPromise!: Promise<LiveMonobankJarSnapshot | null>;
+    fetchPromise = (async () => {
       try {
         const res = await fetch('https://send.monobank.ua/api/handler', {
           method: 'POST',
@@ -859,11 +929,14 @@ export function registerPaymentRoutes(app: express.Express): void {
       } catch {
         return cachedMonobankJarSnapshot;
       } finally {
-        inflightMonobankJarFetch = null;
+        if (inflightMonobankJarFetch?.promise === fetchPromise) {
+          inflightMonobankJarFetch = null;
+        }
       }
     })();
 
-    return inflightMonobankJarFetch;
+    inflightMonobankJarFetch = { jarId, forceFresh, promise: fetchPromise };
+    return fetchPromise;
   };
 
   const cleanupExpiredMonobankIntents = () => {
@@ -894,6 +967,19 @@ export function registerPaymentRoutes(app: express.Express): void {
         monobankProseJarIntents.delete(id);
       }
     }
+    for (const [id, item] of monobankStoreJarIntents.entries()) {
+      if (now > item.expiresAtMs + 10 * 60 * 1000) {
+        monobankStoreJarIntents.delete(id);
+      }
+    }
+    if (monobankStoreJarIntents.size > 300) {
+      const oldest = Array.from(monobankStoreJarIntents.entries()).sort(
+        (a, b) => a[1].createdAtMs - b[1].createdAtMs
+      );
+      for (const [id] of oldest.slice(0, oldest.length - 200)) {
+        monobankStoreJarIntents.delete(id);
+      }
+    }
     purgeExpiredMonobankJarIntentsSqlite();
   };
 
@@ -908,6 +994,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       displayName: intent.displayName,
       photoUrl: intent.photoUrl,
       ipHash: intent.ipHash,
+      checkTokenHash: intent.checkTokenHash,
       status: intent.status,
       creditedAmountUah: intent.creditedAmountUah,
       donationId: intent.donationId,
@@ -929,6 +1016,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       displayName: fromSqlite.displayName || 'Добродій',
       ...(fromSqlite.photoUrl ? { photoUrl: fromSqlite.photoUrl } : {}),
       ipHash: fromSqlite.ipHash,
+      ...(fromSqlite.checkTokenHash ? { checkTokenHash: fromSqlite.checkTokenHash } : {}),
       createdAtMs: fromSqlite.createdAtMs,
       expiresAtMs: fromSqlite.expiresAtMs,
       status: fromSqlite.status === 'credited' ? 'credited' : 'pending',
@@ -956,6 +1044,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       buyerEmail: intent.buyerEmail,
       guestUid: intent.guestUid,
       ipHash: intent.ipHash,
+      checkTokenHash: intent.checkTokenHash,
       status: intent.status === 'paid' ? 'paid' : 'pending',
       finalizedOrderCode: intent.finalizedOrderCode,
       createdAtMs: intent.createdAtMs,
@@ -989,6 +1078,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       buyerEmail: fromSqlite.buyerEmail,
       ...(fromSqlite.guestUid ? { guestUid: fromSqlite.guestUid } : {}),
       ipHash: fromSqlite.ipHash,
+      ...(fromSqlite.checkTokenHash ? { checkTokenHash: fromSqlite.checkTokenHash } : {}),
       createdAtMs: fromSqlite.createdAtMs,
       expiresAtMs: fromSqlite.expiresAtMs,
       status: fromSqlite.status === 'paid' ? 'paid' : 'pending',
@@ -996,6 +1086,131 @@ export function registerPaymentRoutes(app: express.Express): void {
     };
     monobankProseJarIntents.set(restored.intentId, restored);
     return restored;
+  };
+
+  const persistStoreJarIntent = (intent: MonobankStoreJarIntent) => {
+    monobankStoreJarIntents.set(intent.intentId, intent);
+    upsertMonobankJarIntentSqlite({
+      intentId: intent.intentId,
+      kind: 'store',
+      jarId: intent.jarId,
+      baselineKopecks: intent.baselineKopecks,
+      productIds: intent.productIds,
+      expectedAmountUah: intent.expectedAmountUah,
+      expectedAmountKopecks: intent.expectedAmountKopecks,
+      orderCode: intent.orderCode,
+      buyerName: intent.buyerName,
+      buyerEmail: intent.buyerEmail,
+      guestUid: intent.guestUid,
+      ipHash: intent.ipHash,
+      checkTokenHash: intent.checkTokenHash,
+      status: intent.status === 'paid' ? 'paid' : 'pending',
+      finalizedOrderCode: intent.finalizedOrderCode,
+      createdAtMs: intent.createdAtMs,
+      expiresAtMs: intent.expiresAtMs,
+    });
+  };
+
+  const loadStoreJarIntent = (intentId: string): MonobankStoreJarIntent | undefined => {
+    const inMem = monobankStoreJarIntents.get(intentId);
+    if (inMem) return inMem;
+    const fromSqlite = getMonobankJarIntentSqlite(intentId);
+    if (
+      !fromSqlite ||
+      fromSqlite.kind !== 'store' ||
+      !Array.isArray(fromSqlite.productIds) ||
+      fromSqlite.productIds.length === 0 ||
+      !fromSqlite.orderCode ||
+      !fromSqlite.buyerName ||
+      !fromSqlite.buyerEmail
+    ) {
+      return undefined;
+    }
+    const restored: MonobankStoreJarIntent = {
+      intentId: fromSqlite.intentId,
+      jarId: fromSqlite.jarId,
+      baselineKopecks: fromSqlite.baselineKopecks,
+      productIds: fromSqlite.productIds,
+      expectedAmountUah: Number(fromSqlite.expectedAmountUah) || 0,
+      expectedAmountKopecks: Number(fromSqlite.expectedAmountKopecks) || 100,
+      orderCode: fromSqlite.orderCode,
+      buyerName: fromSqlite.buyerName,
+      buyerEmail: fromSqlite.buyerEmail,
+      ...(fromSqlite.guestUid ? { guestUid: fromSqlite.guestUid } : {}),
+      ipHash: fromSqlite.ipHash,
+      ...(fromSqlite.checkTokenHash ? { checkTokenHash: fromSqlite.checkTokenHash } : {}),
+      createdAtMs: fromSqlite.createdAtMs,
+      expiresAtMs: fromSqlite.expiresAtMs,
+      status: fromSqlite.status === 'paid' ? 'paid' : 'pending',
+      ...(fromSqlite.finalizedOrderCode ? { finalizedOrderCode: fromSqlite.finalizedOrderCode } : {}),
+    };
+    monobankStoreJarIntents.set(restored.intentId, restored);
+    return restored;
+  };
+
+  const computeReservedPurchaseKopecks = (jarId: string, deltaKopecks: number): number => {
+    if (deltaKopecks <= 0) return 0;
+    const now = Date.now();
+    const candidates = new Map<string, { expectedAmountKopecks: number; createdAtMs: number }>();
+
+    for (const row of listActivePendingPurchaseJarIntentsSqlite(jarId, now)) {
+      if ((row.expectedAmountKopecks || 0) > 0) {
+        candidates.set(row.intentId, {
+          expectedAmountKopecks: Math.round(row.expectedAmountKopecks!),
+          createdAtMs: row.createdAtMs,
+        });
+      }
+    }
+    for (const item of monobankProseJarIntents.values()) {
+      if (item.jarId === jarId && item.status === 'pending' && item.expiresAtMs > now && item.expectedAmountKopecks > 0) {
+        candidates.set(item.intentId, {
+          expectedAmountKopecks: item.expectedAmountKopecks,
+          createdAtMs: item.createdAtMs,
+        });
+      }
+    }
+    for (const item of monobankStoreJarIntents.values()) {
+      if (item.jarId === jarId && item.status === 'pending' && item.expiresAtMs > now && item.expectedAmountKopecks > 0) {
+        candidates.set(item.intentId, {
+          expectedAmountKopecks: item.expectedAmountKopecks,
+          createdAtMs: item.createdAtMs,
+        });
+      }
+    }
+
+    if (candidates.size === 0) return 0;
+    const sorted = Array.from(candidates.values()).sort((a, b) => {
+      const aExact = a.expectedAmountKopecks === deltaKopecks ? 1 : 0;
+      const bExact = b.expectedAmountKopecks === deltaKopecks ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+      return b.createdAtMs - a.createdAtMs;
+    });
+
+    let remaining = deltaKopecks;
+    let reserved = 0;
+    for (const c of sorted) {
+      if (c.expectedAmountKopecks <= remaining) {
+        reserved += c.expectedAmountKopecks;
+        remaining -= c.expectedAmountKopecks;
+      }
+    }
+    return reserved;
+  };
+
+  const dispatchReceiptAsync = (
+    db: SiteDatabase,
+    req: Request,
+    orderRecord: OrderRecord,
+    cleanName?: string,
+    cleanEmail?: string
+  ) => {
+    void sendOrderReceiptEmailIfNeeded(db, orderRecord, {
+      baseUrl: getServerPublicBaseUrl(req),
+      cleanName,
+      cleanEmail,
+      decryptPii: (order) =>
+        order.encryptedPii ? decryptOrderPii(order.encryptedPii, order.orderCode) : null,
+    });
   };
 
   app.get('/api/monobank/jar/info', async (_req: Request, res: Response) => {
@@ -1080,6 +1295,7 @@ export function registerPaymentRoutes(app: express.Express): void {
     cleanupExpiredMonobankIntents();
     const now = Date.now();
     const intentId = `mji_${now.toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
+    const { checkToken, checkTokenHash } = generateJarCheckToken();
     const intent: MonobankJarIntent = {
       intentId,
       jarId: snap.jarId,
@@ -1088,6 +1304,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       displayName: resolvedName,
       ...(optionalAuth?.account.photoUrl ? { photoUrl: optionalAuth.account.photoUrl } : {}),
       ipHash,
+      checkTokenHash,
       createdAtMs: now,
       expiresAtMs: now + 60 * 60 * 1000,
       status: 'pending',
@@ -1097,6 +1314,7 @@ export function registerPaymentRoutes(app: express.Express): void {
 
     res.status(201).json({
       intentId,
+      checkToken,
       jarTitle: snap.title,
       amountUah: Math.round(snap.amountKopecks / 100),
       goalUah: snap.goalKopecks ? Math.round(snap.goalKopecks / 100) : null,
@@ -1118,22 +1336,21 @@ export function registerPaymentRoutes(app: express.Express): void {
     }
 
     const db = ensureDatabase();
-    const { intentId, donorName } = req.body as { intentId?: unknown; donorName?: unknown };
+    const { intentId, donorName, checkToken } = req.body as {
+      intentId?: unknown;
+      donorName?: unknown;
+      checkToken?: unknown;
+    };
     const cleanIntentId = typeof intentId === 'string' ? intentId.trim() : '';
     const intent = cleanIntentId ? loadDonationJarIntent(cleanIntentId) : undefined;
     if (!intent) {
       res.status(404).json({ status: 'expired' });
       return;
     }
-    if (intent.ipHash !== ipHash) {
-      const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
-      const sameUser = Boolean(
-        optionalAuth && intent.guestUid && optionalAuth.account.uid === intent.guestUid
-      );
-      if (!sameUser) {
-        res.status(403).json({ error: 'Немає доступу до цієї перевірки.' });
-        return;
-      }
+    const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
+    if (!verifyJarIntentAccess(ipHash, intent, checkToken, optionalAuth?.account.uid)) {
+      res.status(403).json({ error: 'Немає доступу до цієї перевірки.' });
+      return;
     }
 
     if (intent.status === 'credited') {
@@ -1150,7 +1367,6 @@ export function registerPaymentRoutes(app: express.Express): void {
       return;
     }
 
-    const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
     if (optionalAuth?.account) {
       intent.guestUid = optionalAuth.account.uid;
       intent.displayName = optionalAuth.account.displayName || intent.displayName;
@@ -1193,9 +1409,11 @@ export function registerPaymentRoutes(app: express.Express): void {
 
     const effectiveFloor = Math.max(intent.baselineKopecks, watermarkKopecks);
     const deltaKopecks = snap.amountKopecks - effectiveFloor;
-    const amountUah = Math.round(deltaKopecks / 100);
+    const reservedPurchaseKopecks = computeReservedPurchaseKopecks(snap.jarId, deltaKopecks);
+    const availableDonationDeltaKopecks = Math.max(0, deltaKopecks - reservedPurchaseKopecks);
+    const amountUah = Math.round(availableDonationDeltaKopecks / 100);
 
-    if (deltaKopecks >= 100 && amountUah >= 1) {
+    if (availableDonationDeltaKopecks >= 100 && amountUah >= 1) {
       const nowIso = new Date().toISOString();
       const record: DonorRecord = {
         id: `don_mono_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
@@ -1207,10 +1425,14 @@ export function registerPaymentRoutes(app: express.Express): void {
         donatedAt: nowIso,
       };
 
+      const nextWatermarkKopecks = Math.min(
+        snap.amountKopecks,
+        effectiveFloor + availableDonationDeltaKopecks
+      );
       db.monobankJarWatermark = {
         jarId: snap.jarId,
         ...(snap.extJarId ? { extJarId: snap.extJarId } : {}),
-        lastAmountKopecks: snap.amountKopecks,
+        lastAmountKopecks: nextWatermarkKopecks,
         updatedAt: nowIso,
       };
       intent.status = 'credited';
@@ -1326,6 +1548,19 @@ export function registerPaymentRoutes(app: express.Express): void {
     const ipHash = getClientIpHash(req);
     const orderCode = generateHighEntropyOrderCode(db);
     const intentId = `mpj_${now.toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
+    const { checkToken, checkTokenHash } = generateJarCheckToken();
+
+    createPendingProseOrder(db, work, {
+      orderCode,
+      invoiceId: intentId,
+      cleanName,
+      cleanEmail,
+      effectivePriceUah,
+      guestUid: optionalAuth?.account.uid,
+      providerLabel: 'Монобанк (Банка)',
+      encryptionProtocol: 'Monobank Jar · Live Verification',
+    });
+
     const intent: MonobankProseJarIntent = {
       intentId,
       jarId: snap.jarId,
@@ -1338,6 +1573,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       buyerEmail: cleanEmail,
       ...(optionalAuth?.account.uid ? { guestUid: optionalAuth.account.uid } : {}),
       ipHash,
+      checkTokenHash,
       createdAtMs: now,
       expiresAtMs: now + 60 * 60 * 1000,
       status: 'pending',
@@ -1346,6 +1582,7 @@ export function registerPaymentRoutes(app: express.Express): void {
 
     res.status(201).json({
       intentId,
+      checkToken,
       mode: 'jar',
       jarUrl: db.monobankJarUrl,
       jarTitle: snap.title,
@@ -1368,7 +1605,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       return;
     }
 
-    const { intentId } = req.body as { intentId?: unknown };
+    const { intentId, checkToken } = req.body as { intentId?: unknown; checkToken?: unknown };
     const cleanIntentId = typeof intentId === 'string' ? intentId.trim() : '';
     const intent = cleanIntentId ? loadProseJarIntent(cleanIntentId, work.id) : undefined;
     if (!intent) {
@@ -1382,18 +1619,16 @@ export function registerPaymentRoutes(app: express.Express): void {
 
     const ipHash = getClientIpHash(req);
     const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
-    if (intent.ipHash !== ipHash) {
-      const sameUser = Boolean(
-        optionalAuth && intent.guestUid && optionalAuth.account.uid === intent.guestUid
-      );
-      if (!sameUser) {
-        res.status(403).json({ error: 'Немає доступу до цієї перевірки оплати.' });
-        return;
-      }
+    if (!verifyJarIntentAccess(ipHash, intent, checkToken, optionalAuth?.account.uid)) {
+      res.status(403).json({ error: 'Немає доступу до цієї перевірки оплати.' });
+      return;
     }
 
     if (intent.status === 'paid' && intent.finalizedOrderCode) {
       const existingOrder = db.orders.find((o) => o.orderCode === intent.finalizedOrderCode);
+      if (existingOrder) {
+        dispatchReceiptAsync(db, req, existingOrder, intent.buyerName, intent.buyerEmail);
+      }
       const unlockedItem =
         existingOrder?.items.find((it) => it.proseId === work.id || it.productId === work.id) || {
           productId: work.id,
@@ -1461,10 +1696,14 @@ export function registerPaymentRoutes(app: express.Express): void {
 
     if (deltaKopecks >= intent.expectedAmountKopecks) {
       const nowIso = new Date().toISOString();
+      const nextWatermarkKopecks = Math.min(
+        snap.amountKopecks,
+        effectiveFloor + intent.expectedAmountKopecks
+      );
       db.monobankJarWatermark = {
         jarId: snap.jarId,
         ...(snap.extJarId ? { extJarId: snap.extJarId } : {}),
-        lastAmountKopecks: snap.amountKopecks,
+        lastAmountKopecks: nextWatermarkKopecks,
         updatedAt: nowIso,
       };
 
@@ -1484,6 +1723,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       persistProseJarIntent(intent);
 
       saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'community'], ordersDirty: [orderRecord.orderCode] });
+      dispatchReceiptAsync(db, req, orderRecord, intent.buyerName, intent.buyerEmail);
 
       if (optionalAuth?.account && optionalAuth.firebaseClaims && optionalAuth.firebaseIdToken) {
         if (!orderRecord.guestUid || orderRecord.guestUid === optionalAuth.account.uid) {
@@ -1528,6 +1768,350 @@ export function registerPaymentRoutes(app: express.Express): void {
         pdfFileName: work.pdfFileName,
         pdfFileSize: work.pdfFileSize,
       });
+      return;
+    }
+
+    res.json({
+      paid: false,
+      status: 'pending',
+      currentJarUah: Math.round(snap.amountKopecks / 100),
+      remainingUah: Math.max(1, Math.ceil((intent.expectedAmountKopecks - Math.max(0, deltaKopecks)) / 100)),
+    });
+  });
+
+  app.post('/api/orders/monobank-jar/intent', ordersCreateLimiter, async (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
+      return;
+    }
+
+    const db = ensureDatabase();
+    if (!db.monobankJarUrl) {
+      res.status(503).json({ error: 'Оплата через «Підтримати через Монобанк» ще не налаштована.' });
+      return;
+    }
+
+    const { productIds, buyerName, buyerEmail, shipping } = req.body as {
+      productIds?: unknown;
+      buyerName?: unknown;
+      buyerEmail?: unknown;
+      shipping?: Partial<ShippingDetails>;
+    };
+
+    if (!Array.isArray(productIds) || productIds.length === 0) {
+      res.status(400).json({ error: 'Оберіть хоча б одне видання.' });
+      return;
+    }
+
+    const uniqueIds = Array.from(new Set(productIds.filter((id): id is string => typeof id === 'string')));
+    const matchedProducts = uniqueIds
+      .map((id) => db.products.find((p) => p.id === id))
+      .filter((p): p is RawStoreProduct => Boolean(p));
+
+    if (matchedProducts.length === 0) {
+      res.status(404).json({ error: 'Обрані видання не знайдено.' });
+      return;
+    }
+
+    const totalUah = matchedProducts.reduce((sum, p) => sum + getEffectivePriceUah(p), 0);
+    if (!Number.isFinite(totalUah) || totalUah <= 0) {
+      res.status(400).json({ error: 'Сума замовлення має перевищувати 0 грн.' });
+      return;
+    }
+
+    const cleanName = typeof buyerName === 'string' ? buyerName.trim().slice(0, 80) : '';
+    const cleanEmail = typeof buyerEmail === 'string' ? buyerEmail.trim().toLowerCase().slice(0, 140) : '';
+    if (cleanName.length < 2 || !cleanEmail.includes('@')) {
+      res.status(400).json({ error: 'Будь ласка, вкажіть ім’я та коректний email.' });
+      return;
+    }
+
+    const requiresShipping = matchedProducts.some((p) => isPhysicalProduct(p.type));
+    let sanitizedShipping: ShippingDetails | undefined;
+
+    if (requiresShipping) {
+      const recipientName =
+        typeof shipping?.recipientName === 'string' && shipping.recipientName.trim()
+          ? shipping.recipientName.trim().slice(0, 100)
+          : cleanName;
+      const phone = typeof shipping?.phone === 'string' ? shipping.phone.trim().slice(0, 40) : '';
+      const city = typeof shipping?.city === 'string' ? shipping.city.trim().slice(0, 80) : '';
+      const addressOrBranch =
+        typeof shipping?.addressOrBranch === 'string' ? shipping.addressOrBranch.trim().slice(0, 180) : '';
+      if (shipping?.carrier && shipping.carrier !== 'nova_poshta') {
+        res.status(400).json({ error: 'Доставка доступна лише Новою Поштою.' });
+        return;
+      }
+      if (phone.replace(/\D/g, '').length < 9 || city.length < 2 || addressOrBranch.length < 3) {
+        res.status(400).json({
+          error: 'Для доставки фізичної книги або антирамки заповніть телефон, місто та відділення або поштомат Нової Пошти.',
+        });
+        return;
+      }
+      sanitizedShipping = {
+        recipientName,
+        phone,
+        carrier: 'nova_poshta',
+        city,
+        addressOrBranch,
+        comment:
+          typeof shipping?.comment === 'string' && shipping.comment.trim()
+            ? shipping.comment.trim().slice(0, 200)
+            : undefined,
+      };
+    }
+
+    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl, true);
+    if (!snap) {
+      res.status(503).json({ error: 'Не вдалося з’єднатися з Monobank для перевірки банки.' });
+      return;
+    }
+
+    const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
+    const watermarkMatchesJar = db.monobankJarWatermark?.jarId === snap.jarId;
+    const baselineKopecks = watermarkMatchesJar
+      ? Math.max(snap.amountKopecks, db.monobankJarWatermark!.lastAmountKopecks)
+      : snap.amountKopecks;
+
+    if (!watermarkMatchesJar || snap.amountKopecks < db.monobankJarWatermark!.lastAmountKopecks) {
+      db.monobankJarWatermark = {
+        jarId: snap.jarId,
+        ...(snap.extJarId ? { extJarId: snap.extJarId } : {}),
+        lastAmountKopecks: snap.amountKopecks,
+        updatedAt: new Date().toISOString(),
+      };
+      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['meta'] });
+    }
+
+    cleanupExpiredMonobankIntents();
+    const now = Date.now();
+    const ipHash = getClientIpHash(req);
+    const orderCode = generateHighEntropyOrderCode(db);
+    const intentId = `msj_${now.toString(36)}_${crypto.randomBytes(5).toString('hex')}`;
+    const { checkToken, checkTokenHash } = generateJarCheckToken();
+
+    const createdAt = new Date().toISOString();
+    const encryptedPii = encryptOrderPii(
+      {
+        buyerName: cleanName,
+        buyerEmail: cleanEmail,
+        shipping: sanitizedShipping,
+      },
+      orderCode
+    );
+    const pendingOrderRecord: OrderRecord = {
+      orderCode,
+      ...(optionalAuth?.account.uid ? { guestUid: optionalAuth.account.uid } : {}),
+      buyerName: maskPersonName(cleanName),
+      buyerEmail: maskEmailAddress(cleanEmail),
+      buyerNameMasked: maskPersonName(cleanName),
+      buyerEmailMasked: maskEmailAddress(cleanEmail),
+      buyerEmailHash: hashBuyerEmailLookup(cleanEmail),
+      encryptedPii,
+      createdAt,
+      totalUah,
+      payment: {
+        status: 'pending',
+        providerLabel: 'Монобанк (Банка)',
+        method: 'monobank',
+        encryptionProtocol: 'Monobank Jar · Live Verification',
+        transactionId: intentId,
+        paidAt: '',
+      },
+      items: [],
+      pendingProductIds: matchedProducts.map((p) => p.id),
+    };
+    db.orders.unshift(pendingOrderRecord);
+    saveDatabase(db, { flushDelayMs: 0, slices: [], ordersDirty: [pendingOrderRecord.orderCode] });
+
+    const intent: MonobankStoreJarIntent = {
+      intentId,
+      jarId: snap.jarId,
+      baselineKopecks,
+      productIds: matchedProducts.map((p) => p.id),
+      expectedAmountUah: totalUah,
+      expectedAmountKopecks: Math.max(100, Math.round(totalUah * 100)),
+      orderCode,
+      buyerName: cleanName,
+      buyerEmail: cleanEmail,
+      ...(optionalAuth?.account.uid ? { guestUid: optionalAuth.account.uid } : {}),
+      ipHash,
+      checkTokenHash,
+      createdAtMs: now,
+      expiresAtMs: now + 60 * 60 * 1000,
+      status: 'pending',
+    };
+    persistStoreJarIntent(intent);
+
+    res.status(201).json({
+      mode: 'jar',
+      intentId,
+      checkToken,
+      jarUrl: db.monobankJarUrl,
+      jarTitle: snap.title,
+      orderCode,
+      totalUah,
+    });
+  });
+
+  app.post('/api/orders/monobank-jar/check', ordersStatusLimiter, async (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
+      return;
+    }
+
+    const db = ensureDatabase();
+    const { intentId, checkToken } = req.body as { intentId?: unknown; checkToken?: unknown };
+    const cleanIntentId = typeof intentId === 'string' ? intentId.trim() : '';
+    const intent = cleanIntentId ? loadStoreJarIntent(cleanIntentId) : undefined;
+    if (!intent) {
+      res.status(404).json({
+        paid: false,
+        status: 'expired',
+        error: 'Запит на оплату не знайдено або його термін дії завершився.',
+      });
+      return;
+    }
+
+    const ipHash = getClientIpHash(req);
+    const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
+    if (!verifyJarIntentAccess(ipHash, intent, checkToken, optionalAuth?.account.uid)) {
+      res.status(403).json({ error: 'Немає доступу до цієї перевірки оплати.' });
+      return;
+    }
+
+    const buildPaidOrderResponse = (orderRecord: OrderRecord, unlockedItems: PurchasedAccess[]) => ({
+      paid: true,
+      status: 'paid' as const,
+      order: {
+        orderCode: orderRecord.orderCode,
+        createdAt: orderRecord.createdAt,
+        totalUah: orderRecord.totalUah,
+        payment: orderRecord.payment,
+        items: unlockedItems,
+      },
+    });
+
+    if (intent.status === 'paid' && intent.finalizedOrderCode) {
+      const existingOrder = db.orders.find((o) => o.orderCode === intent.finalizedOrderCode);
+      if (existingOrder && existingOrder.payment?.status === 'paid' && existingOrder.items.length > 0) {
+        dispatchReceiptAsync(db, req, existingOrder, intent.buyerName, intent.buyerEmail);
+        res.json(buildPaidOrderResponse(existingOrder, existingOrder.items));
+        return;
+      }
+    }
+
+    if (Date.now() > intent.expiresAtMs) {
+      res.json({ paid: false, status: 'expired' });
+      return;
+    }
+
+    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl, true);
+    if (!snap || snap.jarId !== intent.jarId) {
+      res.json({ paid: false, status: 'pending' });
+      return;
+    }
+
+    const watermarkKopecks =
+      db.monobankJarWatermark && db.monobankJarWatermark.jarId === snap.jarId
+        ? db.monobankJarWatermark.lastAmountKopecks
+        : intent.baselineKopecks;
+
+    if (snap.amountKopecks < watermarkKopecks) {
+      db.monobankJarWatermark = {
+        jarId: snap.jarId,
+        ...(snap.extJarId ? { extJarId: snap.extJarId } : {}),
+        lastAmountKopecks: snap.amountKopecks,
+        updatedAt: new Date().toISOString(),
+      };
+      intent.baselineKopecks = snap.amountKopecks;
+      persistStoreJarIntent(intent);
+      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['meta'] });
+      res.json({
+        paid: false,
+        status: 'pending',
+        currentJarUah: Math.round(snap.amountKopecks / 100),
+        remainingUah: intent.expectedAmountUah,
+      });
+      return;
+    }
+
+    const effectiveFloor = Math.max(intent.baselineKopecks, watermarkKopecks);
+    const deltaKopecks = snap.amountKopecks - effectiveFloor;
+
+    if (deltaKopecks >= intent.expectedAmountKopecks) {
+      const nowIso = new Date().toISOString();
+      const nextWatermarkKopecks = Math.min(
+        snap.amountKopecks,
+        effectiveFloor + intent.expectedAmountKopecks
+      );
+      db.monobankJarWatermark = {
+        jarId: snap.jarId,
+        ...(snap.extJarId ? { extJarId: snap.extJarId } : {}),
+        lastAmountKopecks: nextWatermarkKopecks,
+        updatedAt: nowIso,
+      };
+
+      const { orderRecord, unlockedItems } = finalizePendingStoreOrder(
+        db,
+        {
+          invoiceId: intent.intentId,
+          orderCode: intent.orderCode,
+          productIds: intent.productIds,
+          amountUah: intent.expectedAmountUah,
+          buyerName: intent.buyerName,
+          buyerEmail: intent.buyerEmail,
+          guestUid: intent.guestUid,
+          status: 'success',
+          createdAtMs: intent.createdAtMs,
+          expiresAtMs: intent.expiresAtMs,
+        },
+        {
+          providerLabel: 'Монобанк (Банка)',
+          encryptionProtocol: 'Monobank Jar · Live Verification',
+        }
+      );
+
+      intent.status = 'paid';
+      intent.finalizedOrderCode = orderRecord.orderCode;
+      persistStoreJarIntent(intent);
+
+      saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'community'], ordersDirty: [orderRecord.orderCode] });
+      dispatchReceiptAsync(db, req, orderRecord, intent.buyerName, intent.buyerEmail);
+
+      if (optionalAuth?.account && optionalAuth.firebaseClaims && optionalAuth.firebaseIdToken) {
+        if (!orderRecord.guestUid || orderRecord.guestUid === optionalAuth.account.uid) {
+          void syncPublicUserProfileToFirestore(
+            {
+              firebaseUid: optionalAuth.firebaseClaims.uid,
+              guestUid: optionalAuth.account.uid,
+              displayName: optionalAuth.account.displayName,
+              photoUrl: optionalAuth.account.photoUrl,
+              likedPoemIds: optionalAuth.account.likedPoemIds,
+              likedRadioTrackIds: optionalAuth.account.likedRadioTrackIds,
+              totalTimeSeconds: optionalAuth.account.totalTimeSeconds,
+              purchasesCount: optionalAuth.account.purchasesCount,
+              donorChatText: optionalAuth.account.donorChatText,
+            },
+            optionalAuth.firebaseIdToken
+          );
+        }
+      }
+
+      const orderSyncToken =
+        getCachedAdminToken()?.token ||
+        (optionalAuth?.firebaseClaims && optionalAuth.firebaseIdToken
+          ? optionalAuth.firebaseIdToken
+          : null);
+      if (orderSyncToken) {
+        void syncOrderToFirestore(
+          orderRecord,
+          orderRecord.guestUid || optionalAuth?.firebaseClaims?.uid || '',
+          orderSyncToken
+        );
+      }
+
+      res.json(buildPaidOrderResponse(orderRecord, unlockedItems));
       return;
     }
 
@@ -1884,6 +2468,7 @@ export function registerPaymentRoutes(app: express.Express): void {
     if (pending.finalizedOrderCode) {
       const existingOrder = db.orders.find((o) => o.orderCode === pending.finalizedOrderCode);
       if (existingOrder && existingOrder.payment?.status === 'paid' && existingOrder.items.length > 0) {
+        dispatchReceiptAsync(db, req, existingOrder, pending.buyerName, pending.buyerEmail);
         res.json(buildPaidOrderResponse(existingOrder, existingOrder.items));
         return;
       }
@@ -1931,6 +2516,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       const { orderRecord, unlockedItems } = finalizePendingStoreOrder(db, pending);
       pending.finalizedOrderCode = orderRecord.orderCode;
       persistPendingInvoices();
+      dispatchReceiptAsync(db, req, orderRecord, pending.buyerName, pending.buyerEmail);
 
       if (optionalAuth?.account && optionalAuth.firebaseClaims && optionalAuth.firebaseIdToken) {
         if (!orderRecord.guestUid || orderRecord.guestUid === optionalAuth.account.uid) {
@@ -2041,20 +2627,39 @@ export function registerPaymentRoutes(app: express.Express): void {
     }
 
     const rawCode = typeof req.body?.orderCode === 'string' ? req.body.orderCode.trim().toLowerCase() : '';
-    if (!rawCode) {
-      res.status(403).json({ error: 'Для читання повного тексту придбайте доступ.' });
-      return;
-    }
-
-    const matchedOrder = db.orders.find(
-      (o) =>
-        o.orderCode.toLowerCase() === rawCode &&
-        o.payment?.status === 'paid' &&
-        o.items.some((it) => it.proseId === work.id || it.productId === work.id)
-    );
+    let matchedOrder = rawCode
+      ? db.orders.find(
+          (o) =>
+            o.orderCode.toLowerCase() === rawCode &&
+            o.payment?.status === 'paid' &&
+            o.items.some((it) => it.proseId === work.id || it.productId === work.id)
+        )
+      : undefined;
 
     if (!matchedOrder) {
-      res.status(403).json({ error: 'Замовлення для доступу до цього твору не знайдено.' });
+      const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
+      if (optionalAuth?.account) {
+        const accountEmail = optionalAuth.account.email?.trim().toLowerCase() || '';
+        const emailHash = accountEmail ? hashBuyerEmailLookup(accountEmail) : null;
+        matchedOrder = db.orders.find(
+          (o) =>
+            o.payment?.status === 'paid' &&
+            ((o.guestUid && o.guestUid === optionalAuth.account.uid) ||
+              (emailHash && o.buyerEmailHash === emailHash) ||
+              (!o.encryptedPii &&
+                accountEmail.length > 0 &&
+                o.buyerEmail?.trim().toLowerCase() === accountEmail)) &&
+            o.items.some((it) => it.proseId === work.id || it.productId === work.id)
+        );
+      }
+    }
+
+    if (!matchedOrder) {
+      res.status(403).json({
+        error: rawCode
+          ? 'Замовлення для доступу до цього твору не знайдено.'
+          : 'Для читання повного тексту придбайте доступ.',
+      });
       return;
     }
 
@@ -2270,6 +2875,7 @@ export function registerPaymentRoutes(app: express.Express): void {
     if (pending.finalizedOrderCode) {
       const existingOrder = db.orders.find((o) => o.orderCode === pending.finalizedOrderCode);
       if (existingOrder && existingOrder.payment?.status === 'paid') {
+        dispatchReceiptAsync(db, req, existingOrder, pending.buyerName, pending.buyerEmail);
         const unlockedItem =
           existingOrder.items.find((it) => it.proseId === work.id || it.productId === work.id) || {
             productId: work.id,
@@ -2348,6 +2954,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       });
       pending.finalizedOrderCode = orderCode;
       persistPendingInvoices();
+      dispatchReceiptAsync(db, req, orderRecord, pending.buyerName, pending.buyerEmail);
 
       if (optionalAuth?.account && optionalAuth.firebaseClaims && optionalAuth.firebaseIdToken) {
         if (!orderRecord.guestUid || orderRecord.guestUid === optionalAuth.account.uid) {
@@ -2466,7 +3073,7 @@ export function registerPaymentRoutes(app: express.Express): void {
           const db = ensureDatabase();
           const work = db.prose.find((p) => p.id === pendingProse.proseId);
           if (work) {
-            const { orderCode } = finalizeProsePaidOrder(db, work, {
+            const { orderCode, orderRecord } = finalizeProsePaidOrder(db, work, {
               cleanName: pendingProse.buyerName,
               cleanEmail: pendingProse.buyerEmail,
               effectivePriceUah: pendingProse.amountUah,
@@ -2477,6 +3084,11 @@ export function registerPaymentRoutes(app: express.Express): void {
               guestUid: pendingProse.guestUid,
             });
             pendingProse.finalizedOrderCode = orderCode;
+            dispatchReceiptAsync(db, req, orderRecord, pendingProse.buyerName, pendingProse.buyerEmail);
+            const adminToken = getCachedAdminToken()?.token;
+            if (adminToken) {
+              void syncOrderToFirestore(orderRecord, orderRecord.guestUid || '', adminToken);
+            }
           }
         } else if (pendingProse.status === 'failure' || pendingProse.status === 'expired' || pendingProse.status === 'reversed') {
           const db = ensureDatabase();
@@ -2514,6 +3126,11 @@ export function registerPaymentRoutes(app: express.Express): void {
           const db = ensureDatabase();
           const { orderRecord } = finalizePendingStoreOrder(db, pendingStore);
           pendingStore.finalizedOrderCode = orderRecord.orderCode;
+          dispatchReceiptAsync(db, req, orderRecord, pendingStore.buyerName, pendingStore.buyerEmail);
+          const adminToken = getCachedAdminToken()?.token;
+          if (adminToken) {
+            void syncOrderToFirestore(orderRecord, orderRecord.guestUid || '', adminToken);
+          }
         } else if (pendingStore.status === 'failure' || pendingStore.status === 'expired' || pendingStore.status === 'reversed') {
           const db = ensureDatabase();
           const existingOrder = db.orders.find((o) => o.orderCode === pendingStore.orderCode);
@@ -2586,6 +3203,24 @@ export function registerPaymentRoutes(app: express.Express): void {
       }
 
       if (!authorized) {
+        const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
+        if (optionalAuth?.account) {
+          const accountEmail = optionalAuth.account.email?.trim().toLowerCase() || '';
+          const emailHash = accountEmail ? hashBuyerEmailLookup(accountEmail) : null;
+          authorized = db.orders.some(
+            (o) =>
+              o.payment?.status === 'paid' &&
+              ((o.guestUid && o.guestUid === optionalAuth.account.uid) ||
+                (emailHash && o.buyerEmailHash === emailHash) ||
+                (!o.encryptedPii &&
+                  accountEmail.length > 0 &&
+                  o.buyerEmail?.trim().toLowerCase() === accountEmail)) &&
+              o.items.some((it) => it.proseId === work.id || it.productId === work.id)
+          );
+        }
+      }
+
+      if (!authorized) {
         res.status(403).json({ error: 'Доступ до PDF-документа можливий лише після оплати.' });
         return;
       }
@@ -2644,12 +3279,29 @@ export function registerPaymentRoutes(app: express.Express): void {
     });
 
     const items = matchedOrders.flatMap((o) =>
-      o.items.map((item) => ({
-        ...item,
-        shippingSummary: item.shippingSummary
-          ? item.shippingSummary.replace(/\([^)]*\)/g, '').split('·')[0].trim() || 'Доставку оформлено'
-          : undefined,
-      }))
+      o.items.map((item) => {
+        let enriched = {
+          ...item,
+          shippingSummary: item.shippingSummary
+            ? item.shippingSummary.replace(/\([^)]*\)/g, '').split('·')[0].trim() || 'Доставку оформлено'
+            : undefined,
+        };
+        if (enriched.type === 'prose_access') {
+          const targetProseId = enriched.proseId || enriched.productId;
+          const work = db.prose.find((p) => p.id === targetProseId);
+          if (work) {
+            enriched = {
+              ...enriched,
+              proseId: work.id,
+              title: work.title || enriched.title,
+              hasPdf: Boolean(work.pdfStorageKey),
+              pdfFileName: work.pdfFileName || enriched.pdfFileName,
+              pdfFileSize: work.pdfFileSize ?? enriched.pdfFileSize,
+            };
+          }
+        }
+        return enriched;
+      })
     );
     res.json({ items, ordersCount: matchedOrders.length });
   });

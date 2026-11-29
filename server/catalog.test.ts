@@ -373,6 +373,124 @@ test('Authenticated /api/catalog/me returns user likes, ratings, and radio embed
   }
 });
 
+test('Authenticated /api/catalog/me duplicates purchased paid prose access with live prose PDF metadata', async () => {
+  const crypto = await import('node:crypto');
+  const { issueGuestSessionToken } = await import('./auth.ts');
+  const db = ensureDatabase();
+  const originalProse = [...db.prose];
+  const originalAccounts = [...db.guestAccounts];
+  const originalOrders = [...db.orders];
+
+  const account = {
+    uid: 'guest_cabinet_prose_1',
+    googleUid: 'fb_cabinet_prose_1',
+    displayName: 'Читач',
+    email: 'reader-prose@example.com',
+    likedPoemIds: [],
+    likedRadioTrackIds: [],
+    purchasesCount: 1,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  const paidProse: RawProseWork = {
+    id: 'prose-paid-cabinet-1',
+    title: 'Платна повість (оновлена назва)',
+    genre: 'Повість',
+    pages: 24,
+    publishedAt: '2026-02-01',
+    slogan: 'Слоган',
+    excerpt: 'Уривок',
+    content: 'Повний текст повісті.',
+    accessMode: 'paid',
+    isPaid: true,
+    priceUah: 180,
+    pdfStorageKey: 'prose-paid-cabinet-1.pdf',
+    pdfFileName: 'povist.pdf',
+    pdfFileSize: 204800,
+  };
+
+  const buyerEmailHash = crypto
+    .createHash('sha256')
+    .update('dankiv-email-lookup-v1:reader-prose@example.com')
+    .digest('hex');
+
+  db.prose = [paidProse];
+  db.guestAccounts = [...originalAccounts, account];
+  db.orders = [
+    ...originalOrders,
+    {
+      orderCode: 'AD-CAB-901',
+      buyerName: 'Читач',
+      buyerEmail: 'reader-prose@example.com',
+      buyerEmailHash,
+      totalUah: 180,
+      createdAt: '2026-02-02T10:00:00.000Z',
+      payment: {
+        status: 'paid',
+        providerLabel: 'Монобанк',
+        method: 'monobank',
+        transactionId: 'mb_test_901',
+        paidAt: '2026-02-02T10:01:00.000Z',
+      },
+      items: [
+        {
+          productId: 'prose-paid-cabinet-1',
+          proseId: 'prose-paid-cabinet-1',
+          type: 'prose_access',
+          title: 'Стара назва твору',
+          orderCode: 'AD-CAB-901',
+          purchasedAt: '2026-02-02T10:01:00.000Z',
+          hasPdf: false,
+        },
+      ],
+    },
+  ];
+
+  const app = express();
+  registerCatalogRoutes(app);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const token = issueGuestSessionToken(account, 'google');
+
+    const meRes = await fetch(`${baseUrl}/api/catalog/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.strictEqual(meRes.status, 200);
+    const meJson = (await meRes.json()) as {
+      purchasedAccess?: Array<{
+        productId: string;
+        proseId?: string;
+        type: string;
+        title: string;
+        orderCode: string;
+        hasPdf?: boolean;
+        pdfFileName?: string;
+        pdfFileSize?: number;
+      }>;
+    };
+    assert.ok(Array.isArray(meJson.purchasedAccess));
+    const entry = meJson.purchasedAccess.find((it) => it.productId === 'prose-paid-cabinet-1');
+    assert.ok(entry);
+    assert.strictEqual(entry.type, 'prose_access');
+    assert.strictEqual(entry.proseId, 'prose-paid-cabinet-1');
+    assert.strictEqual(entry.orderCode, 'AD-CAB-901');
+    assert.strictEqual(entry.title, 'Платна повість (оновлена назва)');
+    assert.strictEqual(entry.hasPdf, true);
+    assert.strictEqual(entry.pdfFileName, 'povist.pdf');
+    assert.strictEqual(entry.pdfFileSize, 204800);
+  } finally {
+    db.prose = originalProse;
+    db.guestAccounts = originalAccounts;
+    db.orders = originalOrders;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test('Admin accounts are excluded from activity leaderboard and never receive activityRank badges', () => {
   const prevAdminEmails = process.env.ADMIN_EMAILS;
   process.env.ADMIN_EMAILS = 'admin-leader@example.com';

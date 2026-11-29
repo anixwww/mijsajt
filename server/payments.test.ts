@@ -1,8 +1,10 @@
 import assert from 'node:assert';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
-import express from 'express';
+import express, { type Request } from 'express';
 import { ensureDatabase, saveDatabase } from './db.ts';
+import { setReceiptMailerTestTransport, type ReceiptDispatchPayload } from './mailer.ts';
 import { registerPaymentRoutes } from './payments.ts';
 import { registerCatalogRoutes } from './catalog.ts';
 import { loadSiteDatabaseFromSqlite } from './sqliteStore.ts';
@@ -213,3 +215,689 @@ test('Paid prose checkout via Monobank Jar unlocks prose, advances watermark, an
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Prose Jar purchase unlocks even if donation check runs after deposit, supports mobile IP shift via checkToken, and sends idempotent receipt', async () => {
+  const db = ensureDatabase();
+  const originalJarUrl = db.monobankJarUrl;
+  const originalWatermark = db.monobankJarWatermark ? { ...db.monobankJarWatermark } : undefined;
+  const originalProse = [...db.prose];
+  const originalOrders = [...db.orders];
+  const originalDonations = [...db.donations];
+
+  let simulatedJarAmountKopecks = 50_000; // 500 UAH initial
+  const realFetch = globalThis.fetch;
+  const sentReceipts: ReceiptDispatchPayload[] = [];
+
+  db.monobankJarUrl = 'https://send.monobank.ua/jar/testIsolationJar';
+  db.monobankJarWatermark = {
+    jarId: 'testIsolationJar',
+    lastAmountKopecks: simulatedJarAmountKopecks,
+    updatedAt: new Date().toISOString(),
+  };
+  db.prose = [
+    {
+      id: 'prose-isolation-test',
+      title: 'Твір під час донату',
+      genre: 'Есей',
+      pages: 10,
+      publishedAt: '2026-04-01',
+      slogan: 'Слоган',
+      excerpt: 'Уривок',
+      content: 'Таємний повний текст прози.',
+      accessMode: 'paid',
+      isPaid: true,
+      priceUah: 150,
+    },
+    ...db.prose,
+  ];
+  db.donations = [];
+
+  setReceiptMailerTestTransport(async (payload) => {
+    sentReceipts.push(payload);
+  });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr === 'https://send.monobank.ua/api/handler') {
+      return new Response(
+        JSON.stringify({
+          name: 'Банка Андрія',
+          ownerName: 'Андрій Даньків',
+          jarAmount: simulatedJarAmountKopecks,
+          jarGoal: 500_000,
+          extJarId: 'ext_iso_jar',
+          jarStatus: 'ACTIVE',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(express.json());
+  registerPaymentRoutes(app);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    // 1. Donor opens modal BEFORE buyer deposits
+    const donorIntentRes = await realFetch(`${baseUrl}/api/monobank/jar/intent`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Forwarded-For': '10.1.0.1',
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ donorName: 'Донатер' }),
+    });
+    assert.strictEqual(donorIntentRes.status, 201);
+    const donorIntent = (await donorIntentRes.json()) as { intentId: string; checkToken: string };
+
+    // 2. Buyer starts prose Jar purchase on IP 10.2.0.1
+    const proseIntentRes = await realFetch(`${baseUrl}/api/prose/prose-isolation-test/monobank-jar/intent`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Forwarded-For': '10.2.0.1',
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({
+        buyerName: 'Ірина Покупець',
+        buyerEmail: 'iryna@example.com',
+      }),
+    });
+    assert.strictEqual(proseIntentRes.status, 201);
+    const proseIntent = (await proseIntentRes.json()) as {
+      intentId: string;
+      checkToken: string;
+      orderCode: string;
+    };
+    assert.ok(proseIntent.checkToken);
+
+    // 3. Buyer deposits 150 UAH into Jar
+    simulatedJarAmountKopecks += 15_000;
+
+    // 4. Donor check polls RIGHT AFTER deposit (e.g. from Leaderboard) — MUST NOT steal 150 UAH prose payment!
+    const donorCheck = await realFetch(`${baseUrl}/api/monobank/jar/check`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Forwarded-For': '10.1.0.1',
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({
+        intentId: donorIntent.intentId,
+        checkToken: donorIntent.checkToken,
+        donorName: 'Донатер',
+      }),
+    });
+    assert.strictEqual(donorCheck.status, 200);
+    const donorCheckJson = (await donorCheck.json()) as { status: string };
+    assert.strictEqual(donorCheckJson.status, 'pending');
+    assert.strictEqual(db.donations.length, 0);
+
+    // 5. Buyer's mobile IP shifts from 10.2.0.1 -> 10.2.99.42
+    // Without checkToken, check should reject with 403
+    const badIpRes = await realFetch(`${baseUrl}/api/prose/prose-isolation-test/monobank-jar/check`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Forwarded-For': '10.2.99.42',
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ intentId: proseIntent.intentId }),
+    });
+    assert.strictEqual(badIpRes.status, 403);
+
+    // With checkToken on shifted IP, buyer unlocks seamlessly and receives email receipt
+    const unlockRes = await realFetch(`${baseUrl}/api/prose/prose-isolation-test/monobank-jar/check`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Forwarded-For': '10.2.99.42',
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({
+        intentId: proseIntent.intentId,
+        checkToken: proseIntent.checkToken,
+      }),
+    });
+    assert.strictEqual(unlockRes.status, 200);
+    const unlockJson = (await unlockRes.json()) as {
+      paid: boolean;
+      content: string;
+      orderCode: string;
+    };
+    assert.strictEqual(unlockJson.paid, true);
+    assert.strictEqual(unlockJson.content, 'Таємний повний текст прози.');
+    assert.strictEqual(unlockJson.orderCode, proseIntent.orderCode);
+
+    // Wait one tick for async receipt dispatch
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(sentReceipts.length, 1);
+    assert.strictEqual(sentReceipts[0].to, 'iryna@example.com');
+    assert.ok(sentReceipts[0].subject.includes(proseIntent.orderCode));
+    assert.ok(sentReceipts[0].html.includes('Твір під час донату'));
+
+    // Second check MUST NOT send a duplicate receipt
+    const replayRes = await realFetch(`${baseUrl}/api/prose/prose-isolation-test/monobank-jar/check`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Forwarded-For': '10.2.99.42',
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({
+        intentId: proseIntent.intentId,
+        checkToken: proseIntent.checkToken,
+      }),
+    });
+    assert.strictEqual(replayRes.status, 200);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(sentReceipts.length, 1);
+  } finally {
+    setReceiptMailerTestTransport(null);
+    globalThis.fetch = realFetch;
+    db.monobankJarUrl = originalJarUrl;
+    db.monobankJarWatermark = originalWatermark;
+    db.prose = originalProse;
+    db.orders = originalOrders;
+    db.donations = originalDonations;
+    saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'prose', 'community'] });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Concurrent Monobank Jar buyers both unlock sequentially without watermark erasing surplus', async () => {
+  const db = ensureDatabase();
+  const originalJarUrl = db.monobankJarUrl;
+  const originalWatermark = db.monobankJarWatermark ? { ...db.monobankJarWatermark } : undefined;
+  const originalProse = [...db.prose];
+  const originalOrders = [...db.orders];
+
+  let simulatedJarAmountKopecks = 20_000; // 200 UAH initial
+  const realFetch = globalThis.fetch;
+
+  db.monobankJarUrl = 'https://send.monobank.ua/jar/testConcurrentJar';
+  db.monobankJarWatermark = {
+    jarId: 'testConcurrentJar',
+    lastAmountKopecks: simulatedJarAmountKopecks,
+    updatedAt: new Date().toISOString(),
+  };
+  db.prose = [
+    {
+      id: 'concurrent-prose-150',
+      title: 'Твір за 150',
+      genre: 'Оповідання',
+      pages: 8,
+      publishedAt: '2026-04-02',
+      slogan: 'Слоган 1',
+      excerpt: 'Фрагмент 1',
+      content: 'Повний текст 150.',
+      accessMode: 'paid',
+      isPaid: true,
+      priceUah: 150,
+    },
+    {
+      id: 'concurrent-prose-100',
+      title: 'Твір за 100',
+      genre: 'Новела',
+      pages: 6,
+      publishedAt: '2026-04-03',
+      slogan: 'Слоган 2',
+      excerpt: 'Фрагмент 2',
+      content: 'Повний текст 100.',
+      accessMode: 'paid',
+      isPaid: true,
+      priceUah: 100,
+    },
+    ...db.prose,
+  ];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr === 'https://send.monobank.ua/api/handler') {
+      return new Response(
+        JSON.stringify({
+          name: 'Банка',
+          ownerName: 'Андрій Даньків',
+          jarAmount: simulatedJarAmountKopecks,
+          jarGoal: 500_000,
+          extJarId: 'ext_conc_jar',
+          jarStatus: 'ACTIVE',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  const app = express();
+  app.use(express.json());
+  registerPaymentRoutes(app);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    const intentARes = await realFetch(`${baseUrl}/api/prose/concurrent-prose-150/monobank-jar/intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ buyerName: 'Покупець А', buyerEmail: 'buyerA@example.com' }),
+    });
+    assert.strictEqual(intentARes.status, 201);
+    const intentA = (await intentARes.json()) as { intentId: string; checkToken: string };
+
+    const intentBRes = await realFetch(`${baseUrl}/api/prose/concurrent-prose-100/monobank-jar/intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ buyerName: 'Покупець Б', buyerEmail: 'buyerB@example.com' }),
+    });
+    assert.strictEqual(intentBRes.status, 201);
+    const intentB = (await intentBRes.json()) as { intentId: string; checkToken: string };
+
+    // Both buyers pay before either polls -> +250 UAH total in jar
+    simulatedJarAmountKopecks += 25_000;
+
+    // Buyer A polls first -> unlocks, watermark rises only by 150 UAH (200 + 150 = 350 UAH)
+    const checkA = await realFetch(`${baseUrl}/api/prose/concurrent-prose-150/monobank-jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ intentId: intentA.intentId, checkToken: intentA.checkToken }),
+    });
+    const jsonA = (await checkA.json()) as { paid: boolean };
+    assert.strictEqual(jsonA.paid, true);
+    assert.strictEqual(db.monobankJarWatermark?.lastAmountKopecks, 35_000);
+
+    // Buyer B polls second -> remaining 100 UAH is still available above watermark!
+    const checkB = await realFetch(`${baseUrl}/api/prose/concurrent-prose-100/monobank-jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ intentId: intentB.intentId, checkToken: intentB.checkToken }),
+    });
+    const jsonB = (await checkB.json()) as { paid: boolean; content: string };
+    assert.strictEqual(jsonB.paid, true);
+    assert.strictEqual(jsonB.content, 'Повний текст 100.');
+    assert.strictEqual(db.monobankJarWatermark?.lastAmountKopecks, 45_000);
+  } finally {
+    globalThis.fetch = realFetch;
+    db.monobankJarUrl = originalJarUrl;
+    db.monobankJarWatermark = originalWatermark;
+    db.prose = originalProse;
+    db.orders = originalOrders;
+    saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'prose'] });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Store checkout via Monobank Jar transitions pending -> paid, encrypts shipping PII, unlocks items, and sends receipt', async () => {
+  const db = ensureDatabase();
+  const originalJarUrl = db.monobankJarUrl;
+  const originalWatermark = db.monobankJarWatermark ? { ...db.monobankJarWatermark } : undefined;
+  const originalProducts = [...db.products];
+  const originalOrders = [...db.orders];
+
+  let simulatedJarAmountKopecks = 80_000;
+  const realFetch = globalThis.fetch;
+  const sentReceipts: ReceiptDispatchPayload[] = [];
+
+  db.monobankJarUrl = 'https://send.monobank.ua/jar/testStoreJar99';
+  db.monobankJarWatermark = {
+    jarId: 'testStoreJar99',
+    lastAmountKopecks: simulatedJarAmountKopecks,
+    updatedAt: new Date().toISOString(),
+  };
+  db.products = [
+    {
+      id: 'store-book-test',
+      type: 'paper_book',
+      title: 'Паперова книга для тесту',
+      subtitle: 'Видання у твердій палітурці',
+      priceUah: 350,
+      coverImage: '/assets/book.jpg',
+      description: 'Опис книги',
+      sampleExcerpt: 'Уривок',
+    },
+    ...db.products,
+  ];
+
+  setReceiptMailerTestTransport(async (payload) => {
+    sentReceipts.push(payload);
+  });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr === 'https://send.monobank.ua/api/handler') {
+      return new Response(
+        JSON.stringify({
+          name: 'Банка Крамниці',
+          ownerName: 'Андрій Даньків',
+          jarAmount: simulatedJarAmountKopecks,
+          jarGoal: 500_000,
+          extJarId: 'ext_store_jar',
+          jarStatus: 'ACTIVE',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  const app = express();
+  app.use(express.json());
+  registerPaymentRoutes(app);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    // 1. Create Store Jar intent
+    const intentRes = await realFetch(`${baseUrl}/api/orders/monobank-jar/intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({
+        productIds: ['store-book-test'],
+        buyerName: 'Тарас Мельник',
+        buyerEmail: 'taras@example.com',
+        shipping: {
+          recipientName: 'Тарас Мельник',
+          phone: '+380671112233',
+          carrier: 'nova_poshta',
+          city: 'Львів',
+          addressOrBranch: 'Відділення №12',
+        },
+      }),
+    });
+    assert.strictEqual(intentRes.status, 201);
+    const intentJson = (await intentRes.json()) as {
+      mode: string;
+      intentId: string;
+      checkToken: string;
+      orderCode: string;
+      totalUah: number;
+    };
+    assert.strictEqual(intentJson.mode, 'jar');
+    assert.strictEqual(intentJson.totalUah, 350);
+
+    // Pending order exists and encrypts shipping PII
+    const pendingOrder = db.orders.find((o) => o.orderCode === intentJson.orderCode);
+    assert.ok(pendingOrder);
+    assert.strictEqual(pendingOrder.payment?.status, 'pending');
+    assert.ok(pendingOrder.encryptedPii?.ciphertext);
+
+    // 2. Check before deposit -> pending
+    const checkPending = await realFetch(`${baseUrl}/api/orders/monobank-jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ intentId: intentJson.intentId, checkToken: intentJson.checkToken }),
+    });
+    const pendingData = (await checkPending.json()) as { paid: boolean; status: string };
+    assert.strictEqual(pendingData.paid, false);
+    assert.strictEqual(pendingData.status, 'pending');
+
+    // 3. Deposit 350 UAH into Jar -> paid, unlocked, receipt dispatched
+    simulatedJarAmountKopecks += 35_000;
+    const checkPaid = await realFetch(`${baseUrl}/api/orders/monobank-jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ intentId: intentJson.intentId, checkToken: intentJson.checkToken }),
+    });
+    assert.strictEqual(checkPaid.status, 200);
+    const paidData = (await checkPaid.json()) as {
+      paid: boolean;
+      order: { orderCode: string; items: Array<{ productId: string; shippingSummary?: string }> };
+    };
+    assert.strictEqual(paidData.paid, true);
+    assert.strictEqual(paidData.order.orderCode, intentJson.orderCode);
+    assert.strictEqual(paidData.order.items[0].productId, 'store-book-test');
+    assert.ok(paidData.order.items[0].shippingSummary?.includes('Доставку оформлено'));
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(sentReceipts.length, 1);
+    assert.strictEqual(sentReceipts[0].to, 'taras@example.com');
+    assert.ok(sentReceipts[0].html.includes('Паперова книга для тесту'));
+    assert.ok(sentReceipts[0].html.includes('Львів'));
+    assert.ok(!sentReceipts[0].html.includes('+380671112233'));
+  } finally {
+    setReceiptMailerTestTransport(null);
+    globalThis.fetch = realFetch;
+    db.monobankJarUrl = originalJarUrl;
+    db.monobankJarWatermark = originalWatermark;
+    db.products = originalProducts;
+    db.orders = originalOrders;
+    saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'products'] });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Monobank Acquiring webhook verifies ECDSA X-Sign signature, sends single receipt, and prevents duplicates', async () => {
+  const db = ensureDatabase();
+  const originalMonobankToken = process.env.MONOBANK_TOKEN;
+  const originalProse = [...db.prose];
+  const originalOrders = [...db.orders];
+
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const realFetch = globalThis.fetch;
+  const sentReceipts: ReceiptDispatchPayload[] = [];
+  const createdInvoiceId = `inv_webhook_test_${Date.now()}`;
+
+  process.env.MONOBANK_TOKEN = 'test_monobank_acquiring_token';
+  db.prose = [
+    {
+      id: 'webhook-prose-test',
+      title: 'Твір через Еквайринг',
+      genre: 'Роман',
+      pages: 20,
+      publishedAt: '2026-04-05',
+      slogan: 'Слоган',
+      excerpt: 'Фрагмент',
+      content: 'Повний текст після вебхука.',
+      accessMode: 'paid',
+      isPaid: true,
+      priceUah: 200,
+    },
+    ...db.prose,
+  ];
+
+  setReceiptMailerTestTransport(async (payload) => {
+    sentReceipts.push(payload);
+  });
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr === 'https://api.monobank.ua/api/merchant/pubkey') {
+      return new Response(
+        JSON.stringify({ key: Buffer.from(publicKeyPem, 'utf8').toString('base64') }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (urlStr === 'https://api.monobank.ua/api/merchant/invoice/create') {
+      return new Response(
+        JSON.stringify({ invoiceId: createdInvoiceId, pageUrl: 'https://pay.mbnk.biz/test-invoice' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (urlStr.startsWith('https://api.monobank.ua/api/merchant/invoice/status')) {
+      return new Response(
+        JSON.stringify({ status: 'success', amount: 20_000 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  const app = express();
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
+  registerPaymentRoutes(app);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    // 1. Open E2EE session and seal encrypted payment
+    const sessionRes = await realFetch(`${baseUrl}/api/payments/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ kind: 'prose', proseId: 'webhook-prose-test' }),
+    });
+    assert.strictEqual(sessionRes.status, 200);
+    const session = (await sessionRes.json()) as {
+      sessionId: string;
+      nonce: string;
+      amountUah: number;
+      serverPublicKeyJwk: JsonWebKey;
+    };
+
+    const serverPubKey = await crypto.webcrypto.subtle.importKey(
+      'jwk',
+      session.serverPublicKeyJwk,
+      { name: 'ECDH', namedCurve: 'P-256' },
+      false,
+      []
+    );
+    const clientKeys = await crypto.webcrypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits']
+    );
+    const clientPublicKeyJwk = await crypto.webcrypto.subtle.exportKey('jwk', clientKeys.publicKey);
+    const sharedBits = await crypto.webcrypto.subtle.deriveBits(
+      { name: 'ECDH', public: serverPubKey },
+      clientKeys.privateKey,
+      256
+    );
+    const hkdfKey = await crypto.webcrypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+    const enc = new TextEncoder();
+    const aesKey = await crypto.webcrypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: enc.encode(session.nonce),
+        info: enc.encode(`dankiv-e2ee-payment-v1:${session.sessionId}`),
+      },
+      hkdfKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt']
+    );
+    const iv = crypto.randomBytes(12);
+    const aad = enc.encode(`${session.sessionId}|${session.nonce}|${session.amountUah}`);
+    const encryptedBuf = await crypto.webcrypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
+      aesKey,
+      enc.encode(
+        JSON.stringify({
+          sessionId: session.sessionId,
+          nonce: session.nonce,
+          amountUah: session.amountUah,
+          method: 'monobank',
+          buyerName: 'Софія Вебхук',
+          buyerEmail: 'sofia@example.com',
+        })
+      )
+    );
+
+    const invRes = await realFetch(`${baseUrl}/api/prose/webhook-prose-test/monobank/invoice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({
+        encryptedPayment: {
+          sessionId: session.sessionId,
+          clientPublicKeyJwk,
+          iv: iv.toString('base64url'),
+          ciphertext: Buffer.from(encryptedBuf).toString('base64url'),
+        },
+      }),
+    });
+    assert.strictEqual(invRes.status, 201);
+    const invJson = (await invRes.json()) as { invoiceId: string; orderCode: string };
+    assert.strictEqual(invJson.invoiceId, createdInvoiceId);
+
+    const webhookBody = JSON.stringify({
+      invoiceId: createdInvoiceId,
+      status: 'success',
+      amount: 20_000,
+    });
+
+    // 2. Invalid X-Sign -> 401
+    const badWebhookRes = await realFetch(`${baseUrl}/api/monobank/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sign': Buffer.from('invalid-sig').toString('base64'),
+      },
+      body: webhookBody,
+    });
+    assert.strictEqual(badWebhookRes.status, 401);
+
+    // 3. Valid ECDSA X-Sign -> 200 + receipt sent
+    const signature = crypto.sign('sha256', Buffer.from(webhookBody, 'utf8'), privateKey).toString('base64');
+    const goodWebhookRes = await realFetch(`${baseUrl}/api/monobank/webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Sign': signature,
+      },
+      body: webhookBody,
+    });
+    assert.strictEqual(goodWebhookRes.status, 200);
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(sentReceipts.length, 1);
+    assert.strictEqual(sentReceipts[0].to, 'sofia@example.com');
+    assert.ok(sentReceipts[0].subject.includes(invJson.orderCode));
+
+    // 4. Polling /monobank/status afterward returns paid WITHOUT duplicating receipt
+    const statusRes = await realFetch(
+      `${baseUrl}/api/prose/webhook-prose-test/monobank/status?invoiceId=${encodeURIComponent(createdInvoiceId)}`
+    );
+    assert.strictEqual(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as { paid: boolean; orderCode: string };
+    assert.strictEqual(statusJson.paid, true);
+    assert.strictEqual(statusJson.orderCode, invJson.orderCode);
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(sentReceipts.length, 1);
+  } finally {
+    setReceiptMailerTestTransport(null);
+    globalThis.fetch = realFetch;
+    if (originalMonobankToken === undefined) {
+      delete process.env.MONOBANK_TOKEN;
+    } else {
+      process.env.MONOBANK_TOKEN = originalMonobankToken;
+    }
+    db.prose = originalProse;
+    db.orders = originalOrders;
+    saveDatabase(db, { flushDelayMs: 0, slices: ['prose'] });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
