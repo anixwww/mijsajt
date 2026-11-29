@@ -17,6 +17,7 @@ import { memo, useCallback, useEffect, useRef, useState, type FormEvent } from '
 import { createPortal } from 'react-dom';
 import type { GuestUser, InterviewLinkItem, SocialLinkItem } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
+import { startPaymentBackoffPolling } from '../utils/pendingPayments.ts';
 import { sanitizeSafeHref } from '../utils/urlRouting.ts';
 import { SocialPlatformIcon } from './SocialIcons.tsx';
 
@@ -374,21 +375,9 @@ export const HeroActionModals = memo(function HeroActionModals({
 
   useEffect(() => {
     if (activeModal !== 'monobank' || !monobankJarUrl || jarCheckState !== 'watching') return;
-    const intervalId = window.setInterval(() => {
-      void checkMonobankDonation(false);
-    }, 4000);
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void checkMonobankDonation(false);
-      }
-    };
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-    return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-    };
+    return startPaymentBackoffPolling(() => checkMonobankDonation(false), {
+      runImmediately: false,
+    });
   }, [activeModal, monobankJarUrl, jarCheckState, checkMonobankDonation]);
 
   const handleSaveDirectContact = async (e: FormEvent) => {

@@ -169,27 +169,29 @@ function readAdminTelegramBotTokenFromDisk(): string {
   return storedAdminTelegramBotToken;
 }
 
+let telegramDiskWriteChain: Promise<void> = Promise.resolve();
+
 function writeAdminTelegramBotTokenToDisk(token: string): void {
   const clean = token.trim();
   storedAdminTelegramBotToken = clean;
-  try {
-    if (!fs.existsSync(configuredDataDir)) {
-      fs.mkdirSync(configuredDataDir, { recursive: true });
-    }
-    const filePath = getTelegramSecretsFilePath();
-    const tmpPath = `${filePath}.tmp`;
-    fs.writeFileSync(
-      tmpPath,
-      JSON.stringify({
-        botToken: clean,
-        updatedAt: new Date().toISOString(),
-      }),
-      { encoding: 'utf8', mode: 0o600 }
-    );
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    console.error('[TelegramBot] Failed to persist bot config locally:', err);
-  }
+  telegramDiskWriteChain = telegramDiskWriteChain
+    .then(async () => {
+      await fs.promises.mkdir(configuredDataDir, { recursive: true });
+      const filePath = getTelegramSecretsFilePath();
+      const tmpPath = `${filePath}.tmp`;
+      await fs.promises.writeFile(
+        tmpPath,
+        JSON.stringify({
+          botToken: clean,
+          updatedAt: new Date().toISOString(),
+        }),
+        { encoding: 'utf8', mode: 0o600 }
+      );
+      await fs.promises.rename(tmpPath, filePath);
+    })
+    .catch((err) => {
+      console.error('[TelegramBot] Failed to persist bot config locally:', err);
+    });
 }
 
 export function resetTelegramBotCaches(): void {

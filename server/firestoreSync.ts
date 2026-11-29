@@ -519,9 +519,28 @@ export const cloudSyncState: CloudSyncState = {
   adminSecretsHydrated: false,
 };
 
+export type FirestoreSyncSlice =
+  | 'meta'
+  | 'poems'
+  | 'prose'
+  | 'blog'
+  | 'products'
+  | 'radio'
+  | 'community';
+
+const FIRESTORE_SYNC_DEBOUNCE_MS = process.env.NODE_TEST_CONTEXT ? 25 : 3000;
+
 let pendingPublicHydration: Promise<boolean> | null = null;
 let pendingCommunityHydration: Promise<boolean> | null = null;
 let pendingAdminSync: Promise<void> = Promise.resolve();
+let pendingSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let queuedSyncPayload: {
+  db: SiteDatabase;
+  adminToken: string;
+  adminUid: string;
+  slices: Set<FirestoreSyncSlice>;
+  fullSync: boolean;
+} | null = null;
 let donationsHydrated = false;
 const recentlyDeletedDonationIds = new Set<string>();
 const recentlyDeletedReviewIds = new Set<string>();
@@ -1643,87 +1662,158 @@ export async function hydrateAdminSecretsFromFirestore(
   return changed;
 }
 
-export function queueDatabaseSyncToFirestore(
-  dbSnapshot: SiteDatabase,
-  adminToken: string,
-  adminUid: string
-): void {
+function runQueuedCloudSyncNow(): void {
+  if (pendingSyncTimer) {
+    clearTimeout(pendingSyncTimer);
+    pendingSyncTimer = null;
+  }
+  const payload = queuedSyncPayload;
+  queuedSyncPayload = null;
+  if (!payload) return;
+
+  const targetSlices = payload.fullSync ? undefined : Array.from(payload.slices);
   pendingAdminSync = pendingAdminSync
     .then(async () => {
-      await syncDatabaseToFirestore(dbSnapshot, adminToken, adminUid);
+      await syncDatabaseToFirestore(
+        payload.db,
+        payload.adminToken,
+        payload.adminUid,
+        targetSlices
+      );
     })
     .catch((err) => {
       console.error('[FirestoreSync] Background sync error:', err);
     });
 }
 
+export async function flushQueuedCloudSync(): Promise<void> {
+  runQueuedCloudSyncNow();
+  await pendingAdminSync;
+}
+
+export function queueDatabaseSyncToFirestore(
+  db: SiteDatabase,
+  adminToken: string,
+  adminUid: string,
+  slices?: ReadonlyArray<FirestoreSyncSlice>
+): void {
+  const shouldFullSync =
+    !slices || slices.length === 0 || !cloudSyncState.cloudConfigExists;
+
+  if (!queuedSyncPayload) {
+    queuedSyncPayload = {
+      db,
+      adminToken,
+      adminUid,
+      slices: new Set(slices || []),
+      fullSync: shouldFullSync,
+    };
+  } else {
+    queuedSyncPayload.db = db;
+    queuedSyncPayload.adminToken = adminToken;
+    queuedSyncPayload.adminUid = adminUid;
+    if (shouldFullSync) {
+      queuedSyncPayload.fullSync = true;
+    } else if (slices) {
+      for (const s of slices) {
+        queuedSyncPayload.slices.add(s);
+      }
+    }
+  }
+
+  if (pendingSyncTimer) {
+    clearTimeout(pendingSyncTimer);
+  }
+  pendingSyncTimer = setTimeout(() => {
+    runQueuedCloudSyncNow();
+  }, FIRESTORE_SYNC_DEBOUNCE_MS);
+  pendingSyncTimer.unref();
+}
+
 export async function syncDatabaseToFirestore(
   db: SiteDatabase,
   adminToken: string,
-  adminUid: string
+  adminUid: string,
+  slices?: ReadonlyArray<FirestoreSyncSlice>
 ): Promise<boolean> {
   const urls = getBaseUrls();
   if (!urls || !adminToken || !sanitizeId(adminUid)) return false;
+
+  const isFullSync = !slices || slices.length === 0 || !cloudSyncState.cloudConfigExists;
+  const sliceSet = new Set<FirestoreSyncSlice>(slices || []);
+  const syncMeta = isFullSync || sliceSet.has('meta') || sliceSet.has('prose');
+  const syncPoems = isFullSync || sliceSet.has('poems');
+  const syncProse = isFullSync || sliceSet.has('prose');
+  const syncBlog = isFullSync || sliceSet.has('blog');
+  const syncProducts = isFullSync || sliceSet.has('products');
+  const syncRadio = isFullSync || sliceSet.has('radio');
+  const syncCommunity = isFullSync || sliceSet.has('community');
+  const syncWeeklyHighlights = isFullSync || sliceSet.has('poems') || sliceSet.has('prose');
 
   const writes: CommitWrite[] = [];
   const docName = (collection: string, id: string) => `${urls.docRoot}/${collection}/${id}`;
 
   // 1. siteConfig/main
-  const baseSiteConfigFields = {
-    id: 'main',
-    heroLeadText: String(db.heroLeadText || '').slice(0, 2000),
-    authorAboutText: String(db.authorAboutText || '').slice(0, 10000),
-    authorPhotoUrl: String(db.authorPhotoUrl || '').slice(0, 500),
-    authorPhotos: (db.authorPhotos || []).slice(0, 20).map((u) => String(u).slice(0, 500)),
-    socialLinks: (db.socialLinks || []).slice(0, 20).map((s) => ({
-      platform: String(s.platform || 'telegram'),
-      label: String(s.label || ''),
-      url: String(s.url || ''),
-      enabled: Boolean(s.enabled),
-    })),
-    monobankJarUrl: String(db.monobankJarUrl || '').slice(0, 500),
-    contactEmail: String(db.contactEmail || '').slice(0, 254),
-    interviews: (db.interviews || []).slice(0, 50).map((i) => ({
-      id: String(i.id || ''),
-      title: String(i.title || ''),
-      outlet: String(i.outlet || ''),
-      dateLabel: String(i.dateLabel || ''),
-      ...(i.content ? { content: String(i.content) } : {}),
-      ...(i.url ? { url: String(i.url) } : {}),
-    })),
-    homeActionAboutTitle: String(db.homeActionAboutTitle || 'Про мене').slice(0, 120),
-    homeActionContactTitle: String(db.homeActionContactTitle || 'Зв’язок').slice(0, 120),
-    homeActionMonobankTitle: String(db.homeActionMonobankTitle || 'Підтримати через Монобанк').slice(0, 120),
-    homeActionInterviewsTitle: String(db.homeActionInterviewsTitle || 'Розмови').slice(0, 120),
-    homeRepeaters: normalizeHomeRepeatersConfig(db.homeRepeaters),
-    proseAuthDiscountPercent: Math.max(0, Math.min(90, Math.round(Number(db.proseAuthDiscountPercent) || 0))),
-    proseTelegramDiscountPercent: Math.max(0, Math.min(90, Math.round(Number(db.proseTelegramDiscountPercent ?? 50) || 0))),
-    telegramChannelId: String(db.telegramChannelId || '').trim().slice(0, 200),
-    storeAuthDiscountPercent: 0,
-    proseTags: (db.proseTags || []).slice(0, 50).map((t) => ({
-      id: String(t.id || ''),
-      label: String(t.label || ''),
-      color: String(t.color || 'sage'),
-    })),
-  };
+  const baseSiteConfigFields = syncMeta
+    ? {
+        id: 'main',
+        heroLeadText: String(db.heroLeadText || '').slice(0, 2000),
+        authorAboutText: String(db.authorAboutText || '').slice(0, 10000),
+        authorPhotoUrl: String(db.authorPhotoUrl || '').slice(0, 500),
+        authorPhotos: (db.authorPhotos || []).slice(0, 20).map((u) => String(u).slice(0, 500)),
+        socialLinks: (db.socialLinks || []).slice(0, 20).map((s) => ({
+          platform: String(s.platform || 'telegram'),
+          label: String(s.label || ''),
+          url: String(s.url || ''),
+          enabled: Boolean(s.enabled),
+        })),
+        monobankJarUrl: String(db.monobankJarUrl || '').slice(0, 500),
+        contactEmail: String(db.contactEmail || '').slice(0, 254),
+        interviews: (db.interviews || []).slice(0, 50).map((i) => ({
+          id: String(i.id || ''),
+          title: String(i.title || ''),
+          outlet: String(i.outlet || ''),
+          dateLabel: String(i.dateLabel || ''),
+          ...(i.content ? { content: String(i.content) } : {}),
+          ...(i.url ? { url: String(i.url) } : {}),
+        })),
+        homeActionAboutTitle: String(db.homeActionAboutTitle || 'Про мене').slice(0, 120),
+        homeActionContactTitle: String(db.homeActionContactTitle || 'Зв’язок').slice(0, 120),
+        homeActionMonobankTitle: String(db.homeActionMonobankTitle || 'Підтримати через Монобанк').slice(0, 120),
+        homeActionInterviewsTitle: String(db.homeActionInterviewsTitle || 'Розмови').slice(0, 120),
+        homeRepeaters: normalizeHomeRepeatersConfig(db.homeRepeaters),
+        proseAuthDiscountPercent: Math.max(0, Math.min(90, Math.round(Number(db.proseAuthDiscountPercent) || 0))),
+        proseTelegramDiscountPercent: Math.max(0, Math.min(90, Math.round(Number(db.proseTelegramDiscountPercent ?? 50) || 0))),
+        telegramChannelId: String(db.telegramChannelId || '').trim().slice(0, 200),
+        storeAuthDiscountPercent: 0,
+        proseTags: (db.proseTags || []).slice(0, 50).map((t) => ({
+          id: String(t.id || ''),
+          label: String(t.label || ''),
+          color: String(t.color || 'sage'),
+        })),
+      }
+    : null;
 
-  writes.push({
-    update: {
-      name: docName('siteConfig', 'main'),
-      fields: toFsFields({
-        ...baseSiteConfigFields,
-        monobankModalTitle: String(db.monobankModalTitle || 'Підтримати через Монобанк').slice(0, 120),
-        monobankModalSubtitle: String(db.monobankModalSubtitle ?? '').slice(0, 300),
-        monobankCardLabel: String(db.monobankCardLabel ?? '').slice(0, 80),
-        monobankModalText: String(db.monobankModalText || '').slice(0, 1500),
-        monobankEmptyText: String(db.monobankEmptyText ?? '').slice(0, 1000),
-      }),
-    },
-    updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-  });
+  if (syncMeta && baseSiteConfigFields) {
+    writes.push({
+      update: {
+        name: docName('siteConfig', 'main'),
+        fields: toFsFields({
+          ...baseSiteConfigFields,
+          monobankModalTitle: String(db.monobankModalTitle || 'Підтримати через Монобанк').slice(0, 120),
+          monobankModalSubtitle: String(db.monobankModalSubtitle ?? '').slice(0, 300),
+          monobankCardLabel: String(db.monobankCardLabel ?? '').slice(0, 80),
+          monobankModalText: String(db.monobankModalText || '').slice(0, 1500),
+          monobankEmptyText: String(db.monobankEmptyText ?? '').slice(0, 1000),
+        }),
+      },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    });
+  }
 
   // 2. Poems
   const poemIds = new Set<string>();
+  if (syncPoems) {
   db.poems.forEach((poem, idx) => {
     const id = sanitizeId(poem.id);
     if (!id) return;
@@ -1774,10 +1864,12 @@ export async function syncDatabaseToFirestore(
       updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
     });
   });
+  }
 
   // 3. Prose & ProsePrivate
   const proseIds = new Set<string>();
   const privateProseIds = new Set<string>();
+  if (syncProse) {
   db.prose.forEach((work, idx) => {
     const id = sanitizeId(work.id);
     if (!id) return;
@@ -1834,9 +1926,11 @@ export async function syncDatabaseToFirestore(
       });
     }
   });
+  }
 
   // 4. Blog Posts
   const blogIds = new Set<string>();
+  if (syncBlog) {
   db.blog.forEach((post, idx) => {
     const id = sanitizeId(post.id);
     if (!id) return;
@@ -1859,10 +1953,12 @@ export async function syncDatabaseToFirestore(
       updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
     });
   });
+  }
 
   // 5. Store Products & ProductSecrets
   const productIds = new Set<string>();
   const productSecretIds = new Set<string>();
+  if (syncProducts) {
   db.products.forEach((prod, idx) => {
     const id = sanitizeId(prod.id);
     if (!id) return;
@@ -1915,9 +2011,12 @@ export async function syncDatabaseToFirestore(
       });
     }
   });
+  }
 
   // 6. Radio Tracks (preserve createdByUid & createdAt on existing docs!)
-  const existingRadioRes = await fetchFsList('radioTracks', adminToken);
+  const existingRadioRes = syncRadio
+    ? await fetchFsList('radioTracks', adminToken)
+    : { ok: false, docs: [] as FsDocument[] };
   const existingRadioIds = new Set<string>();
   if (existingRadioRes.ok) {
     for (const doc of existingRadioRes.docs) {
@@ -1927,6 +2026,7 @@ export async function syncDatabaseToFirestore(
   }
 
   const radioIds = new Set<string>();
+  if (syncRadio) {
   db.radioTracks.forEach((track, idx) => {
     const id = sanitizeId(track.id);
     if (!id) return;
@@ -1991,10 +2091,11 @@ export async function syncDatabaseToFirestore(
       });
     }
   });
-
+  }
 
   // 8. Weekly Highlights (immutable weekly snapshots for community poem & prose)
   const weeklyHighlightIds = new Set<string>();
+  if (syncWeeklyHighlights) {
   for (const wPoem of db.weeklyPoems || []) {
     const id = sanitizeId(wPoem.id || `poem_${wPoem.weekKey}`);
     if (!id || !/^\d{4}-W\d{2}$/.test(wPoem.weekKey || '')) continue;
@@ -2098,9 +2199,12 @@ export async function syncDatabaseToFirestore(
       updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
     });
   }
+  }
 
   // 9. Weekly Music Selections beside Radio
-  const existingWeeklyMusicRes = await fetchFsList('weeklyMusicSelections', adminToken);
+  const existingWeeklyMusicRes = syncRadio
+    ? await fetchFsList('weeklyMusicSelections', adminToken)
+    : { ok: false, docs: [] as FsDocument[] };
   const existingWeeklyMusicIds = new Set<string>();
   if (existingWeeklyMusicRes.ok) {
     for (const doc of existingWeeklyMusicRes.docs) {
@@ -2110,6 +2214,7 @@ export async function syncDatabaseToFirestore(
   }
 
   const weeklyMusicIds = new Set<string>();
+  if (syncRadio) {
   for (const sel of db.weeklyMusicSelections || []) {
     const id = sanitizeId(sel.id);
     if (!id) continue;
@@ -2181,20 +2286,24 @@ export async function syncDatabaseToFirestore(
       });
     }
   }
+  }
 
   // Delete orphaned documents in Firestore that were removed by admin
+  const emptyListRes = (): Promise<{ ok: boolean; docs: FsDocument[] }> =>
+    Promise.resolve({ ok: false, docs: [] });
+
   const [exPoems, exProse, exProsePriv, exBlog, exProducts, exProdSec, exDonations, exWeeklyHighlights] = await Promise.all([
-    fetchFsList('poems', adminToken),
-    fetchFsList('prose', adminToken),
-    fetchFsList('prosePrivate', adminToken),
-    fetchFsList('blogPosts', adminToken),
-    fetchFsList('products', adminToken),
-    fetchFsList('productSecrets', adminToken),
-    fetchFsList('donations', adminToken),
-    fetchFsList('weeklyHighlights', adminToken),
+    syncPoems ? fetchFsList('poems', adminToken) : emptyListRes(),
+    syncProse ? fetchFsList('prose', adminToken) : emptyListRes(),
+    syncProse ? fetchFsList('prosePrivate', adminToken) : emptyListRes(),
+    syncBlog ? fetchFsList('blogPosts', adminToken) : emptyListRes(),
+    syncProducts ? fetchFsList('products', adminToken) : emptyListRes(),
+    syncProducts ? fetchFsList('productSecrets', adminToken) : emptyListRes(),
+    syncCommunity ? fetchFsList('donations', adminToken) : emptyListRes(),
+    syncWeeklyHighlights ? fetchFsList('weeklyHighlights', adminToken) : emptyListRes(),
   ]);
 
-  if (exDonations.ok) {
+  if (syncCommunity && exDonations.ok) {
     const existingDonationIds = new Set(
       exDonations.docs.map((doc) => fromFsDocument(doc).id).filter(Boolean)
     );
@@ -2232,21 +2341,35 @@ export async function syncDatabaseToFirestore(
     }
   };
 
-  queueDeletes(exPoems, 'poems', poemIds);
-  queueDeletes(exProse, 'prose', proseIds);
-  queueDeletes(exProsePriv, 'prosePrivate', privateProseIds);
-  queueDeletes(exBlog, 'blogPosts', blogIds);
-  queueDeletes(exProducts, 'products', productIds);
-  queueDeletes(exProdSec, 'productSecrets', productSecretIds);
-  queueDeletes(existingRadioRes, 'radioTracks', radioIds);
-  queueDeletes(existingWeeklyMusicRes, 'weeklyMusicSelections', weeklyMusicIds);
-  queueDeletes(exWeeklyHighlights, 'weeklyHighlights', weeklyHighlightIds);
+  if (syncPoems) queueDeletes(exPoems, 'poems', poemIds);
+  if (syncProse) {
+    queueDeletes(exProse, 'prose', proseIds);
+    queueDeletes(exProsePriv, 'prosePrivate', privateProseIds);
+  }
+  if (syncBlog) queueDeletes(exBlog, 'blogPosts', blogIds);
+  if (syncProducts) {
+    queueDeletes(exProducts, 'products', productIds);
+    queueDeletes(exProdSec, 'productSecrets', productSecretIds);
+  }
+  if (syncRadio) {
+    queueDeletes(existingRadioRes, 'radioTracks', radioIds);
+    queueDeletes(existingWeeklyMusicRes, 'weeklyMusicSelections', weeklyMusicIds);
+  }
+  if (syncWeeklyHighlights) {
+    queueDeletes(exWeeklyHighlights, 'weeklyHighlights', weeklyHighlightIds);
+  }
 
-  for (const deletedRevId of (db.deletedReviewIds || []).slice(-100)) {
-    const safeDelId = sanitizeId(deletedRevId);
-    if (safeDelId) {
-      writes.push({ delete: docName('reviews', safeDelId) });
+  if (syncCommunity) {
+    for (const deletedRevId of (db.deletedReviewIds || []).slice(-100)) {
+      const safeDelId = sanitizeId(deletedRevId);
+      if (safeDelId) {
+        writes.push({ delete: docName('reviews', safeDelId) });
+      }
     }
+  }
+
+  if (writes.length === 0) {
+    return true;
   }
 
   let commitRes = await commitWritesDetailed(writes, adminToken);
@@ -2257,7 +2380,7 @@ export async function syncDatabaseToFirestore(
         !(w.delete && w.delete.includes('/weeklyHighlights/'))
     );
     const fallbackWrites = [...withoutOptionalCollections];
-    if (fallbackWrites[0]?.update?.name.endsWith('/siteConfig/main')) {
+    if (baseSiteConfigFields && fallbackWrites[0]?.update?.name.endsWith('/siteConfig/main')) {
       fallbackWrites[0] = {
         update: {
           name: docName('siteConfig', 'main'),

@@ -24,6 +24,7 @@ import {
 } from './server/db.ts';
 import { restoreSqliteFromGcsIfNeeded } from './server/gcsBackup.ts';
 import {
+  createAuthenticatedGuestPreBodyMiddleware,
   decodeBase64UrlJson,
   ensureAllPublicStateHydrated,
   ensureCloudPoemLikesHydrated,
@@ -105,12 +106,23 @@ async function startServer() {
     next();
   });
 
-  // Author guard + raw binary uploads MUST be mounted before express.json()
+  // Author guard + raw binary + heavy admin JSON parsers MUST be mounted before global 100kb limit
   registerAuthorMiddlewareAndRawRoutes(app);
+
+  // Explicit upload / long-prose endpoints that legitimately send up to 6 MB base64 images or 250k-char prose.
+  // Pre-auth + same-origin guard runs BEFORE parsing large JSON bodies to block anonymous payload floods.
+  const requireGuestPreBody = createAuthenticatedGuestPreBodyMiddleware();
+  const uploadJsonParser = express.json({ limit: '10mb' });
+  const proseSubmissionJsonParser = express.json({ limit: '1mb' });
+  app.post('/api/poems/upload-image', requireGuestPreBody, uploadJsonParser);
+  app.post('/api/prose/upload-image', requireGuestPreBody, uploadJsonParser);
+  app.post('/api/guest/upload-avatar', requireGuestPreBody, uploadJsonParser);
+  app.post('/api/prose/submissions', requireGuestPreBody, proseSubmissionJsonParser);
+  app.put('/api/prose/submissions/:id', requireGuestPreBody, proseSubmissionJsonParser);
 
   app.use(
     express.json({
-      limit: '10mb',
+      limit: '100kb',
       verify: (req, _res, buf) => {
         (req as Request & { rawBody?: Buffer }).rawBody = buf;
       },
@@ -174,7 +186,13 @@ async function startServer() {
       cacheControlForFile: (relPath: string) => string
     ) => {
       const resolvedRoot = path.resolve(rootDir);
-      return (req: Request, res: Response, next: () => void) => {
+      const fileExistsAsync = (targetPath: string): Promise<boolean> =>
+        fs.promises
+          .access(targetPath, fs.constants.F_OK)
+          .then(() => true)
+          .catch(() => false);
+
+      return async (req: Request, res: Response, next: () => void) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           next();
           return;
@@ -206,10 +224,10 @@ async function startServer() {
         const acceptEncoding = String(req.headers['accept-encoding'] || '');
         let encodedPath: string | null = null;
         let encoding: 'br' | 'gzip' | null = null;
-        if (/\bbr\b/i.test(acceptEncoding) && fs.existsSync(`${fullPath}.br`)) {
+        if (/\bbr\b/i.test(acceptEncoding) && (await fileExistsAsync(`${fullPath}.br`))) {
           encodedPath = `${fullPath}.br`;
           encoding = 'br';
-        } else if (/\bgzip\b/i.test(acceptEncoding) && fs.existsSync(`${fullPath}.gz`)) {
+        } else if (/\bgzip\b/i.test(acceptEncoding) && (await fileExistsAsync(`${fullPath}.gz`))) {
           encodedPath = `${fullPath}.gz`;
           encoding = 'gzip';
         }
@@ -279,6 +297,20 @@ async function startServer() {
   }
 
   app.use((err: unknown, req: Request, res: Response, _next: express.NextFunction) => {
+    const errObj = err as { type?: string; status?: number; statusCode?: number } | null;
+    const status = Number(errObj?.statusCode || errObj?.status || 0);
+    if (errObj?.type === 'entity.too.large' || status === 413) {
+      if (!res.headersSent) {
+        res.status(413).json({ error: 'Розмір тіла запиту перевищує допустимий ліміт.' });
+      }
+      return;
+    }
+    if (errObj?.type === 'entity.parse.failed' || status === 400) {
+      if (!res.headersSent) {
+        res.status(400).json({ error: 'Некоректний формат JSON у запиті.' });
+      }
+      return;
+    }
     reportProductionError('Unhandled Express request error', err, {
       method: req.method,
       path: req.path,

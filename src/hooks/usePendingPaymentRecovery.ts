@@ -14,6 +14,7 @@ import {
   readPendingProseInvoice,
   readPendingProseJarIntent,
   readPendingStorePayment,
+  startPaymentBackoffPolling,
 } from '../utils/pendingPayments.ts';
 
 interface UsePendingPaymentRecoveryOptions {
@@ -238,27 +239,6 @@ export function usePendingPaymentRecovery({ getGuestToken }: UsePendingPaymentRe
 
   useEffect(() => {
     if (!hasPending) return;
-    void checkPendingPayments();
-
-    const timer = window.setInterval(() => {
-      void checkPendingPayments();
-    }, 3800);
-
-    const onFocus = () => {
-      void checkPendingPayments();
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void checkPendingPayments();
-      }
-    };
-
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+    return startPaymentBackoffPolling(checkPendingPayments);
   }, [hasPending, checkPendingPayments]);
 }

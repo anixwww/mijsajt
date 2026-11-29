@@ -5,7 +5,7 @@ import test from 'node:test';
 import express, { type Request } from 'express';
 import { ensureDatabase, saveDatabase } from './db.ts';
 import { setReceiptMailerTestTransport, type ReceiptDispatchPayload } from './mailer.ts';
-import { registerPaymentRoutes } from './payments.ts';
+import { registerPaymentRoutes, setMonobankJarCacheTtlForTest } from './payments.ts';
 import { registerCatalogRoutes } from './catalog.ts';
 import { loadSiteDatabaseFromSqlite } from './sqliteStore.ts';
 
@@ -900,4 +900,297 @@ test('Monobank Acquiring webhook verifies ECDSA X-Sign signature, sends single r
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Monobank Jar uses live balance baseline after jar withdrawal across Donations, Prose, and Store without double-crediting', async () => {
+  const db = ensureDatabase();
+  const originalJarUrl = db.monobankJarUrl;
+  const originalWatermark = db.monobankJarWatermark ? { ...db.monobankJarWatermark } : undefined;
+  const originalProse = [...db.prose];
+  const originalProducts = [...db.products];
+  const originalOrders = [...db.orders];
+  const originalDonations = [...db.donations];
+
+  // Simulate Jar had 1000 UAH in stale watermark, then funds were withdrawn down to 100 UAH
+  let simulatedJarAmountKopecks = 10_000;
+  const realFetch = globalThis.fetch;
+
+  db.monobankJarUrl = 'https://send.monobank.ua/jar/testWithdrawalResetJar';
+  db.monobankJarWatermark = {
+    jarId: 'testWithdrawalResetJar',
+    lastAmountKopecks: 100_000, // Stale higher watermark before withdrawal
+    updatedAt: new Date(Date.now() - 60_000).toISOString(),
+  };
+  db.prose = [
+    {
+      id: 'withdrawal-prose-test',
+      title: 'Проза після виведення з банки',
+      genre: 'Есей',
+      pages: 9,
+      publishedAt: '2026-05-01',
+      slogan: 'Слоган',
+      excerpt: 'Короткий уривок',
+      content: 'Відкритий текст після виведення з банки.',
+      accessMode: 'paid',
+      isPaid: true,
+      priceUah: 150,
+    },
+    ...db.prose,
+  ];
+  db.products = [
+    {
+      id: 'withdrawal-ebook-test',
+      type: 'ebook',
+      title: 'Книга після виведення з банки',
+      subtitle: 'PDF / EPUB',
+      priceUah: 200,
+      coverImage: '/assets/book.jpg',
+      description: 'Опис',
+      sampleExcerpt: 'Уривок',
+    },
+    ...db.products,
+  ];
+  db.donations = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr === 'https://send.monobank.ua/api/handler') {
+      return new Response(
+        JSON.stringify({
+          name: 'Банка Андрія',
+          ownerName: 'Андрій Даньків',
+          jarAmount: simulatedJarAmountKopecks,
+          jarGoal: 500_000,
+          extJarId: 'ext_withdraw_jar',
+          jarStatus: 'ACTIVE',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  const app = express();
+  app.use(express.json());
+  registerPaymentRoutes(app);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    // 1. Prose scenario after withdrawal (1000 UAH watermark -> 100 UAH live balance)
+    const proseIntentRes = await realFetch(`${baseUrl}/api/prose/withdrawal-prose-test/monobank-jar/intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ buyerName: 'Ольга Проза', buyerEmail: 'olha@example.com' }),
+    });
+    assert.strictEqual(proseIntentRes.status, 201);
+    const proseIntent = (await proseIntentRes.json()) as { intentId: string; checkToken: string; orderCode: string };
+    assert.strictEqual(db.monobankJarWatermark?.lastAmountKopecks, 10_000);
+
+    simulatedJarAmountKopecks += 15_000; // +150 UAH -> 250 UAH total (still far below old 1000 UAH watermark)
+    const proseCheckRes = await realFetch(`${baseUrl}/api/prose/withdrawal-prose-test/monobank-jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ intentId: proseIntent.intentId, checkToken: proseIntent.checkToken }),
+    });
+    assert.strictEqual(proseCheckRes.status, 200);
+    const proseCheck = (await proseCheckRes.json()) as { paid: boolean; content: string; orderCode: string };
+    assert.strictEqual(proseCheck.paid, true);
+    assert.strictEqual(proseCheck.content, 'Відкритий текст після виведення з банки.');
+    assert.strictEqual(proseCheck.orderCode, proseIntent.orderCode);
+
+    // 2. Store scenario after another withdrawal (250 UAH watermark -> 50 UAH live balance)
+    simulatedJarAmountKopecks = 5_000;
+    const storeIntentRes = await realFetch(`${baseUrl}/api/orders/monobank-jar/intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({
+        productIds: ['withdrawal-ebook-test'],
+        buyerName: 'Петро Крамниця',
+        buyerEmail: 'petro@example.com',
+      }),
+    });
+    assert.strictEqual(storeIntentRes.status, 201);
+    const storeIntent = (await storeIntentRes.json()) as { intentId: string; checkToken: string; orderCode: string };
+    assert.strictEqual(db.monobankJarWatermark?.lastAmountKopecks, 5_000);
+
+    simulatedJarAmountKopecks += 20_000; // +200 UAH -> 250 UAH total
+    const storeCheckRes = await realFetch(`${baseUrl}/api/orders/monobank-jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ intentId: storeIntent.intentId, checkToken: storeIntent.checkToken }),
+    });
+    assert.strictEqual(storeCheckRes.status, 200);
+    const storeCheck = (await storeCheckRes.json()) as {
+      paid: boolean;
+      order: { orderCode: string; items: Array<{ productId: string }> };
+    };
+    assert.strictEqual(storeCheck.paid, true);
+    assert.strictEqual(storeCheck.order.orderCode, storeIntent.orderCode);
+    assert.strictEqual(storeCheck.order.items[0].productId, 'withdrawal-ebook-test');
+
+    // 3. Donation scenario after complete withdrawal (250 UAH watermark -> 0 UAH live balance)
+    simulatedJarAmountKopecks = 0;
+    const donorIntentRes = await realFetch(`${baseUrl}/api/monobank/jar/intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ donorName: 'Степан Донат' }),
+    });
+    assert.strictEqual(donorIntentRes.status, 201);
+    const donorIntent = (await donorIntentRes.json()) as { intentId: string; checkToken: string };
+    assert.strictEqual(db.monobankJarWatermark?.lastAmountKopecks, 0);
+
+    simulatedJarAmountKopecks += 10_000; // +100 UAH -> 100 UAH total
+    const donorCheckRes = await realFetch(`${baseUrl}/api/monobank/jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({
+        intentId: donorIntent.intentId,
+        checkToken: donorIntent.checkToken,
+        donorName: 'Степан Донат',
+      }),
+    });
+    assert.strictEqual(donorCheckRes.status, 200);
+    const donorCheck = (await donorCheckRes.json()) as { status: string; amountUah: number };
+    assert.strictEqual(donorCheck.status, 'credited');
+    assert.strictEqual(donorCheck.amountUah, 100);
+
+    // Re-checking credited donation intent must remain idempotent and not create a duplicate donation
+    const donorRecheckRes = await realFetch(`${baseUrl}/api/monobank/jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({
+        intentId: donorIntent.intentId,
+        checkToken: donorIntent.checkToken,
+      }),
+    });
+    assert.strictEqual(donorRecheckRes.status, 200);
+    const donorRecheck = (await donorRecheckRes.json()) as { status: string; amountUah: number };
+    assert.strictEqual(donorRecheck.status, 'credited');
+    assert.strictEqual(donorRecheck.amountUah, 100);
+    assert.strictEqual(db.donations.filter((d) => d.displayName === 'Степан Донат').length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    db.monobankJarUrl = originalJarUrl;
+    db.monobankJarWatermark = originalWatermark;
+    db.prose = originalProse;
+    db.products = originalProducts;
+    db.orders = originalOrders;
+    db.donations = originalDonations;
+    saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'prose', 'products', 'community'] });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Monobank Jar shared cache deduplicates /intent and /check polls across multiple users within TTL', async () => {
+  const db = ensureDatabase();
+  const originalJarUrl = db.monobankJarUrl;
+  const originalWatermark = db.monobankJarWatermark ? { ...db.monobankJarWatermark } : undefined;
+  const originalProse = [...db.prose];
+
+  const realFetch = globalThis.fetch;
+  let monobankFetchCount = 0;
+
+  db.monobankJarUrl = 'https://send.monobank.ua/jar/sharedCacheTestJar';
+  db.monobankJarWatermark = {
+    jarId: 'sharedCacheTestJar',
+    lastAmountKopecks: 100_000,
+    updatedAt: new Date().toISOString(),
+  };
+  db.prose = [
+    {
+      id: 'cache-test-prose',
+      title: 'Твір для тесту кешу',
+      genre: 'Новела',
+      pages: 8,
+      publishedAt: '2026-04-01',
+      slogan: 'Слоган',
+      excerpt: 'Уривок',
+      content: 'Повний текст.',
+      accessMode: 'paid',
+      isPaid: true,
+      priceUah: 100,
+    },
+  ];
+  saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'prose'] });
+
+  setMonobankJarCacheTtlForTest(4000);
+
+  const app = express();
+  app.use(express.json());
+  registerPaymentRoutes(app);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    globalThis.fetch = async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+      const targetUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (targetUrl === 'https://send.monobank.ua/api/handler') {
+        monobankFetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            name: 'Банка кеш-тесту',
+            ownerName: 'Андрій Даньків',
+            jarAmount: 100_000,
+            jarGoal: 500_000,
+            extJarId: 'ext-shared-cache',
+            jarStatus: 'ACTIVE',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return realFetch(input, init);
+    };
+
+    const [donorRes, proseRes] = await Promise.all([
+      realFetch(`${baseUrl}/api/monobank/jar/intent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+        body: JSON.stringify({ donorName: 'Користувач 1' }),
+      }),
+      realFetch(`${baseUrl}/api/prose/cache-test-prose/monobank-jar/intent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+        body: JSON.stringify({ buyerName: 'Користувач 2', buyerEmail: 'u2@example.com' }),
+      }),
+    ]);
+
+    assert.strictEqual(donorRes.status, 201);
+    assert.strictEqual(proseRes.status, 201);
+
+    const donorJson = (await donorRes.json()) as { intentId: string; checkToken: string };
+    const proseJson = (await proseRes.json()) as { intentId: string; checkToken: string };
+
+    const checkDonor = await realFetch(`${baseUrl}/api/monobank/jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ intentId: donorJson.intentId, checkToken: donorJson.checkToken }),
+    });
+    const checkProse = await realFetch(`${baseUrl}/api/prose/cache-test-prose/monobank-jar/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', Origin: baseUrl },
+      body: JSON.stringify({ intentId: proseJson.intentId, checkToken: proseJson.checkToken }),
+    });
+
+    assert.strictEqual(checkDonor.status, 200);
+    assert.strictEqual(checkProse.status, 200);
+    assert.strictEqual(monobankFetchCount, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    setMonobankJarCacheTtlForTest(0);
+    db.monobankJarUrl = originalJarUrl;
+    db.monobankJarWatermark = originalWatermark;
+    db.prose = originalProse;
+    saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'prose'] });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 

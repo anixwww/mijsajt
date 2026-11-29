@@ -36,6 +36,7 @@ import {
   clearPendingStorePayment,
   PAYMENT_UNLOCKED_EVENT,
   readPendingStorePayment,
+  startPaymentBackoffPolling,
   writePendingStorePayment,
   type PaymentUnlockedDetail,
   type PendingStorePayment,
@@ -502,49 +503,23 @@ export const CartLibraryDrawer = memo(function CartLibraryDrawer({
     if (!isOpen || checkoutStep !== 'jar_pending' || !pendingStoreJarIntent) {
       return;
     }
-    const checkNow = () => {
-      void checkStoreJarStatus(pendingStoreJarIntent.intentId, {
+    return startPaymentBackoffPolling(() =>
+      checkStoreJarStatus(pendingStoreJarIntent.intentId, {
         checkToken: pendingStoreJarIntent.checkToken,
-      });
-    };
-    checkNow();
-    const timer = window.setInterval(checkNow, 3500);
-    const onFocus = () => checkNow();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') checkNow();
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+      })
+    );
   }, [isOpen, checkoutStep, pendingStoreJarIntent, checkStoreJarStatus]);
 
   useEffect(() => {
     if (!isOpen || checkoutStep !== 'acquiring' || !pendingStoreInvoice) {
       return;
     }
-    const checkNow = () => {
-      void checkStoreInvoiceStatus(
+    return startPaymentBackoffPolling(() =>
+      checkStoreInvoiceStatus(
         pendingStoreInvoice.invoiceId,
         pendingStoreInvoice.orderCode
-      );
-    };
-    checkNow();
-    const timer = window.setInterval(checkNow, 3200);
-    const onFocus = () => checkNow();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') checkNow();
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+      )
+    );
   }, [isOpen, checkoutStep, pendingStoreInvoice, checkStoreInvoiceStatus]);
 
   const executeStoreJarOrder = async () => {

@@ -1001,20 +1001,25 @@ export async function authenticateGuestToken(
   return fast;
 }
 
+export type GuestAuthSuccess = {
+  ok: true;
+  account: GuestAccountRecord;
+  provider: GuestUser['provider'];
+  isAdmin: boolean;
+  firebaseClaims?: VerifiedFirebaseClaims;
+  firebaseIdToken?: string;
+};
+
+const preAuthenticatedGuestCache = new WeakMap<Request, GuestAuthSuccess>();
+
 export async function authenticateGuestRequest(
   req: Request,
   db: SiteDatabase
-): Promise<
-  | {
-      ok: true;
-      account: GuestAccountRecord;
-      provider: GuestUser['provider'];
-      isAdmin: boolean;
-      firebaseClaims?: VerifiedFirebaseClaims;
-      firebaseIdToken?: string;
-    }
-  | { ok: false; status: number; error: string }
-> {
+): Promise<GuestAuthSuccess | { ok: false; status: number; error: string }> {
+  const cachedAuth = preAuthenticatedGuestCache.get(req);
+  if (cachedAuth) {
+    return cachedAuth;
+  }
   const bearerToken = extractBearerToken(req);
   if (bearerToken) {
     return authenticateGuestToken(bearerToken, db);
@@ -1028,6 +1033,23 @@ export async function authenticateGuestRequest(
     }
   }
   return { ok: false, status: 401, error: 'Потрібно увійти в акаунт гостя.' };
+}
+
+export function createAuthenticatedGuestPreBodyMiddleware(): express.RequestHandler {
+  return async (req: Request, res: Response, next) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
+      return;
+    }
+    const db = ensureDatabase();
+    const authResult = await authenticateGuestRequest(req, db);
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
+      return;
+    }
+    preAuthenticatedGuestCache.set(req, authResult);
+    next();
+  };
 }
 
 export async function tryAuthenticateOptionalGuest(
@@ -1100,7 +1122,7 @@ export function registerAuthRoutes(
           });
         }
         if (!cloudSyncState.cloudConfigExists) {
-          queueDatabaseSyncToFirestore(structuredClone(db), token, claims.uid);
+          queueDatabaseSyncToFirestore(db, token, claims.uid);
         }
       }
       res.json({
@@ -1443,7 +1465,7 @@ export function registerAuthRoutes(
     delete account.pinFailedAttemptsByIp;
     account.pinUpdatedAt = nowIso;
     account.updatedAt = nowIso;
-    saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['community'] });
+    saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['community'] });
 
     const freshSessionToken = issueGuestSessionToken(account, 'google');
     setGuestSessionCookie(req, res, freshSessionToken);
@@ -1475,7 +1497,7 @@ export function registerAuthRoutes(
     delete account.pinFailedAttemptsByIp;
     delete account.pinUpdatedAt;
     account.updatedAt = new Date().toISOString();
-    saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['community'] });
+    saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['community'] });
 
     const freshSessionToken = issueGuestSessionToken(account, 'google');
     setGuestSessionCookie(req, res, freshSessionToken);
@@ -1551,7 +1573,7 @@ export function registerAuthRoutes(
       if (ipRecord.count >= PIN_MAX_FAILED_ATTEMPTS) {
         const lockIso = new Date(nowMs + PIN_LOCKOUT_MS).toISOString();
         ipRecord.lockedUntil = lockIso;
-        saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['community'] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['community'] });
         res.setHeader('Retry-After', String(Math.ceil(PIN_LOCKOUT_MS / 1000)));
         res.status(429).json({
           error: 'Забагато невірних спроб з цієї IP-адреси. ПІН-вхід заблоковано на 15 хвилин — увійдіть через Google.',
@@ -1608,22 +1630,28 @@ export function registerAuthRoutes(
     account.uploadedAvatars = [url, ...existing.filter((item) => item !== url)].slice(0, 24);
   };
 
-  const collectSelectableAvatarPhotos = (
+  const collectSelectableAvatarPhotos = async (
     db: SiteDatabase,
     account: GuestAccountRecord,
     isAdminSession: boolean
-  ): string[] => {
+  ): Promise<string[]> => {
     const seen = new Set<string>();
     const result: string[] = [];
-    const addUrl = (raw?: string | null) => {
+    const addUrl = async (raw?: string | null) => {
       const trimmed = typeof raw === 'string' ? raw.trim() : '';
       if (!trimmed || !isSafeAvatarUrl(trimmed)) return;
       if (trimmed.startsWith('/uploads/')) {
         const rawName = trimmed.slice('/uploads/'.length).split('?')[0];
         const safeName = path.basename(rawName);
         const localPath = safeName ? resolveConfinedFilePath(UPLOADS_DIR, safeName) : null;
-        if (localPath && !fs.existsSync(localPath) && missingUploadCache.has(safeName)) {
-          return;
+        if (localPath && missingUploadCache.has(safeName)) {
+          const exists = await fs.promises
+            .access(localPath, fs.constants.F_OK)
+            .then(() => true)
+            .catch(() => false);
+          if (!exists) {
+            return;
+          }
         }
       }
       if (!seen.has(trimmed)) {
@@ -1632,18 +1660,18 @@ export function registerAuthRoutes(
       }
     };
 
-    addUrl(account.photoUrl);
+    await addUrl(account.photoUrl);
     for (const u of account.uploadedAvatars ?? []) {
-      addUrl(u);
+      await addUrl(u);
     }
-    addUrl(account.googlePhotoUrl);
+    await addUrl(account.googlePhotoUrl);
 
     for (const sub of db.poemSubmissions ?? []) {
       if (
         sub.authorUid === account.uid ||
         (account.googleUid && sub.authorUid === account.googleUid)
       ) {
-        addUrl(sub.imageUrl);
+        await addUrl(sub.imageUrl);
       }
     }
     for (const sub of db.proseSubmissions ?? []) {
@@ -1652,35 +1680,37 @@ export function registerAuthRoutes(
         (account.googleUid && sub.authorUid === account.googleUid)
       ) {
         for (const img of sub.moodboardUrls ?? []) {
-          addUrl(img);
+          await addUrl(img);
         }
       }
     }
 
     for (const u of db.authorPhotos ?? []) {
-      addUrl(u);
+      await addUrl(u);
     }
-    addUrl(db.authorPhotoUrl);
+    await addUrl(db.authorPhotoUrl);
 
     if (isAdminSession || isAdminEmailAddress(account.email)) {
       try {
-        const files = fs
-          .readdirSync(UPLOADS_DIR)
-          .filter((name) => /\.(jpg|jpeg|png|webp|gif)$/i.test(name))
-          .map((name) => {
+        const dirEntries = await fs.promises.readdir(UPLOADS_DIR);
+        const imageEntries = dirEntries.filter((name) => /\.(jpg|jpeg|png|webp|gif)$/i.test(name));
+        const filesWithMtime = await Promise.all(
+          imageEntries.map(async (name) => {
             const fullPath = resolveConfinedFilePath(UPLOADS_DIR, name);
             let mtimeMs = 0;
-            try {
-              mtimeMs = fullPath ? fs.statSync(fullPath).mtimeMs : 0;
-            } catch {
-              mtimeMs = 0;
+            if (fullPath) {
+              try {
+                mtimeMs = (await fs.promises.stat(fullPath)).mtimeMs;
+              } catch {
+                mtimeMs = 0;
+              }
             }
             return { name, mtimeMs };
           })
-          .sort((a, b) => b.mtimeMs - a.mtimeMs)
-          .slice(0, 60);
-        for (const f of files) {
-          addUrl(`/uploads/${f.name}`);
+        );
+        const sortedFiles = filesWithMtime.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 60);
+        for (const f of sortedFiles) {
+          await addUrl(`/uploads/${f.name}`);
         }
       } catch {
         // Ignore directory read error
@@ -1704,7 +1734,7 @@ export function registerAuthRoutes(
       res.status(authResult.status).json({ error: authResult.error });
       return;
     }
-    const photos = collectSelectableAvatarPhotos(db, authResult.account, authResult.isAdmin);
+    const photos = await collectSelectableAvatarPhotos(db, authResult.account, authResult.isAdmin);
     res.json({ photos });
   });
 
@@ -1757,7 +1787,7 @@ export function registerAuthRoutes(
       res.status(400).json({ error: 'Неприпустиме ім’я файлу.' });
       return;
     }
-    fs.writeFileSync(destPath, processedBuffer);
+    await fs.promises.writeFile(destPath, processedBuffer);
     missingUploadCache.delete(filename);
 
     let cloudSynced = false;

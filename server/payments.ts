@@ -763,6 +763,26 @@ interface MonobankStoreJarIntent {
   finalizedOrderCode?: string;
 }
 
+const DEFAULT_MONOBANK_JAR_CACHE_TTL_MS = process.env.NODE_TEST_CONTEXT ? 0 : 4000;
+let monobankJarCacheTtlMs = DEFAULT_MONOBANK_JAR_CACHE_TTL_MS;
+let sharedMonobankJarSnapshot: LiveMonobankJarSnapshot | null = null;
+let sharedInflightMonobankJarFetch: {
+  jarId: string;
+  promise: Promise<LiveMonobankJarSnapshot | null>;
+} | null = null;
+let sharedMonobankJarBackoffUntilMs = 0;
+
+export function resetMonobankJarCacheForTest(): void {
+  sharedMonobankJarSnapshot = null;
+  sharedInflightMonobankJarFetch = null;
+  sharedMonobankJarBackoffUntilMs = 0;
+}
+
+export function setMonobankJarCacheTtlForTest(ttlMs: number): void {
+  monobankJarCacheTtlMs = Math.max(0, ttlMs);
+  resetMonobankJarCacheForTest();
+}
+
 export function registerPaymentRoutes(app: express.Express): void {
   const paySessionLimiter = createEndpointRateLimiter(
     'erl:pay-session',
@@ -811,12 +831,6 @@ export function registerPaymentRoutes(app: express.Express): void {
   const monobankJarIntents = new Map<string, MonobankJarIntent>();
   const monobankProseJarIntents = new Map<string, MonobankProseJarIntent>();
   const monobankStoreJarIntents = new Map<string, MonobankStoreJarIntent>();
-  let cachedMonobankJarSnapshot: LiveMonobankJarSnapshot | null = null;
-  let inflightMonobankJarFetch: {
-    jarId: string;
-    forceFresh: boolean;
-    promise: Promise<LiveMonobankJarSnapshot | null>;
-  } | null = null;
 
   const hashJarCheckToken = (token: string): string =>
     crypto.createHash('sha256').update(`dankiv-jar-check-v1:${token}`).digest('hex');
@@ -862,28 +876,31 @@ export function registerPaymentRoutes(app: express.Express): void {
   };
 
   const fetchLiveMonobankJarSnapshot = async (
-    jarUrl: string,
-    forceFresh = false
+    jarUrl: string
   ): Promise<LiveMonobankJarSnapshot | null> => {
     const jarId = extractMonobankJarShortId(jarUrl);
     if (!jarId) return null;
 
     const now = Date.now();
-    if (
-      !forceFresh &&
-      cachedMonobankJarSnapshot &&
-      cachedMonobankJarSnapshot.jarId === jarId &&
-      now - cachedMonobankJarSnapshot.fetchedAtMs < 2500
-    ) {
-      return cachedMonobankJarSnapshot;
-    }
+    const cachedForJar =
+      sharedMonobankJarSnapshot && sharedMonobankJarSnapshot.jarId === jarId
+        ? sharedMonobankJarSnapshot
+        : null;
 
     if (
-      inflightMonobankJarFetch &&
-      inflightMonobankJarFetch.jarId === jarId &&
-      (!forceFresh || inflightMonobankJarFetch.forceFresh)
+      monobankJarCacheTtlMs > 0 &&
+      cachedForJar &&
+      now - cachedForJar.fetchedAtMs < monobankJarCacheTtlMs
     ) {
-      return inflightMonobankJarFetch.promise;
+      return cachedForJar;
+    }
+
+    if (monobankJarCacheTtlMs > 0 && now < sharedMonobankJarBackoffUntilMs) {
+      return cachedForJar;
+    }
+
+    if (sharedInflightMonobankJarFetch && sharedInflightMonobankJarFetch.jarId === jarId) {
+      return sharedInflightMonobankJarFetch.promise;
     }
 
     let fetchPromise!: Promise<LiveMonobankJarSnapshot | null>;
@@ -898,7 +915,17 @@ export function registerPaymentRoutes(app: express.Express): void {
           body: JSON.stringify({ c: 'hello', clientId: jarId, Pc: '1' }),
           signal: AbortSignal.timeout(7000),
         });
-        if (!res.ok) return cachedMonobankJarSnapshot;
+        if (!res.ok) {
+          if (monobankJarCacheTtlMs > 0 && (res.status === 429 || res.status >= 500)) {
+            const retryAfterSec = Number(res.headers.get('retry-after') || 0);
+            const backoffMs =
+              Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                ? Math.min(30_000, Math.round(retryAfterSec * 1000))
+                : Math.max(monobankJarCacheTtlMs, 6000);
+            sharedMonobankJarBackoffUntilMs = Date.now() + backoffMs;
+          }
+          return cachedForJar;
+        }
         const data = (await res.json()) as {
           clientType?: string;
           name?: string;
@@ -909,7 +936,7 @@ export function registerPaymentRoutes(app: express.Express): void {
           jarStatus?: string;
         };
         if (typeof data.jarAmount !== 'number' || !Number.isFinite(data.jarAmount)) {
-          return cachedMonobankJarSnapshot;
+          return cachedForJar;
         }
         const snap: LiveMonobankJarSnapshot = {
           jarId,
@@ -924,18 +951,22 @@ export function registerPaymentRoutes(app: express.Express): void {
           closed: data.jarStatus === 'CLOSED',
           fetchedAtMs: Date.now(),
         };
-        cachedMonobankJarSnapshot = snap;
+        sharedMonobankJarSnapshot = snap;
+        sharedMonobankJarBackoffUntilMs = 0;
         return snap;
       } catch {
-        return cachedMonobankJarSnapshot;
+        if (monobankJarCacheTtlMs > 0) {
+          sharedMonobankJarBackoffUntilMs = Date.now() + Math.max(monobankJarCacheTtlMs, 5000);
+        }
+        return cachedForJar;
       } finally {
-        if (inflightMonobankJarFetch?.promise === fetchPromise) {
-          inflightMonobankJarFetch = null;
+        if (sharedInflightMonobankJarFetch?.promise === fetchPromise) {
+          sharedInflightMonobankJarFetch = null;
         }
       }
     })();
 
-    inflightMonobankJarFetch = { jarId, forceFresh, promise: fetchPromise };
+    sharedInflightMonobankJarFetch = { jarId, promise: fetchPromise };
     return fetchPromise;
   };
 
@@ -1264,7 +1295,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       return;
     }
 
-    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl, true);
+    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl);
     if (!snap) {
       res.status(503).json({ error: 'Не вдалося з’єднатися з Monobank для перевірки банки.' });
       return;
@@ -1278,9 +1309,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       optionalAuth?.account.displayName || cleanCustomName || 'Добродій';
 
     const watermarkMatchesJar = db.monobankJarWatermark?.jarId === snap.jarId;
-    const baselineKopecks = watermarkMatchesJar
-      ? Math.max(snap.amountKopecks, db.monobankJarWatermark!.lastAmountKopecks)
-      : snap.amountKopecks;
+    const baselineKopecks = snap.amountKopecks;
 
     if (!watermarkMatchesJar || snap.amountKopecks < db.monobankJarWatermark!.lastAmountKopecks) {
       db.monobankJarWatermark = {
@@ -1379,7 +1408,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       persistDonationJarIntent(intent);
     }
 
-    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl, true);
+    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl);
     if (!snap || snap.jarId !== intent.jarId) {
       res.json({ status: 'pending' });
       return;
@@ -1399,7 +1428,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       };
       intent.baselineKopecks = snap.amountKopecks;
       persistDonationJarIntent(intent);
-      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['meta'] });
+      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['meta'] });
       res.json({
         status: 'pending',
         currentJarUah: Math.round(snap.amountKopecks / 100),
@@ -1522,16 +1551,14 @@ export function registerPaymentRoutes(app: express.Express): void {
       return;
     }
 
-    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl, true);
+    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl);
     if (!snap) {
       res.status(503).json({ error: 'Не вдалося з’єднатися з Monobank для перевірки банки.' });
       return;
     }
 
     const watermarkMatchesJar = db.monobankJarWatermark?.jarId === snap.jarId;
-    const baselineKopecks = watermarkMatchesJar
-      ? Math.max(snap.amountKopecks, db.monobankJarWatermark!.lastAmountKopecks)
-      : snap.amountKopecks;
+    const baselineKopecks = snap.amountKopecks;
 
     if (!watermarkMatchesJar || snap.amountKopecks < db.monobankJarWatermark!.lastAmountKopecks) {
       db.monobankJarWatermark = {
@@ -1540,7 +1567,7 @@ export function registerPaymentRoutes(app: express.Express): void {
         lastAmountKopecks: snap.amountKopecks,
         updatedAt: new Date().toISOString(),
       };
-      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['meta'] });
+      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['meta'] });
     }
 
     cleanupExpiredMonobankIntents();
@@ -1661,7 +1688,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       return;
     }
 
-    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl, true);
+    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl);
     if (!snap || snap.jarId !== intent.jarId) {
       res.json({ paid: false, status: 'pending' });
       return;
@@ -1681,7 +1708,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       };
       intent.baselineKopecks = snap.amountKopecks;
       persistProseJarIntent(intent);
-      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['meta'] });
+      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['meta'] });
       res.json({
         paid: false,
         status: 'pending',
@@ -1861,7 +1888,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       };
     }
 
-    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl, true);
+    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl);
     if (!snap) {
       res.status(503).json({ error: 'Не вдалося з’єднатися з Monobank для перевірки банки.' });
       return;
@@ -1869,9 +1896,7 @@ export function registerPaymentRoutes(app: express.Express): void {
 
     const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
     const watermarkMatchesJar = db.monobankJarWatermark?.jarId === snap.jarId;
-    const baselineKopecks = watermarkMatchesJar
-      ? Math.max(snap.amountKopecks, db.monobankJarWatermark!.lastAmountKopecks)
-      : snap.amountKopecks;
+    const baselineKopecks = snap.amountKopecks;
 
     if (!watermarkMatchesJar || snap.amountKopecks < db.monobankJarWatermark!.lastAmountKopecks) {
       db.monobankJarWatermark = {
@@ -1880,7 +1905,7 @@ export function registerPaymentRoutes(app: express.Express): void {
         lastAmountKopecks: snap.amountKopecks,
         updatedAt: new Date().toISOString(),
       };
-      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['meta'] });
+      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['meta'] });
     }
 
     cleanupExpiredMonobankIntents();
@@ -2006,7 +2031,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       return;
     }
 
-    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl, true);
+    const snap = await fetchLiveMonobankJarSnapshot(db.monobankJarUrl);
     if (!snap || snap.jarId !== intent.jarId) {
       res.json({ paid: false, status: 'pending' });
       return;
@@ -2026,7 +2051,7 @@ export function registerPaymentRoutes(app: express.Express): void {
       };
       intent.baselineKopecks = snap.amountKopecks;
       persistStoreJarIntent(intent);
-      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['meta'] });
+      saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['meta'] });
       res.json({
         paid: false,
         status: 'pending',
@@ -3227,7 +3252,13 @@ export function registerPaymentRoutes(app: express.Express): void {
     }
 
     const pdfPath = resolveConfinedFilePath(PROSE_PDF_DIR, work.pdfStorageKey);
-    if (!pdfPath || !fs.existsSync(pdfPath)) {
+    const pdfExists = pdfPath
+      ? await fs.promises
+          .access(pdfPath, fs.constants.F_OK)
+          .then(() => true)
+          .catch(() => false)
+      : false;
+    if (!pdfPath || !pdfExists) {
       res.status(404).json({ error: 'Файл PDF не знайдено на сервері.' });
       return;
     }
@@ -3340,7 +3371,11 @@ export function registerPaymentRoutes(app: express.Express): void {
 
     if (product.ebookStorageKey) {
       const safeStoragePath = path.join(EBOOKS_DIR, path.basename(product.ebookStorageKey));
-      if (fs.existsSync(safeStoragePath)) {
+      const fileExists = await fs.promises
+        .access(safeStoragePath, fs.constants.F_OK)
+        .then(() => true)
+        .catch(() => false);
+      if (fileExists) {
         const downloadName = product.ebookFileName || `${product.id}${path.extname(safeStoragePath)}`;
         const asciiFallback = downloadName.replace(/[^\x20-\x7E]/g, '_');
         res.setHeader('Content-Type', product.ebookMimeType || 'application/octet-stream');

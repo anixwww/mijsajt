@@ -869,7 +869,7 @@ export function clearAllChatMessages(db: SiteDatabase): {
   db.chatReports = [];
   lastChatSentAtByUid.clear();
 
-  saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['community'] });
+  saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['community'] });
   const publicMeta = getPublicChatMeta(db);
   broadcastChatEvent({ type: 'chat:cleared', chatMeta: publicMeta });
   broadcastToAdmins({ type: 'chat:reports-updated', unresolvedCount: 0 });

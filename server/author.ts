@@ -83,6 +83,7 @@ import {
   EBOOKS_DIR,
   PROSE_PDF_DIR,
   UPLOADS_DIR,
+  consumePendingCloudSyncSlices,
   createEmptyAnalytics,
   ensureDatabase,
   fetchPinnedImageUrl,
@@ -362,17 +363,40 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
         token &&
         (getCatalogRevision() !== revBefore || !cloudSyncState.cloudConfigExists)
       ) {
-        queueDatabaseSyncToFirestore(structuredClone(ensureDatabase()), token, authResult.claims.uid);
+        const dirtySlices = consumePendingCloudSyncSlices();
+        queueDatabaseSyncToFirestore(
+          ensureDatabase(),
+          token,
+          authResult.claims.uid,
+          cloudSyncState.cloudConfigExists && dirtySlices.length > 0 ? dirtySlices : undefined
+        );
       }
     });
     next();
   });
 
+  // Allow up to 10 MB JSON bodies ONLY on admin routes that accept large literary texts,
+  // multiple chapters, rich settings/interviews, or base64 cover images (post admin-auth guard).
+  const largeAuthorJsonParser = express.json({ limit: '10mb' });
+  app.post('/api/author/upload-cover', largeAuthorJsonParser);
+  app.post('/api/author/publish', largeAuthorJsonParser);
+  app.put('/api/author/works/poem/:id', largeAuthorJsonParser);
+  app.put('/api/author/works/blog/:id', largeAuthorJsonParser);
+  app.put('/api/author/works/prose/:id', largeAuthorJsonParser);
+  app.post('/api/author/works/prose/:id/chapters', largeAuthorJsonParser);
+  app.put('/api/author/poem-submissions/:id', largeAuthorJsonParser);
+  app.put('/api/author/prose-submissions/:id', largeAuthorJsonParser);
+  app.post('/api/author/products', largeAuthorJsonParser);
+  app.put('/api/author/products/:id', largeAuthorJsonParser);
+  app.put('/api/author/settings', largeAuthorJsonParser);
+  app.post('/api/author/weekly-music', largeAuthorJsonParser);
+  app.put('/api/author/weekly-music/:id', largeAuthorJsonParser);
+
   // Raw binary upload for e-book files into database storage (up to 40 MB)
   app.post(
     '/api/author/upload-ebook',
     express.raw({ type: '*/*', limit: '40mb' }),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const db = ensureDatabase();
       const rawNameHeader = req.headers['x-file-name'];
       const rawMimeHeader = req.headers['x-file-type'];
@@ -397,7 +421,7 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
       }
 
       const storageKey = `ebook-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
-      fs.writeFileSync(path.join(EBOOKS_DIR, storageKey), buffer);
+      await fs.promises.writeFile(path.join(EBOOKS_DIR, storageKey), buffer);
 
       const mimeType =
         typeof rawMimeHeader === 'string' && rawMimeHeader.trim()
@@ -413,13 +437,7 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
           const existing = db.products[idx];
           if (existing.ebookStorageKey) {
             const oldPath = path.join(EBOOKS_DIR, path.basename(existing.ebookStorageKey));
-            if (fs.existsSync(oldPath)) {
-              try {
-                fs.unlinkSync(oldPath);
-              } catch {
-                // Ignore cleanup failure
-              }
-            }
+            await fs.promises.unlink(oldPath).catch(() => {});
           }
           const nextProduct: RawStoreProduct = {
             ...existing,
@@ -457,7 +475,7 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
   app.post(
     '/api/author/upload-prose-pdf',
     express.raw({ type: '*/*', limit: '40mb' }),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const db = ensureDatabase();
       const rawNameHeader = req.headers['x-file-name'];
       const proseIdHeader = req.headers['x-prose-id'];
@@ -484,7 +502,7 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
         res.status(400).json({ error: 'Некоректний шлях збереження.' });
         return;
       }
-      fs.writeFileSync(destPath, buffer);
+      await fs.promises.writeFile(destPath, buffer);
 
       const fileSize = buffer.byteLength;
       let updatedProse: ProseWork | undefined;
@@ -496,12 +514,8 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
           const existing = db.prose[idx];
           if (existing.pdfStorageKey) {
             const oldPath = resolveConfinedFilePath(PROSE_PDF_DIR, existing.pdfStorageKey);
-            if (oldPath && fs.existsSync(oldPath)) {
-              try {
-                fs.unlinkSync(oldPath);
-              } catch {
-                // Ignore cleanup error
-              }
+            if (oldPath) {
+              await fs.promises.unlink(oldPath).catch(() => {});
             }
           }
           const existingMode = resolveProseAccessMode(existing);
@@ -725,7 +739,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     const db = ensureDatabase();
     if (!db.analytics) db.analytics = createEmptyAnalytics();
     db.analytics.pwaInstallsCount = (db.analytics.pwaInstallsCount || 0) + 1;
-    saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: ['analytics'] });
+    saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 5000, slices: ['analytics'] });
     res.json({ ok: true, pwaInstallsCount: db.analytics.pwaInstallsCount });
   });
 
@@ -737,7 +751,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     db.visitorIpHashes = [];
     seenAnalyticsSessionsSet.clear();
     visitorIpSet.clear();
-    saveDatabase(db, { flushDelayMs: 0, slices: ['analytics', 'poems', 'blog', 'community'] });
+    saveDatabase(db, { flushAsync: true, slices: ['analytics', 'poems', 'blog', 'community'] });
     res.json({ ok: true });
   });
 
@@ -748,7 +762,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     if (adminToken) {
       const hydrated = await hydrateAdminDonationsFromFirestore(db, adminToken);
       if (hydrated) {
-        saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+        saveDatabase(db, { flushDelayMs: 3500, slices: ['community'] });
       }
     }
     const users = [...db.guestAccounts]
@@ -818,7 +832,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     };
 
     db.donations.unshift(record);
-    saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+    saveDatabase(db, { flushAsync: true, slices: ['community'] });
     const adminToken = extractBearerToken(req);
     if (adminToken) {
       await syncDonationToFirestore(record, adminToken);
@@ -836,7 +850,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       res.status(404).json({ error: 'Запис про донат не знайдено.' });
       return;
     }
-    saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+    saveDatabase(db, { flushAsync: true, slices: ['community'] });
     const adminToken = extractBearerToken(req);
     if (adminToken) {
       await deleteDonationInFirestore(id, adminToken);
@@ -850,7 +864,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     const adminToken = extractBearerToken(req);
     if (adminToken) {
       const hydrated = await hydrateAdminSiteFeedbackFromFirestore(db, adminToken);
-      if (hydrated) saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+      if (hydrated) saveDatabase(db, { flushDelayMs: 3500, slices: ['community'] });
     }
     const sorted = [...(db.feedback || [])].sort(
       (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
@@ -896,7 +910,7 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     items[targetIndex] = updated;
     db.feedback = items;
-    saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+    saveDatabase(db, { flushAsync: true, slices: ['community'] });
 
     const adminToken = extractBearerToken(req);
     if (adminToken) {
@@ -925,7 +939,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     };
     items[targetIndex] = updated;
     db.feedback = items;
-    saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+    saveDatabase(db, { flushAsync: true, slices: ['community'] });
 
     const adminToken = extractBearerToken(req);
     if (adminToken) {
@@ -945,7 +959,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       res.status(404).json({ error: 'Відгук не знайдено.' });
       return;
     }
-    saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+    saveDatabase(db, { flushAsync: true, slices: ['community'] });
     const adminToken = extractBearerToken(req);
     if (adminToken) {
       await deleteSiteFeedbackInFirestore(id, adminToken);
@@ -982,7 +996,7 @@ export function registerAuthorRoutes(app: express.Express): void {
           new Set([...prevDismissed, removed.weekKey])
         ).slice(-200);
       }
-      saveDatabase(db, { flushDelayMs: 0, slices: ['poems'] });
+      saveDatabase(db, { flushAsync: true, slices: ['poems'] });
       if (adminToken) {
         await deleteWeeklyHighlightInFirestore(removed.id, adminToken);
       }
@@ -1010,7 +1024,7 @@ export function registerAuthorRoutes(app: express.Express): void {
         new Set([...prevDismissed, removed.weekKey])
       ).slice(-200);
     }
-    saveDatabase(db, { flushDelayMs: 0, slices: ['prose'] });
+    saveDatabase(db, { flushAsync: true, slices: ['prose'] });
     if (adminToken) {
       await deleteWeeklyHighlightInFirestore(removed.id, adminToken);
     }
@@ -1022,7 +1036,7 @@ export function registerAuthorRoutes(app: express.Express): void {
   });
 
   // Delete a literary work (poem, prose, or blog post) from author studio
-  app.delete('/api/author/works/:kind/:id', (req: Request, res: Response) => {
+  app.delete('/api/author/works/:kind/:id', async (req: Request, res: Response) => {
     const db = ensureDatabase();
     const { kind, id } = req.params;
     if (kind === 'poem') {
@@ -1066,12 +1080,8 @@ export function registerAuthorRoutes(app: express.Express): void {
       }
       if (target.pdfStorageKey) {
         const pdfPath = resolveConfinedFilePath(PROSE_PDF_DIR, target.pdfStorageKey);
-        if (pdfPath && fs.existsSync(pdfPath)) {
-          try {
-            fs.unlinkSync(pdfPath);
-          } catch {
-            // Ignore cleanup failure
-          }
+        if (pdfPath) {
+          await fs.promises.unlink(pdfPath).catch(() => {});
         }
       }
       db.prose = db.prose.filter((p) => p.id !== id);
@@ -1697,9 +1707,9 @@ export function registerAuthorRoutes(app: express.Express): void {
       if (publishedPoem.imageUrl?.startsWith('/uploads/')) {
         const filename = path.basename(publishedPoem.imageUrl.slice('/uploads/'.length).split('?')[0]);
         const localFile = resolveConfinedFilePath(UPLOADS_DIR, filename);
-        if (localFile && fs.existsSync(localFile)) {
+        if (localFile) {
           try {
-            const buf = fs.readFileSync(localFile);
+            const buf = await fs.promises.readFile(localFile);
             const ext = path.extname(filename).toLowerCase();
             const mime =
               ext === '.png'
@@ -2039,9 +2049,9 @@ export function registerAuthorRoutes(app: express.Express): void {
         if (mediaUrl.startsWith('/uploads/')) {
           const filename = path.basename(mediaUrl.slice('/uploads/'.length).split('?')[0]);
           const localFile = resolveConfinedFilePath(UPLOADS_DIR, filename);
-          if (localFile && fs.existsSync(localFile)) {
+          if (localFile) {
             try {
-              const buf = fs.readFileSync(localFile);
+              const buf = await fs.promises.readFile(localFile);
               const ext = path.extname(filename).toLowerCase();
               const mime =
                 ext === '.png'
@@ -3304,7 +3314,7 @@ export function registerAuthorRoutes(app: express.Express): void {
   });
 
   // Remove attached PDF from a prose work (Admin-only)
-  app.delete('/api/author/works/prose/:id/pdf', (req: Request, res: Response) => {
+  app.delete('/api/author/works/prose/:id/pdf', async (req: Request, res: Response) => {
     const db = ensureDatabase();
     const { id } = req.params;
     const index = db.prose.findIndex((p) => p.id === id);
@@ -3315,12 +3325,8 @@ export function registerAuthorRoutes(app: express.Express): void {
     const existing = db.prose[index];
     if (existing.pdfStorageKey) {
       const pdfPath = resolveConfinedFilePath(PROSE_PDF_DIR, existing.pdfStorageKey);
-      if (pdfPath && fs.existsSync(pdfPath)) {
-        try {
-          fs.unlinkSync(pdfPath);
-        } catch {
-          // Ignore cleanup failure
-        }
+      if (pdfPath) {
+        await fs.promises.unlink(pdfPath).catch(() => {});
       }
     }
     const { pdfFileName: _n, pdfFileSize: _s, pdfStorageKey: _k, ...rest } = existing;
@@ -4083,7 +4089,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     }
 
     const filename = `cover-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`;
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), processedBuffer);
+    await fs.promises.writeFile(path.join(UPLOADS_DIR, filename), processedBuffer);
     missingUploadCache.delete(filename);
 
     let cloudSynced = false;
@@ -4209,7 +4215,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     res.json({ product: updated });
   });
 
-  app.delete('/api/author/products/:id/ebook', (req: Request, res: Response) => {
+  app.delete('/api/author/products/:id/ebook', async (req: Request, res: Response) => {
     const db = ensureDatabase();
     const { id } = req.params;
     const index = db.products.findIndex((p) => p.id === id);
@@ -4221,13 +4227,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     const existing = db.products[index];
     if (existing.ebookStorageKey) {
       const filePath = path.join(EBOOKS_DIR, path.basename(existing.ebookStorageKey));
-      if (fs.existsSync(filePath)) {
-        try {
-          fs.unlinkSync(filePath);
-        } catch {
-          // Ignore file removal error
-        }
-      }
+      await fs.promises.unlink(filePath).catch(() => {});
     }
 
     const updated: RawStoreProduct = {
@@ -4242,7 +4242,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     res.json({ product: updated });
   });
 
-  app.delete('/api/author/products/:id', (req: Request, res: Response) => {
+  app.delete('/api/author/products/:id', async (req: Request, res: Response) => {
     const db = ensureDatabase();
     const { id } = req.params;
     const target = db.products.find((p) => p.id === id);
@@ -4254,13 +4254,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     }
     if (target?.ebookStorageKey) {
       const filePath = path.join(EBOOKS_DIR, path.basename(target.ebookStorageKey));
-      if (fs.existsSync(filePath)) {
-        try {
-          fs.unlinkSync(filePath);
-        } catch {
-          // Ignore cleanup failure
-        }
-      }
+      await fs.promises.unlink(filePath).catch(() => {});
     }
     delete db.productVotes[id];
     db.reviews = db.reviews.filter((r) => !(r.targetType === 'product' && r.targetId === id));

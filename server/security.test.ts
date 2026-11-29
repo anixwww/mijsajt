@@ -146,3 +146,112 @@ test('Monitoring parses Sentry DSN and emits structured alerts without throwing'
     });
   });
 });
+
+test('server.ts enforces 100kb default JSON body limit and keeps 10mb scoped to explicit heavy routes', () => {
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSrc, /express\.json\(\{\s*limit:\s*'100kb'/);
+  assert.strictEqual(/app\.use\(\s*express\.json\(\{\s*limit:\s*'10mb'/.test(serverSrc), false);
+
+  const authorSrc = fs.readFileSync(path.resolve(process.cwd(), 'server/author.ts'), 'utf8');
+  assert.match(authorSrc, /const largeAuthorJsonParser = express\.json\(\{\s*limit:\s*'10mb'\s*\}\);/);
+  assert.strictEqual(authorSrc.includes('structuredClone(ensureDatabase())'), false);
+});
+
+test('consumePendingCloudSyncSlices tracks dirty catalog slices while excluding analytics-only saves', async () => {
+  const { consumePendingCloudSyncSlices, ensureDatabase, saveDatabase } = await import('./db.ts');
+  const db = ensureDatabase();
+  consumePendingCloudSyncSlices();
+
+  saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 5000, slices: ['analytics'] });
+  assert.deepStrictEqual(consumePendingCloudSyncSlices(), []);
+
+  saveDatabase(db, { slices: ['poems'], flushDelayMs: 5000 });
+  saveDatabase(db, { slices: ['blog'], flushDelayMs: 5000 });
+  const collected = consumePendingCloudSyncSlices().sort();
+  assert.deepStrictEqual(collected, ['blog', 'poems']);
+  assert.deepStrictEqual(consumePendingCloudSyncSlices(), []);
+});
+
+test('pre-auth guards reject anonymous large payloads before body parsing and default limit returns 413', async () => {
+  const { createAuthenticatedGuestPreBodyMiddleware } = await import('./auth.ts');
+  const { registerAuthorMiddlewareAndRawRoutes } = await import('./author.ts');
+
+  const app = express();
+  registerAuthorMiddlewareAndRawRoutes(app);
+
+  const requireGuestPreBody = createAuthenticatedGuestPreBodyMiddleware();
+  const uploadJsonParser = express.json({ limit: '10mb' });
+  app.post('/api/guest/upload-avatar', requireGuestPreBody, uploadJsonParser, (_req, res) => {
+    res.json({ ok: true });
+  });
+  app.post('/api/poems/upload-image', requireGuestPreBody, uploadJsonParser, (_req, res) => {
+    res.json({ ok: true });
+  });
+  app.post('/api/author/publish', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.use(express.json({ limit: '100kb' }));
+  app.post('/api/feedback', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const errObj = err as { type?: string; status?: number; statusCode?: number } | null;
+    const status = Number(errObj?.statusCode || errObj?.status || 0);
+    if (errObj?.type === 'entity.too.large' || status === 413) {
+      res.status(413).json({ error: 'Розмір тіла запиту перевищує допустимий ліміт.' });
+      return;
+    }
+    res.status(500).json({ error: 'error' });
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const oversizedMalformedBody = '{"dataUrl":"' + 'A'.repeat(250 * 1024); // intentionally invalid JSON > 100kb
+
+    for (const endpoint of ['/api/guest/upload-avatar', '/api/poems/upload-image', '/api/author/publish']) {
+      const res = await fetch(`${baseUrl}${endpoint}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: baseUrl,
+        },
+        body: oversizedMalformedBody,
+      });
+      // Must fail at auth guard (401) BEFORE JSON parsing or 413/400 body checks run
+      assert.strictEqual(res.status, 401, `Expected 401 pre-auth rejection on ${endpoint}`);
+    }
+
+    const crossOriginRes = await fetch(`${baseUrl}/api/guest/upload-avatar`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+      },
+      body: oversizedMalformedBody,
+    });
+    assert.strictEqual(crossOriginRes.status, 403);
+
+    const feedbackTooLargeRes = await fetch(`${baseUrl}/api/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'x'.repeat(150 * 1024) }),
+    });
+    assert.strictEqual(feedbackTooLargeRes.status, 413);
+
+    const feedbackOkRes = await fetch(`${baseUrl}/api/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'hello' }),
+    });
+    assert.strictEqual(feedbackOkRes.status, 200);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

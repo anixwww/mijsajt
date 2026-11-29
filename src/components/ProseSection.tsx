@@ -53,6 +53,7 @@ import {
   PAYMENT_UNLOCKED_EVENT,
   readPendingProseInvoice,
   readPendingProseJarIntent,
+  startPaymentBackoffPolling,
   writePendingProseInvoice,
   writePendingProseJarIntent,
   type PaymentUnlockedDetail,
@@ -1039,22 +1040,9 @@ export const ProseSection = memo(function ProseSection({
     if (!activeWork || !pendingMonobankInvoice || pendingMonobankInvoice.workId !== activeWork.id) {
       return;
     }
-    const checkNow = () => {
-      void checkMonobankInvoiceStatus(activeWork, pendingMonobankInvoice.invoiceId);
-    };
-    checkNow();
-    const timer = window.setInterval(checkNow, 3200);
-    const onFocus = () => checkNow();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') checkNow();
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+    return startPaymentBackoffPolling(() =>
+      checkMonobankInvoiceStatus(activeWork, pendingMonobankInvoice.invoiceId)
+    );
   }, [activeWork, pendingMonobankInvoice, checkMonobankInvoiceStatus]);
 
   const checkMonobankJarProseStatus = useCallback(
@@ -1172,24 +1160,11 @@ export const ProseSection = memo(function ProseSection({
     if (!activeWork || !pendingProseJarIntent || pendingProseJarIntent.workId !== activeWork.id) {
       return;
     }
-    const checkNow = () => {
-      void checkMonobankJarProseStatus(activeWork, pendingProseJarIntent.intentId, {
+    return startPaymentBackoffPolling(() =>
+      checkMonobankJarProseStatus(activeWork, pendingProseJarIntent.intentId, {
         checkToken: pendingProseJarIntent.checkToken,
-      });
-    };
-    checkNow();
-    const timer = window.setInterval(checkNow, 3500);
-    const onFocus = () => checkNow();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') checkNow();
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
+      })
+    );
   }, [activeWork, pendingProseJarIntent, checkMonobankJarProseStatus]);
 
   const executeMonobankJarPurchase = async (work: ProseWork, name: string, email: string) => {

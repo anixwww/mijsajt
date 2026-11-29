@@ -104,7 +104,19 @@ export let seenAnalyticsSessionsSet: Set<string> = new Set();
 export const missingUploadCache = new Map<string, number>();
 
 let dirsEnsured = false;
+export type CloudSyncSlice = Exclude<DbSliceKey, 'analytics'>;
+const ALL_CLOUD_SYNC_SLICES: CloudSyncSlice[] = [
+  'meta',
+  'poems',
+  'prose',
+  'blog',
+  'products',
+  'radio',
+  'community',
+];
+
 let pendingFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingFlushImmediate: ReturnType<typeof setImmediate> | null = null;
 let pendingFlushDeadlineMs = 0;
 let dirtyPendingWrite = false;
 let dirtySinceGcsBackup = false;
@@ -113,7 +125,14 @@ let shutdownInProgress = false;
 let gcsBackupTimer: ReturnType<typeof setInterval> | null = null;
 const pendingDirtySlices = new Set<DbSliceKey>();
 const pendingDirtyOrderCodes = new Set<string>();
+const pendingCloudSyncSlices = new Set<CloudSyncSlice>();
 let pendingAllOrdersDirty = false;
+
+export function consumePendingCloudSyncSlices(): CloudSyncSlice[] {
+  const result = Array.from(pendingCloudSyncSlices);
+  pendingCloudSyncSlices.clear();
+  return result;
+}
 
 export function getCatalogRevision(): number {
   return catalogRevision;
@@ -159,6 +178,10 @@ export function flushDatabaseSync(): void {
     clearTimeout(pendingFlushTimer);
     pendingFlushTimer = null;
   }
+  if (pendingFlushImmediate) {
+    clearImmediate(pendingFlushImmediate);
+    pendingFlushImmediate = null;
+  }
   pendingFlushDeadlineMs = 0;
 
   if (!cachedDb || !dirtyPendingWrite) {
@@ -184,6 +207,19 @@ export function flushDatabaseSync(): void {
     dirtyOrderCodes: ordersSnapshot,
   });
   dirtySinceGcsBackup = true;
+}
+
+export function queueDatabaseFlush(): void {
+  if (!dirtyPendingWrite || pendingFlushImmediate) return;
+  if (pendingFlushTimer) {
+    clearTimeout(pendingFlushTimer);
+    pendingFlushTimer = null;
+  }
+  pendingFlushDeadlineMs = Date.now();
+  pendingFlushImmediate = setImmediate(() => {
+    pendingFlushImmediate = null;
+    flushDatabaseSync();
+  });
 }
 
 export function startPeriodicGcsBackup(): void {
@@ -250,6 +286,7 @@ export function saveDatabase(
   options?: {
     bumpCatalogRevision?: boolean;
     flushDelayMs?: number;
+    flushAsync?: boolean;
     slices?: DbSliceKey[];
     ordersDirty?: boolean | string[];
   }
@@ -265,10 +302,18 @@ export function saveDatabase(
   if (options?.slices && options.slices.length > 0) {
     for (const sk of options.slices) {
       pendingDirtySlices.add(sk);
+      if (shouldBumpRevision && sk !== 'analytics') {
+        pendingCloudSyncSlices.add(sk);
+      }
     }
   } else if (!options?.ordersDirty) {
     for (const sk of ALL_DB_SLICES) {
       pendingDirtySlices.add(sk);
+    }
+    if (shouldBumpRevision) {
+      for (const ck of ALL_CLOUD_SYNC_SLICES) {
+        pendingCloudSyncSlices.add(ck);
+      }
     }
   }
 
@@ -281,7 +326,13 @@ export function saveDatabase(
   }
 
   dirtyPendingWrite = true;
-  const delayMs = Math.max(0, Math.min(5000, options?.flushDelayMs ?? 1200));
+
+  if (options?.flushAsync) {
+    queueDatabaseFlush();
+    return;
+  }
+
+  const delayMs = Math.max(0, Math.min(10000, options?.flushDelayMs ?? 3500));
 
   if (delayMs === 0) {
     flushDatabaseSync();
@@ -289,7 +340,7 @@ export function saveDatabase(
   }
 
   const targetDeadlineMs = Date.now() + delayMs;
-  if (!pendingFlushTimer || targetDeadlineMs < pendingFlushDeadlineMs) {
+  if ((!pendingFlushTimer && !pendingFlushImmediate) || targetDeadlineMs < pendingFlushDeadlineMs) {
     if (pendingFlushTimer) {
       clearTimeout(pendingFlushTimer);
     }
@@ -594,7 +645,11 @@ export function registerUploadRoutes(app: express.Express): void {
     }
 
     const localPath = path.join(UPLOADS_DIR, safeName);
-    if (fs.existsSync(localPath)) {
+    const localExists = await fs.promises
+      .access(localPath, fs.constants.F_OK)
+      .then(() => true)
+      .catch(() => false);
+    if (localExists) {
       res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
       res.sendFile(localPath);
       return;
@@ -610,7 +665,7 @@ export function registerUploadRoutes(app: express.Express): void {
       const asset = await loadMediaAssetFromFirestore(safeName);
       if (asset) {
         try {
-          fs.writeFileSync(localPath, asset.buffer);
+          await fs.promises.writeFile(localPath, asset.buffer);
         } catch {
           // Serve directly even if local disk write fails
         }

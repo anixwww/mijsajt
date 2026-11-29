@@ -268,3 +268,69 @@ export function clearPendingStorePayment(): void {
     // Ignore storage removal errors
   }
 }
+
+export function startPaymentBackoffPolling(
+  checkFn: () => unknown | Promise<unknown>,
+  options?: {
+    runImmediately?: boolean;
+    intervalsMs?: number[];
+    focusCooldownMs?: number;
+  }
+): () => void {
+  const intervals =
+    options?.intervalsMs && options.intervalsMs.length > 0
+      ? options.intervalsMs
+      : [5000, 7000, 9000, 11000, 12000];
+  const focusCooldownMs = options?.focusCooldownMs ?? 4000;
+  let step = 0;
+  let timerId: number | null = null;
+  let lastTriggerAtMs = 0;
+  let disposed = false;
+
+  const triggerCheck = () => {
+    if (disposed) return;
+    lastTriggerAtMs = Date.now();
+    void checkFn();
+  };
+
+  const scheduleNext = () => {
+    if (disposed) return;
+    const delay = intervals[Math.min(step, intervals.length - 1)];
+    step += 1;
+    timerId = window.setTimeout(() => {
+      if (disposed) return;
+      triggerCheck();
+      scheduleNext();
+    }, delay);
+  };
+
+  if (options?.runImmediately !== false) {
+    triggerCheck();
+  }
+  scheduleNext();
+
+  const onFocusOrVisible = () => {
+    if (disposed) return;
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    if (Date.now() - lastTriggerAtMs < focusCooldownMs) return;
+    step = 0;
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+      timerId = null;
+    }
+    triggerCheck();
+    scheduleNext();
+  };
+
+  window.addEventListener('focus', onFocusOrVisible);
+  document.addEventListener('visibilitychange', onFocusOrVisible);
+
+  return () => {
+    disposed = true;
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+    }
+    window.removeEventListener('focus', onFocusOrVisible);
+    document.removeEventListener('visibilitychange', onFocusOrVisible);
+  };
+}

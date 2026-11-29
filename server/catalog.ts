@@ -1904,8 +1904,12 @@ async function isUploadUrlAvailable(url: string): Promise<boolean> {
     return false;
   }
   const localPath = resolveConfinedFilePath(UPLOADS_DIR, safeName);
-  if (localPath && fs.existsSync(localPath)) {
-    return true;
+  if (localPath) {
+    const exists = await fs.promises
+      .access(localPath, fs.constants.F_OK)
+      .then(() => true)
+      .catch(() => false);
+    if (exists) return true;
   }
   const cachedMissingAt = missingUploadCache.get(safeName);
   if (cachedMissingAt && Date.now() - cachedMissingAt < MISSING_UPLOAD_TTL_MS) {
@@ -1916,7 +1920,7 @@ async function isUploadUrlAvailable(url: string): Promise<boolean> {
     if (asset) {
       if (localPath) {
         try {
-          fs.writeFileSync(localPath, asset.buffer);
+          await fs.promises.writeFile(localPath, asset.buffer);
         } catch {
           // Ignore disk cache write failure
         }
@@ -1931,10 +1935,10 @@ async function isUploadUrlAvailable(url: string): Promise<boolean> {
   return false;
 }
 
-function listAvailableLocalUploadPhotos(): string[] {
+async function listAvailableLocalUploadPhotos(): Promise<string[]> {
   try {
-    return fs
-      .readdirSync(UPLOADS_DIR)
+    const entries = await fs.promises.readdir(UPLOADS_DIR);
+    return entries
       .filter((name) => /\.(jpg|jpeg|png|webp|gif)$/i.test(name))
       .sort()
       .slice(0, 20)
@@ -1959,7 +1963,7 @@ export async function ensureAvailableAuthorPhotos(db: SiteDatabase): Promise<voi
   if (available.length > 0) {
     resolved = available;
   } else {
-    const localUploads = listAvailableLocalUploadPhotos();
+    const localUploads = await listAvailableLocalUploadPhotos();
     resolved = localUploads.length > 0 ? localUploads : [DEFAULT_AUTHOR_PHOTO_URL];
   }
 
@@ -2695,7 +2699,7 @@ export function registerCatalogRoutes(app: express.Express): void {
     if (isNewVisitor || visitRecorded) {
       saveDatabase(db, {
         bumpCatalogRevision: false,
-        flushDelayMs: isNewVisitor ? 0 : 1500,
+        flushDelayMs: 3500,
         slices: ['community', 'analytics'],
       });
     }
@@ -3190,7 +3194,7 @@ export function registerCatalogRoutes(app: express.Express): void {
     }
 
     const filename = `poem-sub-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`;
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), processedBuffer);
+    await fs.promises.writeFile(path.join(UPLOADS_DIR, filename), processedBuffer);
     missingUploadCache.delete(filename);
 
     let cloudSynced = false;
@@ -3621,7 +3625,7 @@ export function registerCatalogRoutes(app: express.Express): void {
     }
 
     const filename = `prose-sub-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`;
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), processedBuffer);
+    await fs.promises.writeFile(path.join(UPLOADS_DIR, filename), processedBuffer);
     missingUploadCache.delete(filename);
 
     let cloudSynced = false;
@@ -4360,7 +4364,7 @@ export function registerCatalogRoutes(app: express.Express): void {
         if (rr.id === reviewId) rr.comment = cleanComment;
       }
     }
-    saveDatabase(db, { flushDelayMs: 0, slices: ['products'] });
+    saveDatabase(db, { flushAsync: true, slices: ['products'] });
 
     const bearerToken = extractBearerToken(req);
     const firebaseToken =
@@ -4449,7 +4453,7 @@ export function registerCatalogRoutes(app: express.Express): void {
       const prevDeleted = Array.isArray(db.deletedReviewIds) ? db.deletedReviewIds : [];
       if (!prevDeleted.includes(reviewId)) {
         db.deletedReviewIds = Array.from(new Set([...prevDeleted, reviewId])).slice(-500);
-        saveDatabase(db, { flushDelayMs: 0, slices: ['products'] });
+        saveDatabase(db, { flushAsync: true, slices: ['products'] });
       }
       markReviewDeletedInFirestoreSync(reviewId);
       if (firebaseToken) {
@@ -4606,7 +4610,7 @@ export function registerCatalogRoutes(app: express.Express): void {
     };
 
     db.feedback.unshift(record);
-    saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+    saveDatabase(db, { flushAsync: true, slices: ['community'] });
 
     const syncToken =
       (optionalAuth?.firebaseIdToken && optionalAuth?.firebaseClaims?.emailVerified
@@ -4643,14 +4647,14 @@ export function registerCatalogRoutes(app: express.Express): void {
         optionalAuth.firebaseIdToken
       );
       if (hydrated) {
-        saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+        saveDatabase(db, { flushDelayMs: 3500, slices: ['community'] });
       }
     } else {
       const cachedAdmin = getCachedAdminToken();
       if (cachedAdmin) {
         const hydrated = await hydrateAdminSiteFeedbackFromFirestore(db, cachedAdmin.token);
         if (hydrated) {
-          saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+          saveDatabase(db, { flushDelayMs: 3500, slices: ['community'] });
         }
       }
     }
@@ -4706,7 +4710,7 @@ export function registerCatalogRoutes(app: express.Express): void {
     });
 
     if (updatedItems.length > 0) {
-      saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+      saveDatabase(db, { flushAsync: true, slices: ['community'] });
       const syncToken =
         (optionalAuth?.firebaseIdToken && optionalAuth?.firebaseClaims?.emailVerified
           ? optionalAuth.firebaseIdToken
