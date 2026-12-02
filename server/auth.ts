@@ -45,11 +45,19 @@ const DEFAULT_ADMIN_EMAILS = [
 ];
 
 export function getAdminEmails(): Set<string> {
-  const envEmails = process.env.ADMIN_EMAILS || process.env.ADMIN_EMAIL || '';
+  const emails = new Set<string>(DEFAULT_ADMIN_EMAILS);
+  const envEmails = [process.env.ADMIN_EMAILS, process.env.ADMIN_EMAIL]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .join(',');
   if (envEmails.trim()) {
-    return new Set(envEmails.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean));
+    for (const raw of envEmails.split(',')) {
+      const normalized = raw.trim().toLowerCase();
+      if (normalized) {
+        emails.add(normalized);
+      }
+    }
   }
-  return new Set<string>(DEFAULT_ADMIN_EMAILS);
+  return emails;
 }
 
 export function isAdminEmailAddress(email?: string | null): boolean {

@@ -9,83 +9,73 @@ interface UserRankBadgesProps {
 
 const ACTIVITY_TIER_STYLES: Record<
   TopRankNumber,
-  { container: string; icon: string; title: string; label: string }
+  { text: string; icon: string; title: string; label: string }
 > = {
   1: {
-    container:
-      'bg-gradient-to-r from-amber-400/45 via-yellow-300/35 to-amber-500/45 border-amber-300 text-amber-50 shadow-[0_0_16px_-2px_rgba(251,191,36,0.9)]',
-    icon: 'text-yellow-200 fill-amber-300/80',
+    text: 'text-amber-700/80 dark:text-amber-200/70',
+    icon: 'text-amber-600/80 dark:text-amber-300/70',
     title: 'Топ-1 у рейтингу активності',
-    label: 'Топ-1 Активність',
+    label: 'Топ-1 активність',
   },
   2: {
-    container:
-      'bg-gradient-to-r from-sky-300/38 via-slate-100/32 to-cyan-300/38 border-sky-200 text-white shadow-[0_0_14px_-2px_rgba(186,230,253,0.78)]',
-    icon: 'text-sky-100 fill-white/65',
+    text: 'text-slate-600/80 dark:text-slate-300/65',
+    icon: 'text-slate-500/80 dark:text-slate-300/65',
     title: 'Топ-2 у рейтингу активності',
-    label: 'Топ-2 Активність',
+    label: 'Топ-2 активність',
   },
   3: {
-    container:
-      'bg-gradient-to-r from-orange-400/44 via-amber-400/35 to-orange-500/42 border-orange-300 text-orange-50 shadow-[0_0_14px_-2px_rgba(251,146,60,0.78)]',
-    icon: 'text-orange-200 fill-orange-300/75',
+    text: 'text-amber-800/75 dark:text-orange-200/60',
+    icon: 'text-amber-700/75 dark:text-orange-300/60',
     title: 'Топ-3 у рейтингу активності',
-    label: 'Топ-3 Активність',
+    label: 'Топ-3 активність',
   },
   4: {
-    container:
-      'bg-gradient-to-r from-emerald-500/20 to-teal-500/15 border-emerald-400/40 text-emerald-200',
-    icon: 'text-emerald-300 fill-emerald-400/25',
+    text: 'text-ink-muted/75 dark:text-parchment/55',
+    icon: 'text-ink-muted/70 dark:text-parchment/50',
     title: 'Топ-4 у рейтингу активності',
-    label: 'Топ-4 Активність',
+    label: 'Топ-4 активність',
   },
   5: {
-    container:
-      'bg-gradient-to-r from-sky-500/20 to-indigo-500/15 border-sky-400/40 text-sky-200',
-    icon: 'text-sky-300 fill-sky-400/25',
+    text: 'text-ink-muted/75 dark:text-parchment/55',
+    icon: 'text-ink-muted/70 dark:text-parchment/50',
     title: 'Топ-5 у рейтингу активності',
-    label: 'Топ-5 Активність',
+    label: 'Топ-5 активність',
   },
 };
 
 const DONOR_TIER_STYLES: Record<
   TopRankNumber,
-  { container: string; icon: string; title: string; label: string }
+  { text: string; icon: string; title: string; label: string }
 > = {
   1: {
-    container:
-      'bg-gradient-to-r from-rose-500/28 via-amber-400/20 to-rose-600/25 border-amber-300/60 text-rose-100 shadow-[0_0_12px_-3px_rgba(244,63,94,0.5)]',
-    icon: 'text-amber-300 fill-rose-400',
+    text: 'text-rose-700/80 dark:text-rose-200/70',
+    icon: 'text-rose-600/75 dark:text-rose-300/70 fill-rose-400/20',
     title: 'Топ-1 у рейтингу донатерів',
-    label: 'Топ-1 Донатер',
+    label: 'Топ-1 донат',
   },
   2: {
-    container:
-      'bg-gradient-to-r from-rose-500/22 to-pink-500/18 border-rose-400/48 text-rose-200',
-    icon: 'text-rose-300 fill-rose-400/80',
+    text: 'text-rose-600/75 dark:text-rose-300/60',
+    icon: 'text-rose-500/70 dark:text-rose-300/60 fill-rose-400/15',
     title: 'Топ-2 у рейтингу донатерів',
-    label: 'Топ-2 Донатер',
+    label: 'Топ-2 донат',
   },
   3: {
-    container:
-      'bg-gradient-to-r from-pink-500/20 to-amber-600/20 border-pink-400/42 text-pink-200',
-    icon: 'text-pink-300 fill-pink-400/75',
+    text: 'text-pink-700/70 dark:text-pink-200/55',
+    icon: 'text-pink-600/65 dark:text-pink-300/55 fill-pink-400/12',
     title: 'Топ-3 у рейтингу донатерів',
-    label: 'Топ-3 Донатер',
+    label: 'Топ-3 донат',
   },
   4: {
-    container:
-      'bg-gradient-to-r from-fuchsia-500/20 to-purple-500/15 border-fuchsia-400/40 text-fuchsia-200',
-    icon: 'text-fuchsia-300 fill-fuchsia-400/70',
+    text: 'text-ink-muted/75 dark:text-parchment/55',
+    icon: 'text-ink-muted/70 dark:text-parchment/50',
     title: 'Топ-4 у рейтингу донатерів',
-    label: 'Топ-4 Донатер',
+    label: 'Топ-4 донат',
   },
   5: {
-    container:
-      'bg-gradient-to-r from-purple-500/20 to-rose-500/15 border-purple-400/40 text-purple-200',
-    icon: 'text-purple-300 fill-purple-400/70',
+    text: 'text-ink-muted/75 dark:text-parchment/55',
+    icon: 'text-ink-muted/70 dark:text-parchment/50',
     title: 'Топ-5 у рейтингу донатерів',
-    label: 'Топ-5 Донатер',
+    label: 'Топ-5 донат',
   },
 };
 
@@ -108,7 +98,7 @@ export function UserRankBadges({
   return (
     <span
       className={`inline-flex items-center flex-wrap ${
-        isProfileSize ? 'gap-2' : 'gap-1'
+        isProfileSize ? 'gap-3' : 'gap-1.5'
       } ${className}`}
     >
       {hasActivity && badges.activityRank && (() => {
@@ -117,21 +107,21 @@ export function UserRankBadges({
           <span
             title={tier.title}
             aria-label={tier.title}
-            className={`inline-flex items-center border font-bold tracking-tight select-none shrink-0 ${
+            className={`inline-flex items-center font-medium tracking-tight select-none shrink-0 ${
               isProfileSize
-                ? 'gap-1.5 px-2.5 py-1 rounded-lg text-[11px] leading-none'
-                : 'gap-0.5 px-1.5 py-[2px] rounded-md text-[10px] leading-none'
-            } ${tier.container}`}
+                ? 'gap-1 text-xs leading-none'
+                : 'gap-0.5 text-[10.5px] leading-none'
+            } ${tier.text}`}
           >
             {badges.activityRank === 1 ? (
               <Crown
                 className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} shrink-0 ${tier.icon}`}
-                strokeWidth={2.2}
+                strokeWidth={1.85}
               />
             ) : (
               <Flame
                 className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} shrink-0 ${tier.icon}`}
-                strokeWidth={2.2}
+                strokeWidth={1.85}
               />
             )}
             <span className="tabular-nums">
@@ -147,15 +137,15 @@ export function UserRankBadges({
           <span
             title={tier.title}
             aria-label={tier.title}
-            className={`inline-flex items-center border font-bold tracking-tight select-none shrink-0 ${
+            className={`inline-flex items-center font-medium tracking-tight select-none shrink-0 ${
               isProfileSize
-                ? 'gap-1.5 px-2.5 py-1 rounded-lg text-[11px] leading-none'
-                : 'gap-0.5 px-1.5 py-[2px] rounded-md text-[10px] leading-none'
-            } ${tier.container}`}
+                ? 'gap-1 text-xs leading-none'
+                : 'gap-0.5 text-[10.5px] leading-none'
+            } ${tier.text}`}
           >
             <Heart
               className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} shrink-0 ${tier.icon}`}
-              strokeWidth={2.2}
+              strokeWidth={1.85}
             />
             <span className="tabular-nums">
               {isProfileSize ? tier.label : `#${badges.donorRank}`}

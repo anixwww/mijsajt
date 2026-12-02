@@ -1,5 +1,6 @@
 interface SignatureLogoProps {
   className?: string;
+  compact?: boolean;
 }
 
 function SignatureStrokes({ widthDelta = 0 }: { widthDelta?: number }) {
@@ -73,7 +74,7 @@ function SignatureStrokes({ widthDelta = 0 }: { widthDelta?: number }) {
   );
 }
 
-export function SignatureLogo({ className = '' }: SignatureLogoProps) {
+export function SignatureLogo({ className = '', compact = false }: SignatureLogoProps) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -82,7 +83,11 @@ export function SignatureLogo({ className = '' }: SignatureLogoProps) {
       shapeRendering="geometricPrecision"
       role="img"
       aria-label="Андрій Даньків"
-      className={`block w-[280px] sm:w-[356px] md:w-[420px] h-auto select-none text-pine-night dark:text-cream transition-colors duration-200 ${className}`}
+      className={`block h-auto select-none text-pine-night dark:text-cream transition-colors duration-200 ${
+        compact
+          ? 'w-[104px] sm:w-[124px] md:w-[140px]'
+          : 'w-[280px] sm:w-[356px] md:w-[420px]'
+      } ${className}`}
     >
       {/* Subtle optical anti-alias shoulder to eliminate staircasing on dark backgrounds */}
       <g opacity={0.14} aria-hidden="true">

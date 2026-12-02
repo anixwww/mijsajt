@@ -922,7 +922,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     return repeated;
   }, [marqueeItems]);
 
-  const marqueeDurationSec = Math.max(18, marqueeHalfItems.length * 4);
+  const marqueeDurationSec = Math.max(14, Math.round(marqueeHalfItems.length * 2.4));
 
   return (
     <div
@@ -937,7 +937,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             : 'w-full'
         }
       >
-        {/* Global Chat (with semi-transparent Top-10 Donors marquee right above it) */}
+        {/* Global Chat (with semi-transparent Top-3 Donors & Activity marquee right above it) */}
         {showChat && (
         <div className="min-w-0 flex flex-col">
           {marqueeHalfItems.length > 0 && (
@@ -946,38 +946,43 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
               onClick={onOpenLeaderboard}
               aria-label="Рейтинг активності та донатів — відкрити топ-3"
               title="Топ-3 активності та донатів"
-              className="group/donors relative w-full overflow-hidden mb-2 py-1 text-left bg-transparent border-0 opacity-60 hover:opacity-95 transition-opacity duration-200 cursor-pointer [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)]"
+              className="group/donors block relative w-full min-w-0 mb-2 py-1 text-left bg-transparent border-0 opacity-70 hover:opacity-100 transition-opacity duration-200 cursor-pointer"
             >
-              <div
-                style={{ '--donor-marquee-duration': `${marqueeDurationSec}s` } as React.CSSProperties}
-                className="hero-donor-marquee flex w-max items-center text-[11.5px] text-pine-night dark:text-cream/85 whitespace-nowrap"
-              >
-                <div className="flex items-center gap-5 pr-5">
-                  {marqueeHalfItems.map(({ key, item }) => (
-                    <span key={`a-${key}`} className="inline-flex items-center gap-1.5">
-                      {item.icon === 'donation' ? (
-                        <Heart className="w-3 h-3 text-rose-500 fill-current shrink-0" aria-hidden="true" />
-                      ) : (
-                        <Crown className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
-                      )}
-                      <span className="font-medium">{item.text}</span>
-                    </span>
-                  ))}
-                </div>
+              <div className="relative w-full overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)] [-webkit-mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)]">
                 <div
-                  aria-hidden="true"
-                  className="hero-donor-marquee-dup flex items-center gap-5 pr-5"
+                  style={{
+                    '--donor-marquee-duration': `${marqueeDurationSec}s`,
+                    animationDuration: `${marqueeDurationSec}s`,
+                  } as React.CSSProperties}
+                  className="hero-donor-marquee flex flex-nowrap w-max items-center text-[11.5px] text-pine-night dark:text-cream/85 whitespace-nowrap"
                 >
-                  {marqueeHalfItems.map(({ key, item }) => (
-                    <span key={`b-${key}`} className="inline-flex items-center gap-1.5">
-                      {item.icon === 'donation' ? (
-                        <Heart className="w-3 h-3 text-rose-500 fill-current shrink-0" aria-hidden="true" />
-                      ) : (
-                        <Crown className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
-                      )}
-                      <span className="font-medium">{item.text}</span>
-                    </span>
-                  ))}
+                  <div className="flex shrink-0 items-center gap-5 pr-5 whitespace-nowrap">
+                    {marqueeHalfItems.map(({ key, item }) => (
+                      <span key={`a-${key}`} className="inline-flex shrink-0 items-center gap-1.5">
+                        {item.icon === 'donation' ? (
+                          <Heart className="w-3 h-3 text-rose-500 fill-current shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Crown className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="font-medium">{item.text}</span>
+                      </span>
+                    ))}
+                  </div>
+                  <div
+                    aria-hidden="true"
+                    className="hero-donor-marquee-dup flex shrink-0 items-center gap-5 pr-5 whitespace-nowrap"
+                  >
+                    {marqueeHalfItems.map(({ key, item }) => (
+                      <span key={`b-${key}`} className="inline-flex shrink-0 items-center gap-1.5">
+                        {item.icon === 'donation' ? (
+                          <Heart className="w-3 h-3 text-rose-500 fill-current shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Crown className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
+                        )}
+                        <span className="font-medium">{item.text}</span>
+                      </span>
+                    ))}
+                  </div>
                 </div>
               </div>
             </button>
@@ -1038,11 +1043,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                         >
                           {msg.authorName}
                         </span>
-                        {isSystemMsg ? (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-ink/8 dark:bg-white/10 text-ink-muted dark:text-parchment/80 font-medium whitespace-nowrap">
-                            Новина
-                          </span>
-                        ) : (
+                        {!isSystemMsg && (
                           <>
                             {msg.isAdmin && (
                               <Crown
@@ -1064,9 +1065,25 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                         </p>
                       )}
 
-                      <p className="mt-0.5 text-[13.5px] leading-snug text-ink/90 dark:text-cream/90 break-words whitespace-pre-wrap">
-                        {renderHighlightedText(msg.text, '', guestUser.displayName)}
-                      </p>
+                      {isSystemMsg && (msg.attachment || msg.systemKind === 'donation') ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (msg.attachment) {
+                              handleAttachmentClick(msg.attachment);
+                            } else {
+                              onOpenLeaderboard();
+                            }
+                          }}
+                          className="mt-0.5 block w-full text-left text-[13.5px] leading-snug text-ink/90 dark:text-cream/90 hover:text-amber-800 dark:hover:text-amber-200 hover:underline decoration-amber-600/50 dark:decoration-amber-300/50 underline-offset-2 break-words whitespace-pre-wrap transition-colors cursor-pointer"
+                        >
+                          {renderHighlightedText(msg.text, '', guestUser.displayName)}
+                        </button>
+                      ) : (
+                        <p className="mt-0.5 text-[13.5px] leading-snug text-ink/90 dark:text-cream/90 break-words whitespace-pre-wrap">
+                          {renderHighlightedText(msg.text, '', guestUser.displayName)}
+                        </p>
+                      )}
 
                       {msg.attachment && (
                         msg.attachment.type === 'radio' ? (

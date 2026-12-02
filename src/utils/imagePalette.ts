@@ -470,6 +470,7 @@ export function usePoemImagePalette(
       return;
     }
 
+    setExtracted(null);
     let cancelled = false;
     extractImagePalette(cleanUrl).then((palette) => {
       if (!cancelled) {
@@ -484,3 +485,38 @@ export function usePoemImagePalette(
 
   return storedPalette?.background ? storedPalette : extracted;
 }
+
+export interface RepeaterRibbonTheme {
+  ribbonBackground: string;
+  textColor: string;
+  trackColor: string;
+  barColor: string;
+}
+
+export function buildRepeaterRibbonColors(
+  palette: PoemImagePalette | null | undefined,
+  bleedEdge: 'left' | 'right'
+): RepeaterRibbonTheme | null {
+  if (!palette?.background) return null;
+  const baseRgb = parseHexRgb(palette.background);
+  if (!baseRgb) return null;
+
+  const { h, s, l } = rgbToHsl(baseRgb.r, baseRgb.g, baseRgb.b);
+  const isChromatic = s >= 0.14;
+  // Lift very dark dominant colors slightly so their translucent tint reads clearly against #181818
+  const tintL = isChromatic ? Math.max(0.46, Math.min(0.68, l)) : Math.max(0.54, Math.min(0.84, l));
+  const tintRgb = hslToRgb(h, s, tintL);
+
+  // Derive a crisp, readable light ink in the exact dominant hue
+  const textS = isChromatic ? Math.min(0.76, Math.max(0.32, s)) : s;
+  const textRgb = hslToRgb(h, textS, 0.86);
+
+  const direction = bleedEdge === 'left' ? 'to right' : 'to left';
+  return {
+    ribbonBackground: `linear-gradient(${direction}, rgba(${tintRgb.r}, ${tintRgb.g}, ${tintRgb.b}, 0.30), rgba(${tintRgb.r}, ${tintRgb.g}, ${tintRgb.b}, 0.12))`,
+    textColor: rgbToHex(textRgb.r, textRgb.g, textRgb.b),
+    trackColor: `rgba(${textRgb.r}, ${textRgb.g}, ${textRgb.b}, 0.14)`,
+    barColor: `rgba(${textRgb.r}, ${textRgb.g}, ${textRgb.b}, 0.72)`,
+  };
+}
+

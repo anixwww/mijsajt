@@ -22,6 +22,7 @@ import {
   type GlobalChatMessage,
 } from '../../types.ts';
 import { useRadioStore } from '../../store/useRadioStore.ts';
+import { useUiStore } from '../../store/useUiStore.ts';
 import { doesMessageMentionUser } from '../../utils/chatMentions.ts';
 import { playOrToggleChatRadioAttachment } from '../../utils/chatPlayback.ts';
 import { UserRankBadges } from '../UserRankBadges.tsx';
@@ -242,41 +243,19 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     ? Object.entries(msg.reactions).filter(([, list]) => Array.isArray(list) && list.length > 0)
     : [];
 
-  const outerFrameClass =
-    donorRank === 1
-      ? 'rounded-xl p-[1px] bg-gradient-to-br from-[#FDE68A]/70 via-[#B78B28]/45 to-[#FDE68A]/55'
-      : donorRank === 2
-        ? 'rounded-xl p-[1px] bg-gradient-to-br from-[#E2E8F0]/60 via-[#94A3B8]/40 to-[#CBD5E1]/50'
-        : donorRank === 3
-          ? 'rounded-xl p-[1px] bg-gradient-to-br from-[#F3BC8D]/60 via-[#B87333]/40 to-[#E09F67]/50'
-          : 'rounded-xl p-[1px] bg-gradient-to-br from-[#F3D999]/45 via-[#B8860B]/25 to-[#EBD08A]/40';
+  const outerFrameClass = 'rounded-xl';
 
   const innerSurfaceClass =
-    donorRank === 1
-      ? 'rounded-[11px] bg-gradient-to-br from-[#2B2415] via-[#231E13] to-[#1D1911]'
-      : donorRank === 2
-        ? 'rounded-[11px] bg-gradient-to-br from-[#262B33] via-[#20242B] to-[#1B1E24]'
-        : donorRank === 3
-          ? 'rounded-[11px] bg-gradient-to-br from-[#2B2018] via-[#231B15] to-[#1C1612]'
-          : 'rounded-[11px] bg-gradient-to-br from-[#26231C] via-[#211F1A] to-[#1D1B17]';
+    'rounded-xl bg-white/[0.028] hover:bg-white/[0.045]';
 
-  const avatarRingClass =
-    donorRank === 1
-      ? 'ring-1 ring-[#FFE58F]/75'
-      : donorRank === 2
-        ? 'ring-1 ring-[#E2E8F0]/70'
-        : donorRank === 3
-          ? 'ring-1 ring-[#F3BC8D]/70'
-          : isTop1Activity
-            ? 'ring-1 ring-[#F3D999]/65'
-            : '';
+  const avatarRingClass = '';
 
   const donorCustomTextColorClass =
     donorRank === 1
-      ? 'text-[#FDE68A]/90'
+      ? 'text-amber-200/75'
       : donorRank === 2
-        ? 'text-[#E2E8F0]/90'
-        : 'text-[#F6CFA9]/90';
+        ? 'text-slate-200/75'
+        : 'text-orange-200/75';
 
   const highlightSurfaceClass = isSearchMatchActive
     ? 'bg-amber-400/[0.1] ring-1 ring-inset ring-amber-400/60'
@@ -342,11 +321,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
               >
                 {msg.authorName}
               </span>
-              {isSystemMsg ? (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-parchment font-medium whitespace-nowrap shrink-0">
-                  Новина
-                </span>
-              ) : (
+              {!isSystemMsg && (
                 <>
                   {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
                   {isAdminMsg && (
@@ -483,6 +458,31 @@ export const ChatMessageItem = memo(function ChatMessageItem({
               </button>
             </div>
           </div>
+        ) : isSystemMsg && (msg.attachment || msg.systemKind === 'donation') ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (msg.attachment) {
+                if (onOpenAttachment) {
+                  onOpenAttachment(msg.attachment);
+                } else if (msg.attachment.type === 'radio') {
+                  void playOrToggleChatRadioAttachment(msg.attachment);
+                }
+                return;
+              }
+              if (msg.systemKind === 'donation') {
+                const uiState = useUiStore.getState();
+                uiState.setChatOpen(false);
+                uiState.setLeaderboardOpen(true);
+              }
+            }}
+            className="block w-full text-left text-[13px] sm:text-sm text-cream/95 hover:text-amber-200 hover:underline decoration-amber-300/55 underline-offset-2 leading-relaxed break-words whitespace-pre-wrap pr-10 md:pr-4 transition-colors cursor-pointer"
+          >
+            {renderHighlightedText(msg.text, searchQuery, guestUserDisplayName)}
+            {isGrouped && msg.editedAt && (
+              <span className="ml-1.5 text-[10px] text-parchment/55">(ред.)</span>
+            )}
+          </button>
         ) : (
           <p className="text-[13px] sm:text-sm text-cream/95 leading-relaxed break-words whitespace-pre-wrap pr-10 md:pr-4">
             {renderHighlightedText(msg.text, searchQuery, guestUserDisplayName)}

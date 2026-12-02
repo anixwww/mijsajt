@@ -14,44 +14,65 @@ import { ensureDatabase, saveDatabase } from './db.ts';
 import type { GuestAccountRecord } from './seedData.ts';
 
 test('Authentication role validation and admin emails from environment', () => {
+  const prevAdminEmails = process.env.ADMIN_EMAILS;
   process.env.ADMIN_EMAILS = 'admin@example.com, superadmin@example.com';
 
-  const emails = getAdminEmails();
-  assert.strictEqual(emails.has('admin@example.com'), true);
-  assert.strictEqual(emails.has('superadmin@example.com'), true);
-  assert.strictEqual(emails.has('attacker@example.com'), false);
+  try {
+    const emails = getAdminEmails();
+    assert.strictEqual(emails.has('admin@example.com'), true);
+    assert.strictEqual(emails.has('superadmin@example.com'), true);
+    assert.strictEqual(emails.has('andriidankiv.writer@gmail.com'), true);
+    assert.strictEqual(emails.has('andrijdankiv5@gmail.com'), true);
+    assert.strictEqual(emails.has('attacker@example.com'), false);
 
-  assert.strictEqual(isAdminEmailAddress('admin@example.com'), true);
-  assert.strictEqual(isAdminEmailAddress('ATTACKER@example.com'), false);
+    assert.strictEqual(isAdminEmailAddress('admin@example.com'), true);
+    assert.strictEqual(isAdminEmailAddress('AndriiDankiv.Writer@gmail.com'), true);
+    assert.strictEqual(isAdminEmailAddress('ATTACKER@example.com'), false);
 
-  // Test custom claims
-  const claimsAdmin = {
-    uid: '123',
-    email: 'admin@example.com',
-    emailVerified: true,
-    name: 'Admin',
-    picture: null,
-  };
-  assert.strictEqual(isVerifiedAdminClaims(claimsAdmin), true);
+    // Test custom claims
+    const claimsAdmin = {
+      uid: '123',
+      email: 'admin@example.com',
+      emailVerified: true,
+      name: 'Admin',
+      picture: null,
+    };
+    assert.strictEqual(isVerifiedAdminClaims(claimsAdmin), true);
 
-  const claimsCustomRole = {
-    uid: '456',
-    email: 'random@example.com',
-    emailVerified: true,
-    name: 'Custom',
-    picture: null,
-    role: 'admin',
-  };
-  assert.strictEqual(isVerifiedAdminClaims(claimsCustomRole), true);
+    const claimsWriterAdmin = {
+      uid: '124',
+      email: 'andriidankiv.writer@gmail.com',
+      emailVerified: true,
+      name: 'Andrii Dankiv',
+      picture: null,
+    };
+    assert.strictEqual(isVerifiedAdminClaims(claimsWriterAdmin), true);
 
-  const claimsUnauthorized = {
-    uid: '789',
-    email: 'attacker@example.com',
-    emailVerified: true,
-    name: 'Attacker',
-    picture: null,
-  };
-  assert.strictEqual(isVerifiedAdminClaims(claimsUnauthorized), false);
+    const claimsCustomRole = {
+      uid: '456',
+      email: 'random@example.com',
+      emailVerified: true,
+      name: 'Custom',
+      picture: null,
+      role: 'admin',
+    };
+    assert.strictEqual(isVerifiedAdminClaims(claimsCustomRole), true);
+
+    const claimsUnauthorized = {
+      uid: '789',
+      email: 'attacker@example.com',
+      emailVerified: true,
+      name: 'Attacker',
+      picture: null,
+    };
+    assert.strictEqual(isVerifiedAdminClaims(claimsUnauthorized), false);
+  } finally {
+    if (prevAdminEmails === undefined) {
+      delete process.env.ADMIN_EMAILS;
+    } else {
+      process.env.ADMIN_EMAILS = prevAdminEmails;
+    }
+  }
 });
 
 test('Guest PIN login rejects legacy 4-digit PIN and rejects old 6-digit PIN after PIN change', async () => {

@@ -4,24 +4,20 @@ import {
   Music2,
   Star,
   Tag,
-  User,
 } from 'lucide-react';
 import { AnimatePresence, m, useReducedMotion } from 'motion/react';
 import {
   memo,
-  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
 import { useViewportActivity } from '../hooks/useViewportActivity.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
 import {
   getEffectivePriceUah,
-  isPhysicalProduct,
   normalizeHomeRepeatersConfig,
   parseStoreProductPromo,
   type BlogPost,
@@ -39,12 +35,12 @@ import {
 } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
 import { extractBlogFilmMeta, stripBlogMediaTokens } from '../utils/blogMedia.ts';
+import { buildRepeaterRibbonColors, usePoemImagePalette } from '../utils/imagePalette.ts';
 import { getProseTagPreset } from '../utils/proseTagColors.ts';
 import { preserveFormattedText } from '../utils/textFormatting.ts';
 import { EditorialImage } from './EditorialImage.tsx';
 import { getProductPromoSummary, ProductPriceDisplay } from './ProductPromoDisplay.tsx';
 import { PromoCountdown } from './PromoCountdown.tsx';
-import { UserRankBadges } from './UserRankBadges.tsx';
 
 interface HomeShowcaseSectionProps {
   poems: Poem[];
@@ -68,9 +64,6 @@ interface HomeShowcaseSectionProps {
   quickActionsNode?: ReactNode;
 }
 
-type FeedbackFilter = 'all' | 'poem' | 'prose' | 'product';
-
-
 function getProductTypeLabel(type: ProductType): string {
   switch (type) {
     case 'ebook':
@@ -87,21 +80,22 @@ function getProductTypeLabel(type: ProductType): string {
 }
 
 function getProseWordsCount(work: ProseWork): number {
-  if (typeof work.totalWords === 'number' && work.totalWords > 0) {
+  if (typeof work.totalWords === 'number' && Number.isFinite(work.totalWords) && work.totalWords > 0) {
     return Math.round(work.totalWords);
   }
-  const combined = [
-    work.content || '',
-    ...(work.chapters || []).map((ch) => ch.content || ''),
-  ]
-    .join(' ')
-    .trim();
-  if (!combined) return 0;
-  return combined.split(/\s+/).filter(Boolean).length;
+  const sources = [
+    work.content || work.previewText || work.excerpt || '',
+    ...(work.chapters || []).map((c) => c.content || ''),
+  ];
+  return sources.reduce((acc, text) => {
+    const trimmed = text.trim();
+    if (!trimmed) return acc;
+    return acc + trimmed.split(/\s+/).length;
+  }, 0);
 }
 
 function formatUkrainianWords(count: number): string {
-  const abs = Math.max(0, Math.floor(count));
+  const abs = Math.abs(Math.floor(count));
   const mod100 = abs % 100;
   const mod10 = abs % 10;
   let unit = 'слів';
@@ -116,133 +110,22 @@ function interleaveAdminAndUserWorks<T>(
   items: T[],
   isUserWork: (item: T) => boolean
 ): T[] {
-  const adminItems = items.filter((item) => !isUserWork(item));
-  const userItems = items.filter((item) => isUserWork(item));
-  if (adminItems.length === 0) return userItems;
-  if (userItems.length === 0) return adminItems;
-  const interleaved: T[] = [];
+  const adminItems: T[] = [];
+  const userItems: T[] = [];
+  for (const item of items) {
+    if (isUserWork(item)) userItems.push(item);
+    else adminItems.push(item);
+  }
+  if (adminItems.length === 0 || userItems.length === 0) {
+    return items;
+  }
+  const result: T[] = [];
   const maxLen = Math.max(adminItems.length, userItems.length);
   for (let i = 0; i < maxLen; i += 1) {
-    if (i < adminItems.length) interleaved.push(adminItems[i]);
-    if (i < userItems.length) interleaved.push(userItems[i]);
+    if (i < adminItems.length) result.push(adminItems[i]);
+    if (i < userItems.length) result.push(userItems[i]);
   }
-  return interleaved;
-}
-
-function formatFeedbackDate(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso;
-  try {
-    return new Intl.DateTimeFormat('uk-UA', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    }).format(new Date(ms));
-  } catch {
-    return iso.slice(0, 10);
-  }
-}
-
-function getFeedbackTargetKindLabel(targetType: HomeFeedbackItem['targetType']): string {
-  switch (targetType) {
-    case 'poem':
-      return 'Вірш';
-    case 'prose':
-      return 'Проза';
-    case 'product':
-      return 'Крамниця';
-  }
-}
-
-const VITRINE_GLASS_SHELL =
-  'group/card relative overflow-hidden rounded-2xl shadow-[0_18px_42px_-22px_rgba(24,48,33,0.28)] hover:shadow-[0_22px_48px_-20px_rgba(24,48,33,0.36)] dark:shadow-[0_20px_46px_-20px_rgba(0,0,0,0.82)] dark:hover:shadow-[0_24px_52px_-18px_rgba(0,0,0,0.9)] transition-all duration-300';
-
-const VITRINE_GLASS_BASE =
-  `${VITRINE_GLASS_SHELL} bg-white dark:bg-night-lift hover:bg-paper dark:hover:bg-night-elevated`;
-
-const VITRINE_GLASS_CARD = `${VITRINE_GLASS_BASE} p-4 sm:p-5`;
-
-function handleSpotlightMove(e: ReactMouseEvent<HTMLElement>) {
-  const el = e.currentTarget;
-  const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return;
-  const x = Math.round(e.clientX - rect.left);
-  const y = Math.round(e.clientY - rect.top);
-  el.style.setProperty('--spot-x', `${x}px`);
-  el.style.setProperty('--spot-y', `${y}px`);
-}
-
-function GlassOverlays() {
-  return (
-    <>
-      {/* Diagonal electronic glass specular reflection (light mode) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 dark:hidden"
-        style={{
-          background:
-            'linear-gradient(126deg, rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.14) 36%, rgba(255,255,255,0) 62%)',
-        }}
-      />
-      {/* Diagonal electronic glass specular reflection (dark mode) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 hidden dark:block"
-        style={{
-          background:
-            'linear-gradient(126deg, rgba(255,255,255,0.09) 0%, rgba(255,255,255,0.02) 34%, rgba(255,255,255,0) 58%)',
-        }}
-      />
-      {/* Interactive cursor sheen (light mode) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 opacity-0 group-hover/card:opacity-100 transition-opacity duration-200 dark:hidden"
-        style={{
-          background:
-            'radial-gradient(240px circle at var(--spot-x, 50%) var(--spot-y, 20%), rgba(49, 94, 60, 0.09), transparent 72%)',
-        }}
-      />
-      {/* Interactive cursor sheen (dark mode) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 opacity-0 group-hover/card:opacity-100 transition-opacity duration-200 hidden dark:block"
-        style={{
-          background:
-            'radial-gradient(240px circle at var(--spot-x, 50%) var(--spot-y, 20%), rgba(255, 255, 255, 0.09), transparent 72%)',
-        }}
-      />
-    </>
-  );
-}
-
-function FeedbackAvatar({ photoUrl, name }: { photoUrl?: string; name: string }) {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [photoUrl]);
-
-  if (photoUrl && !failed) {
-    return (
-      <img
-        src={photoUrl}
-        alt={name}
-        width={32}
-        height={32}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className="w-8 h-8 rounded-full object-cover shrink-0 bg-paper-sand dark:bg-night-hover"
-      />
-    );
-  }
-
-  return (
-    <div className="w-8 h-8 rounded-full bg-paper-warm dark:bg-night-elevated flex items-center justify-center shrink-0 text-ink-muted dark:text-parchment">
-      <User className="w-3.5 h-3.5" strokeWidth={1.75} />
-    </div>
-  );
+  return result;
 }
 
 interface VitrineSlide {
@@ -256,72 +139,60 @@ interface VitrineSlide {
   smoothScrollBody?: boolean;
   thumbnailUrl?: string;
   thumbnailUrls?: string[];
-  paletteImageUrl?: string;
-  imagePalette?: PoemImagePalette;
-  manualBackgroundColor?: string;
-  manualTextColor?: string;
+  storedPalette?: PoemImagePalette;
   topCornerBadge?: ReactNode;
   onOpen: () => void;
 }
 
-const deferredPaletteCache = new Map<string, PoemImagePalette | null>();
-let imagePaletteModulePromise: Promise<typeof import('../utils/imagePalette.ts')> | null = null;
+type RepeaterTone = 'emerald' | 'amber' | 'rose' | 'sky';
+type RepeaterBleedEdge = 'left' | 'right';
 
-function loadImagePaletteExtractor() {
-  if (!imagePaletteModulePromise) {
-    imagePaletteModulePromise = import('../utils/imagePalette.ts');
+const REPEATER_TONE_STYLES: Record<
+  RepeaterTone,
+  {
+    ribbonBg: string;
+    headerText: string;
+    progressTrack: string;
+    progressBar: string;
   }
-  return imagePaletteModulePromise;
-}
-
-function useDeferredImagePalette(
-  imageUrl?: string,
-  savedPalette?: PoemImagePalette
-): PoemImagePalette | null {
-  const cleanUrl = (imageUrl || '').trim();
-  const [resolved, setResolved] = useState<PoemImagePalette | null>(() => {
-    if (savedPalette?.background && savedPalette?.text) return savedPalette;
-    if (!cleanUrl) return null;
-    return deferredPaletteCache.get(cleanUrl) ?? null;
-  });
-
-  useEffect(() => {
-    if (savedPalette?.background && savedPalette?.text) {
-      setResolved(savedPalette);
-      return;
-    }
-    if (!cleanUrl) {
-      setResolved(null);
-      return;
-    }
-    if (deferredPaletteCache.has(cleanUrl)) {
-      setResolved(deferredPaletteCache.get(cleanUrl) ?? null);
-      return;
-    }
-    let active = true;
-    void loadImagePaletteExtractor()
-      .then(({ extractImagePalette }) => extractImagePalette(cleanUrl))
-      .then((palette) => {
-        deferredPaletteCache.set(cleanUrl, palette);
-        if (active) setResolved(palette);
-      })
-      .catch(() => {
-        if (active) setResolved(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [cleanUrl, savedPalette]);
-
-  return resolved;
-}
+> = {
+  emerald: {
+    ribbonBg:
+      'bg-gradient-to-r from-emerald-600/20 to-emerald-600/10 dark:from-emerald-500/28 dark:to-emerald-500/12',
+    headerText: 'text-emerald-950 dark:text-emerald-200 hover:opacity-85',
+    progressTrack: 'bg-emerald-950/10 dark:bg-emerald-300/10',
+    progressBar: 'bg-emerald-600/60 dark:bg-emerald-300/70',
+  },
+  amber: {
+    ribbonBg:
+      'bg-gradient-to-l from-amber-500/22 to-amber-500/10 dark:from-amber-500/28 dark:to-amber-500/12',
+    headerText: 'text-amber-950 dark:text-amber-200 hover:opacity-85',
+    progressTrack: 'bg-amber-950/10 dark:bg-amber-300/10',
+    progressBar: 'bg-amber-600/60 dark:bg-amber-300/70',
+  },
+  rose: {
+    ribbonBg:
+      'bg-gradient-to-r from-rose-600/20 to-rose-600/10 dark:from-rose-500/28 dark:to-rose-500/12',
+    headerText: 'text-rose-950 dark:text-rose-200 hover:opacity-85',
+    progressTrack: 'bg-rose-950/10 dark:bg-rose-300/10',
+    progressBar: 'bg-rose-600/60 dark:bg-rose-300/70',
+  },
+  sky: {
+    ribbonBg:
+      'bg-gradient-to-l from-sky-600/20 to-sky-600/10 dark:from-sky-500/28 dark:to-sky-500/12',
+    headerText: 'text-sky-950 dark:text-sky-200 hover:opacity-85',
+    progressTrack: 'bg-sky-950/10 dark:bg-sky-300/10',
+    progressBar: 'bg-sky-600/60 dark:bg-sky-300/70',
+  },
+};
 
 interface WorkGlassVitrineProps {
   sectionLabel: string;
   slides: VitrineSlide[];
   autoIntervalMs: number;
   catalogLoaded: boolean;
-  fullHeightThumbnail?: boolean;
+  tone: RepeaterTone;
+  bleedEdge: RepeaterBleedEdge;
   onOpenSection?: () => void;
 }
 
@@ -330,7 +201,8 @@ function WorkGlassVitrine({
   slides,
   autoIntervalMs,
   catalogLoaded,
-  fullHeightThumbnail = false,
+  tone,
+  bleedEdge,
   onOpenSection,
 }: WorkGlassVitrineProps) {
   const prefersReducedMotion = useReducedMotion();
@@ -358,6 +230,20 @@ function WorkGlassVitrine({
     activeThumbnailList.length > 0
       ? activeThumbnailList[activeThumbStep % activeThumbnailList.length]
       : undefined;
+
+  const isPrimarySlidePhoto =
+    Boolean(activeThumbnailUrl) && activeThumbnailUrl === activeThumbnailList[0];
+  const photoPalette = usePoemImagePalette(
+    activeThumbnailUrl,
+    isPrimarySlidePhoto ? activeSlide?.storedPalette : undefined
+  );
+  const dynamicRibbonTheme = useMemo(
+    () =>
+      activeThumbnailUrl
+        ? buildRepeaterRibbonColors(photoPalette, bleedEdge)
+        : null,
+    [activeThumbnailUrl, photoPalette, bleedEdge]
+  );
 
   useEffect(() => {
     setSlideIndex(0);
@@ -389,164 +275,152 @@ function WorkGlassVitrine({
     return () => window.clearInterval(timer);
   }, [activeThumbnailList.length, photoIntervalMs, vitrineActivity.isActive]);
 
-  const paletteSourceUrl = (
-    activeThumbnailUrl ||
-    activeSlide?.paletteImageUrl ||
-    activeSlide?.thumbnailUrl ||
-    ''
-  ).trim();
-  const activeAutoPalette = useDeferredImagePalette(paletteSourceUrl, activeSlide?.imagePalette);
+  const toneConfig = REPEATER_TONE_STYLES[tone];
+  const bleedPositionClass =
+    bleedEdge === 'left'
+      ? '-left-[100vw] -right-[100vw] sm:right-0 sm:rounded-r-lg'
+      : '-left-[100vw] -right-[100vw] sm:-left-3 sm:rounded-l-lg';
 
-  useEffect(() => {
-    const missingUrls: string[] = [];
-    for (const slide of slides) {
-      if (slide.imagePalette?.background) continue;
-      const urls = new Set<string>();
-      const primary = (slide.paletteImageUrl || slide.thumbnailUrl || '').trim();
-      if (primary) urls.add(primary);
-      for (const extra of slide.thumbnailUrls || []) {
-        const trimmed = extra.trim();
-        if (trimmed) urls.add(trimmed);
-      }
-      for (const url of urls) {
-        if (!deferredPaletteCache.has(url)) {
-          missingUrls.push(url);
+  const headerNode = (
+    <div className="relative grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 py-2 sm:py-2.5">
+      <span
+        aria-hidden="true"
+        style={
+          dynamicRibbonTheme
+            ? { backgroundImage: dynamicRibbonTheme.ribbonBackground }
+            : undefined
         }
-      }
-    }
-    if (missingUrls.length === 0) return;
-    let active = true;
-    void loadImagePaletteExtractor()
-      .then(({ extractImagePalette }) => {
-        if (!active) return;
-        for (const url of missingUrls) {
-          void extractImagePalette(url).then((palette) => {
-            deferredPaletteCache.set(url, palette);
-          });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [slides]);
-
-  if (!catalogLoaded && total === 0) {
-    return (
-      <div
-        ref={vitrineRef}
-        aria-label={sectionLabel}
-        className={`flex flex-col justify-center h-[168px] sm:h-[176px] ${VITRINE_GLASS_CARD}`}
-      >
-        <GlassOverlays />
-        <div className="relative z-10 space-y-2.5">
-          <div className="h-3 w-20 rounded bg-pine-dark/10 dark:bg-white/10" />
-          <div className="h-5 w-4/5 rounded bg-pine-dark/12 dark:bg-white/14" />
-          <div className="h-10 w-full rounded bg-pine-dark/8 dark:bg-white/[0.08]" />
-        </div>
-      </div>
-    );
-  }
-
-  const hasFullHeightThumb = Boolean(fullHeightThumbnail && activeThumbnailUrl);
-  const hasManualBg = Boolean(activeSlide?.manualBackgroundColor);
-  const activeBgColor =
-    activeSlide?.manualBackgroundColor ||
-    (paletteSourceUrl && activeAutoPalette?.background) ||
-    undefined;
-  const activeBgImage =
-    !hasManualBg && paletteSourceUrl && activeAutoPalette?.secondaryBackground
-      ? `linear-gradient(150deg, ${activeAutoPalette.background} 0%, ${activeAutoPalette.secondaryBackground} 100%)`
-      : undefined;
-  const customTextColor =
-    activeSlide?.manualTextColor ||
-    (!hasManualBg && paletteSourceUrl && activeAutoPalette?.text) ||
-    undefined;
-  const hasCustomSurface = Boolean(activeBgColor || activeBgImage);
-  const activeSurfaceStyle = hasCustomSurface
-    ? {
-        ...(activeBgColor ? { backgroundColor: activeBgColor } : {}),
-        ...(activeBgImage ? { backgroundImage: activeBgImage } : {}),
-      }
-    : undefined;
-  const hasCustomText = Boolean(hasCustomSurface && customTextColor);
-  const rawMeta = activeSlide?.meta;
-  const renderedMeta: ReactNode =
-    typeof rawMeta === 'function' ? rawMeta(hasCustomText) : rawMeta;
-  const rawTitleBadge = activeSlide?.titleBadge;
-  const renderedTitleBadge: ReactNode =
-    typeof rawTitleBadge === 'function' ? rawTitleBadge(hasCustomText, customTextColor) : rawTitleBadge;
-
-  const fadeEase = [0.45, 0, 0.55, 1] as const;
-  const fadeDuration = prefersReducedMotion ? 0.2 : 1.35;
-
-  return (
-    <div
-      ref={vitrineRef}
-      aria-label={sectionLabel}
-      onMouseMove={handleSpotlightMove}
-      className={`${VITRINE_GLASS_BASE} ${
-        vitrineActivity.isActive ? '' : 'vitrine-paused '
-      }h-[168px] sm:h-[176px] flex flex-col justify-center`}
-    >
-      {/* Smoothly crossfaded adaptive palette background */}
-      <AnimatePresence initial={false} mode="sync">
-        {hasCustomSurface && (
-          <m.div
-            key={`bg-${activeBgColor || ''}-${activeBgImage || ''}`}
-            aria-hidden="true"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: fadeDuration, ease: fadeEase }}
-            style={activeSurfaceStyle}
-            className="pointer-events-none absolute inset-0 z-0 will-change-[opacity]"
-          />
-        )}
-      </AnimatePresence>
-
-      <GlassOverlays />
-
-      {/* Stationary Subtle Section Navigation Cue */}
-      <div
-        className={`pointer-events-none absolute top-2.5 left-4 sm:top-3 sm:left-5 z-20 flex items-center ${
-          hasFullHeightThumb ? 'right-32 sm:right-40' : 'right-4 sm:right-5'
+        className={`pointer-events-none absolute inset-y-0 transition-[background-image,background-color] duration-500 ${bleedPositionClass} ${
+          dynamicRibbonTheme ? '' : toneConfig.ribbonBg
         }`}
-      >
+      />
+
+      <span aria-hidden="true" className="min-w-0" />
+
+      <div className="relative z-10 justify-self-center min-w-0 max-w-full">
         {onOpenSection ? (
           <button
             type="button"
             onClick={onOpenSection}
             aria-label={`Перейти в розділ «${sectionLabel}»`}
-            style={hasCustomText ? { color: customTextColor } : undefined}
-            className={`pointer-events-auto group/sec inline-flex items-center gap-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] transition-opacity duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver ${
-              hasCustomText
-                ? 'opacity-70 hover:opacity-100'
-                : 'text-ink-subtle dark:text-sandstone hover:text-pine-night dark:hover:text-cream'
+            style={
+              dynamicRibbonTheme ? { color: dynamicRibbonTheme.textColor } : undefined
+            }
+            className={`group/sec inline-flex items-center justify-center gap-1 max-w-full text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] whitespace-nowrap transition-[color,opacity] duration-300 cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver ${
+              dynamicRibbonTheme ? 'hover:opacity-85' : toneConfig.headerText
             }`}
           >
-            <span>{sectionLabel}</span>
+            <span className="truncate">{sectionLabel}</span>
             <ArrowUpRight
-              className="w-2.5 h-2.5 opacity-75 group-hover/sec:translate-x-0.5 group-hover/sec:-translate-y-0.5 transition-transform"
+              className="w-3.5 h-3.5 shrink-0 opacity-80 group-hover/sec:translate-x-0.5 group-hover/sec:-translate-y-0.5 transition-transform"
               strokeWidth={2.1}
               aria-hidden="true"
             />
           </button>
         ) : (
           <span
-            style={hasCustomText ? { color: customTextColor } : undefined}
-            className={`inline-flex items-center text-[10px] font-semibold uppercase tracking-[0.12em] ${
-              hasCustomText ? 'opacity-70' : 'text-ink-subtle dark:text-sandstone'
+            style={
+              dynamicRibbonTheme ? { color: dynamicRibbonTheme.textColor } : undefined
+            }
+            className={`inline-flex items-center justify-center max-w-full text-[11px] sm:text-xs font-semibold uppercase tracking-[0.12em] whitespace-nowrap transition-colors duration-300 ${
+              dynamicRibbonTheme ? '' : toneConfig.headerText
             }`}
           >
-            {sectionLabel}
+            <span className="truncate">{sectionLabel}</span>
           </span>
         )}
       </div>
 
-      {/* Stationary Crossfade Viewport */}
+      <div
+        className={`relative z-10 justify-self-end flex items-center gap-1.5 min-w-0 ${
+          bleedEdge === 'left' ? 'sm:pr-3' : ''
+        }`}
+      >
+        {activeSlide?.topCornerBadge && (
+          <div className="flex items-center gap-1.5 min-w-0">
+            {activeSlide.topCornerBadge}
+          </div>
+        )}
+        {!activeSlide?.topCornerBadge && total > 1 && (
+          <span
+            aria-hidden="true"
+            style={
+              dynamicRibbonTheme ? { color: dynamicRibbonTheme.textColor } : undefined
+            }
+            className={`font-mono text-[10.5px] tabular-nums opacity-70 whitespace-nowrap transition-colors duration-300 ${
+              dynamicRibbonTheme ? '' : toneConfig.headerText
+            }`}
+          >
+            {safeIndex + 1} / {total}
+          </span>
+        )}
+      </div>
+
+      {(total > 1 || activeThumbnailList.length > 1) && vitrineActivity.isActive && (
+        <div
+          aria-hidden="true"
+          style={
+            dynamicRibbonTheme ? { backgroundColor: dynamicRibbonTheme.trackColor } : undefined
+          }
+          className={`pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] overflow-hidden transition-colors duration-300 ${
+            dynamicRibbonTheme ? '' : toneConfig.progressTrack
+          }`}
+        >
+          <m.div
+            key={
+              total > 1
+                ? `progress-${sectionLabel}-${safeIndex}`
+                : `progress-${sectionLabel}-photo-${activeSlidePhotoTick}`
+            }
+            initial={{ scaleX: 0 }}
+            animate={{ scaleX: 1 }}
+            transition={{ duration: (total > 1 ? autoIntervalMs : photoIntervalMs) / 1000, ease: 'linear' }}
+            style={{
+              transformOrigin: 'left',
+              ...(dynamicRibbonTheme ? { backgroundColor: dynamicRibbonTheme.barColor } : {}),
+            }}
+            className={`h-full w-full transition-colors duration-300 ${
+              dynamicRibbonTheme ? '' : toneConfig.progressBar
+            }`}
+          />
+        </div>
+      )}
+    </div>
+  );
+
+  if (!catalogLoaded && total === 0) {
+    return (
+      <div ref={vitrineRef} aria-label={sectionLabel} className="flex flex-col">
+        {headerNode}
+        <div className="pt-3.5 pb-1 space-y-2.5 h-[126px] sm:h-[132px]">
+          <div className="h-5 w-4/5 rounded bg-ink/10 dark:bg-white/12" />
+          <div className="h-3.5 w-2/5 rounded bg-ink/8 dark:bg-white/[0.08]" />
+          <div className="h-9 w-full rounded bg-ink/6 dark:bg-white/[0.06]" />
+        </div>
+      </div>
+    );
+  }
+
+  const rawMeta = activeSlide?.meta;
+  const renderedMeta: ReactNode =
+    typeof rawMeta === 'function' ? rawMeta(false) : rawMeta;
+  const rawTitleBadge = activeSlide?.titleBadge;
+  const renderedTitleBadge: ReactNode =
+    typeof rawTitleBadge === 'function' ? rawTitleBadge(false) : rawTitleBadge;
+
+  const fadeEase = [0.45, 0, 0.55, 1] as const;
+  const fadeDuration = prefersReducedMotion ? 0.2 : 1.15;
+
+  return (
+    <div
+      ref={vitrineRef}
+      aria-label={sectionLabel}
+      className={`${vitrineActivity.isActive ? '' : 'vitrine-paused '}flex flex-col`}
+    >
+      {headerNode}
+
       {activeSlide && (
-        <div className="relative z-10 grid w-full h-full overflow-hidden">
+        <div className="relative z-10 grid w-full h-[126px] sm:h-[132px] overflow-hidden">
           <AnimatePresence initial={false} mode="sync">
             <m.div
               key={`${sectionLabel}-${activeSlide.id}-${safeIndex}`}
@@ -559,33 +433,19 @@ function WorkGlassVitrine({
                 opacity: 0,
                 transition: { duration: fadeDuration, ease: fadeEase },
               }}
-              className="relative col-start-1 row-start-1 flex items-stretch justify-between w-full h-full min-w-0 will-change-[opacity]"
+              className="col-start-1 row-start-1 flex items-start justify-between w-full h-full min-w-0 pt-3 sm:pt-3.5 will-change-[opacity]"
             >
-              {activeSlide.topCornerBadge && (
-                <div
-                  className={`pointer-events-none absolute top-2.5 right-2.5 sm:top-3 sm:right-3 z-20 flex flex-col items-end gap-1 ${
-                    hasFullHeightThumb ? 'max-w-[100px] sm:max-w-[132px]' : 'max-w-[128px] sm:max-w-[160px]'
-                  }`}
-                >
-                  {activeSlide.topCornerBadge}
-                </div>
-              )}
               <button
                 type="button"
                 onClick={activeSlide.onOpen}
-                className={`group flex-1 min-w-0 h-full px-4 pt-7 pb-3.5 sm:px-5 sm:pt-8 sm:pb-4 flex items-center justify-between gap-3 overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver ${
-                  !activeSlide.body && !renderedMeta ? 'text-center justify-center' : 'text-left'
-                }`}
+                className="group/item flex-1 min-w-0 h-full flex items-start justify-between gap-3.5 text-left overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver"
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   {renderedMeta &&
                     activeSlide.metaPosition !== 'below-title' &&
                     activeSlide.metaPosition !== 'bottom' && (
                       <div
-                        style={hasCustomText ? { color: customTextColor } : undefined}
-                        className={`flex items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums ${
-                          hasCustomText ? '' : 'text-ink-muted dark:text-parchment'
-                        } ${
+                        className={`flex items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-ink-muted dark:text-parchment ${
                           activeSlide.smoothScrollBody ? 'flex-nowrap min-w-0 overflow-hidden' : 'flex-wrap'
                         }`}
                       >
@@ -595,27 +455,17 @@ function WorkGlassVitrine({
 
                   {renderedTitleBadge ? (
                     <div className="flex items-center gap-2 min-w-0">
-                      <h3
-                        style={customTextColor ? { color: customTextColor } : undefined}
-                        className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 min-w-0 transition-colors duration-200 ${
-                          customTextColor
-                            ? 'text-base sm:text-[17px] font-semibold group-hover:opacity-80'
-                            : 'text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F2F0EA] group-hover:text-pine dark:group-hover:text-white'
-                        }`}
-                      >
+                      <h3 className="font-serif tracking-[-0.015em] leading-snug line-clamp-1 min-w-0 text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white transition-colors duration-150">
                         {activeSlide.title}
                       </h3>
                       {renderedTitleBadge}
                     </div>
                   ) : (
                     <h3
-                      style={customTextColor ? { color: customTextColor } : undefined}
-                      className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 transition-colors duration-200 ${
+                      className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 transition-colors duration-150 ${
                         !activeSlide.body && !renderedMeta
-                          ? 'text-[15px] sm:text-base font-normal italic text-ink-muted dark:text-parchment group-hover:text-pine-night dark:group-hover:text-cream'
-                          : customTextColor
-                            ? 'text-base sm:text-[17px] font-semibold group-hover:opacity-80'
-                            : 'text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F2F0EA] group-hover:text-pine dark:group-hover:text-white'
+                          ? 'text-[15px] sm:text-base font-normal italic text-ink-muted dark:text-parchment group-hover/item:text-pine-night dark:group-hover/item:text-cream'
+                          : 'text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white'
                       }`}
                     >
                       {activeSlide.title}
@@ -623,12 +473,7 @@ function WorkGlassVitrine({
                   )}
 
                   {renderedMeta && activeSlide.metaPosition === 'below-title' && (
-                    <div
-                      style={hasCustomText ? { color: customTextColor } : undefined}
-                      className={`flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] tabular-nums ${
-                        hasCustomText ? '' : 'text-ink-muted dark:text-parchment'
-                      }`}
-                    >
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] tabular-nums text-ink-muted dark:text-parchment">
                       {renderedMeta}
                     </div>
                   )}
@@ -645,14 +490,10 @@ function WorkGlassVitrine({
                           (lineCount > 2 || activeSlide.body.length > 75);
                         const durationSec = Math.max(10, Math.min(45, lineCount * 2.2));
                         const boxHeightClass = activeSlide.meta
-                          ? 'h-[66px] sm:h-[70px]'
-                          : 'h-[86px] sm:h-[90px]';
-                        const poemTextClass = `text-[13.5px] leading-[1.6] font-serif italic whitespace-pre-wrap ${
-                          customTextColor ? '' : 'text-[#444440] dark:text-parchment'
-                        }`;
-                        const poemTextStyle = customTextColor
-                          ? { color: customTextColor, opacity: 0.9 }
-                          : undefined;
+                          ? 'h-[62px] sm:h-[66px]'
+                          : 'h-[82px] sm:h-[86px]';
+                        const poemTextClass =
+                          'text-[13.5px] leading-[1.6] font-serif italic whitespace-pre-wrap text-[#444440] dark:text-parchment';
 
                         if (!shouldAnimate) {
                           return (
@@ -660,7 +501,7 @@ function WorkGlassVitrine({
                               aria-label={activeSlide.body}
                               className={`relative overflow-hidden ${boxHeightClass}`}
                             >
-                              <div className={poemTextClass} style={poemTextStyle}>
+                              <div className={poemTextClass}>
                                 {activeSlide.body}
                               </div>
                             </div>
@@ -684,13 +525,12 @@ function WorkGlassVitrine({
                                 ['--poem-scroll-duration' as string]: `${durationSec}s`,
                               }}
                             >
-                              <div className={`${poemTextClass} pb-6`} style={poemTextStyle}>
+                              <div className={`${poemTextClass} pb-6`}>
                                 {activeSlide.body}
                               </div>
                               <div
                                 aria-hidden="true"
                                 className={`vitrine-poem-scroll-dup ${poemTextClass} pb-6`}
-                                style={poemTextStyle}
                               >
                                 {activeSlide.body}
                               </div>
@@ -700,11 +540,8 @@ function WorkGlassVitrine({
                       })()
                     ) : (
                       <p
-                        style={customTextColor ? { color: customTextColor, opacity: 0.9 } : undefined}
-                        className={`text-[13px] leading-relaxed ${
-                          activeSlide.metaPosition === 'below-title' ? 'line-clamp-1' : 'line-clamp-2'
-                        } ${
-                          customTextColor ? '' : 'text-[#444440] dark:text-parchment'
+                        className={`text-[13px] leading-relaxed text-[#444440] dark:text-parchment ${
+                          activeSlide.metaPosition === 'below-title' ? 'line-clamp-2' : 'line-clamp-2'
                         } ${
                           activeSlide.preserveLines ? 'font-serif italic whitespace-pre-wrap' : ''
                         }`}
@@ -714,95 +551,42 @@ function WorkGlassVitrine({
                     ))}
 
                   {renderedMeta && activeSlide.metaPosition === 'bottom' && (
-                    <div
-                      style={hasCustomText ? { color: customTextColor } : undefined}
-                      className={`pt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums max-h-[38px] overflow-hidden ${
-                        hasCustomText ? '' : 'text-ink-muted dark:text-parchment'
-                      }`}
-                    >
+                    <div className="pt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums max-h-[38px] overflow-hidden text-ink-muted dark:text-parchment">
                       {renderedMeta}
                     </div>
                   )}
                 </div>
 
-                {activeThumbnailUrl && !fullHeightThumbnail && (
-                  <div className="rounded-xl overflow-hidden shrink-0">
-                    <EditorialImage
-                      src={activeThumbnailUrl}
-                      alt={activeSlide.title}
-                      titleFallback={activeSlide.title}
-                      aspectClassName="w-14 h-14"
-                      className="rounded-xl group-hover:scale-105 transition-transform duration-300"
-                    />
+                {activeThumbnailUrl && (
+                  <div className="relative w-[84px] h-[106px] sm:w-[96px] sm:h-[112px] rounded-lg overflow-hidden shrink-0">
+                    <AnimatePresence initial={false} mode="sync">
+                      <m.div
+                        key={`${sectionLabel}-thumb-${activeSlide.id}-${activeThumbnailUrl}`}
+                        initial={{ opacity: 0 }}
+                        animate={{
+                          opacity: 1,
+                          transition: { duration: fadeDuration, ease: fadeEase },
+                        }}
+                        exit={{
+                          opacity: 0,
+                          transition: { duration: fadeDuration, ease: fadeEase },
+                        }}
+                        className="absolute inset-0 w-full h-full will-change-[opacity]"
+                      >
+                        <EditorialImage
+                          src={activeThumbnailUrl}
+                          alt={activeSlide.title}
+                          titleFallback={activeSlide.title}
+                          aspectClassName="w-full h-full"
+                          className="w-full h-full group-hover/item:scale-105 transition-transform duration-300"
+                        />
+                      </m.div>
+                    </AnimatePresence>
                   </div>
                 )}
               </button>
-
-              {/* Full-Height Edge-to-Edge Thumbnail Column */}
-              {hasFullHeightThumb && activeThumbnailUrl && (
-                <button
-                  type="button"
-                  onClick={activeSlide.onOpen}
-                  aria-label={`Відкрити ${activeSlide.title}`}
-                  className={`group/thumb relative w-28 sm:w-36 shrink-0 self-stretch overflow-hidden cursor-pointer ${
-                    hasCustomSurface ? 'bg-black/10' : 'bg-paper-warm dark:bg-night-card'
-                  }`}
-                >
-                  <AnimatePresence initial={false} mode="sync">
-                    <m.div
-                      key={`${sectionLabel}-thumb-${activeSlide.id}-${activeThumbnailUrl}`}
-                      initial={{ opacity: 0 }}
-                      animate={{
-                        opacity: 1,
-                        transition: { duration: fadeDuration, ease: fadeEase },
-                      }}
-                      exit={{
-                        opacity: 0,
-                        transition: { duration: fadeDuration, ease: fadeEase },
-                      }}
-                      className="absolute inset-0 w-full h-full will-change-[opacity]"
-                    >
-                      <EditorialImage
-                        src={activeThumbnailUrl}
-                        alt={activeSlide.title}
-                        titleFallback={activeSlide.title}
-                        aspectClassName="w-full h-full"
-                        className="w-full h-full group-hover/thumb:scale-105 transition-transform duration-300"
-                      />
-                    </m.div>
-                  </AnimatePresence>
-                </button>
-              )}
             </m.div>
           </AnimatePresence>
-        </div>
-      )}
-
-      {/* Bottom Live Cycle Progress Hairline */}
-      {(total > 1 || activeThumbnailList.length > 1) && vitrineActivity.isActive && (
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[2px] overflow-hidden ${
-            hasCustomSurface ? 'bg-black/10' : 'bg-pine-dark/6 dark:bg-white/[0.06]'
-          }`}
-        >
-          <m.div
-            key={
-              total > 1
-                ? `progress-${sectionLabel}-${safeIndex}`
-                : `progress-${sectionLabel}-photo-${activeSlidePhotoTick}`
-            }
-            initial={{ scaleX: 0 }}
-            animate={{ scaleX: 1 }}
-            transition={{ duration: (total > 1 ? autoIntervalMs : photoIntervalMs) / 1000, ease: 'linear' }}
-            style={{
-              transformOrigin: 'left',
-              ...(hasCustomText ? { backgroundColor: customTextColor, opacity: 0.38 } : {}),
-            }}
-            className={`h-full w-full ${
-              hasCustomText ? '' : 'bg-pine/55 dark:bg-white/35'
-            }`}
-          />
         </div>
       )}
     </div>
@@ -816,11 +600,8 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
   proseTags = [],
   blog,
   products,
-  recentFeedback,
   homeRepeaters,
   catalogLoaded,
-  cartIds,
-  unlockedMap,
   onNavigateSection,
   onOpenPoem,
   onOpenProse,
@@ -828,7 +609,6 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
   onOpenProduct,
   quickActionsNode,
 }: HomeShowcaseSectionProps) {
-  const prefersReducedMotion = useReducedMotion();
   const repeatersConfig = useMemo(
     () => normalizeHomeRepeatersConfig(homeRepeaters),
     [homeRepeaters]
@@ -896,7 +676,6 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
     return list.slice(0, repeatersConfig.blogLimit);
   }, [blog, repeatersConfig.blogMode, repeatersConfig.blogLimit]);
 
-  const [feedbackFilter, setFeedbackFilter] = useState<FeedbackFilter>('all');
   const uniqueVisitors = useCatalogStore((s) => s.uniqueVisitors);
   const todayUniqueVisitors = useCatalogStore((s) => s.todayUniqueVisitors);
   const showVisitorCounter = useCatalogStore((s) => s.homeShell?.showVisitorCounter ?? false);
@@ -925,9 +704,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
         preserveLines: true,
         smoothScrollBody: true,
         ...(p.imageUrl ? { thumbnailUrl: p.imageUrl } : {}),
-        ...(p.imagePalette ? { imagePalette: p.imagePalette } : {}),
-        ...(p.backgroundColor ? { manualBackgroundColor: p.backgroundColor } : {}),
-        ...(p.textColor ? { manualTextColor: p.textColor } : {}),
+        ...(p.imagePalette?.background ? { storedPalette: p.imagePalette } : {}),
         ...(p.ratingCount > 0
           ? {
               titleBadge: (hasCustomText: boolean) => (
@@ -1013,9 +790,6 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
           preserveLines: true,
           smoothScrollBody: true,
           ...(winner.imageUrl ? { thumbnailUrl: winner.imageUrl } : {}),
-          ...(winner.imagePalette ? { imagePalette: winner.imagePalette } : {}),
-          ...(winner.backgroundColor ? { manualBackgroundColor: winner.backgroundColor } : {}),
-          ...(winner.textColor ? { manualTextColor: winner.textColor } : {}),
           ...(winner.ratingCount > 0
             ? {
                 titleBadge: (hasCustomText: boolean) => (
@@ -1180,7 +954,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
         title: `«${w.title}»`,
         body: preserveFormattedText(w.slogan || w.excerpt || w.previewText || ''),
         metaPosition: 'bottom',
-        ...(coverPhoto ? { thumbnailUrl: coverPhoto, paletteImageUrl: coverPhoto } : {}),
+        ...(coverPhoto ? { thumbnailUrl: coverPhoto } : {}),
         ...(moodboardPhotos.length > 1 ? { thumbnailUrls: moodboardPhotos } : {}),
         onOpen: () => {
           trackClick(`home_repeater:prose:${w.id}`, `Головна · Проза: «${w.title}»`, 'content');
@@ -1455,95 +1229,18 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
     });
   }, [highlightedProducts, products.length, repeatersConfig.storeMode, onNavigateSection, onOpenProduct]);
 
-  // Merge recentFeedback + live reviews inside poems, prose, products
-  const mergedFeedback = useMemo(() => {
-    const poemMap = new Map(poems.map((p) => [p.id, p]));
-    const proseMap = new Map(prose.map((w) => [w.id, w]));
-    const productMap = new Map(products.map((p) => [p.id, p]));
-
-    const byKey = new Map<string, HomeFeedbackItem>();
-    const addEntry = (entry: HomeFeedbackItem) => {
-      if (!entry.targetTitle) return;
-      const key = `${entry.targetType}:${entry.targetId}:${entry.id}`;
-      const existing = byKey.get(key);
-      if (!existing || (entry.comment && !existing.comment)) {
-        byKey.set(key, entry);
-      }
-    };
-
-    for (const item of recentFeedback) {
-      addEntry(item);
-    }
-
-    for (const poem of poems) {
-      for (const rev of poem.reviews ?? []) {
-        addEntry({ ...rev, targetTitle: poem.title });
-      }
-    }
-    for (const work of prose) {
-      for (const rev of work.reviews ?? []) {
-        addEntry({ ...rev, targetTitle: work.title });
-      }
-    }
-    for (const prod of products) {
-      for (const rev of prod.reviews ?? []) {
-        addEntry({ ...rev, targetTitle: prod.title });
-      }
-    }
-
-    const list = Array.from(byKey.values()).filter((entry) => {
-      if (entry.targetType === 'poem') return poemMap.has(entry.targetId);
-      if (entry.targetType === 'prose') return proseMap.has(entry.targetId);
-      return productMap.has(entry.targetId);
-    });
-
-    list.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
-    return list;
-  }, [recentFeedback, poems, prose, products]);
-
-  const feedbackCounts = useMemo(
-    () => ({
-      all: mergedFeedback.length,
-      poem: mergedFeedback.filter((i) => i.targetType === 'poem').length,
-      prose: mergedFeedback.filter((i) => i.targetType === 'prose').length,
-      product: mergedFeedback.filter((i) => i.targetType === 'product').length,
-    }),
-    [mergedFeedback]
-  );
-
-  const filteredFeedback = useMemo(() => {
-    if (feedbackFilter === 'all') return mergedFeedback;
-    return mergedFeedback.filter((item) => item.targetType === feedbackFilter);
-  }, [mergedFeedback, feedbackFilter]);
-
-  const FEEDBACK_PAGE_SIZE = 3;
-  const visibleFeedback = filteredFeedback.slice(0, FEEDBACK_PAGE_SIZE);
-
-  const handleOpenFeedbackTarget = useCallback(
-    (item: HomeFeedbackItem) => {
-      trackClick(`home_feedback:${item.targetType}:${item.targetId}`, `Відгук -> «${item.targetTitle}»`, 'content');
-      if (item.targetType === 'poem') {
-        onOpenPoem(item.targetId);
-      } else if (item.targetType === 'prose') {
-        onOpenProse(item.targetId);
-      } else {
-        onOpenProduct(item.targetId);
-      }
-    },
-    [onOpenPoem, onOpenProse, onOpenProduct]
-  );
-
   return (
     <div className="relative z-10 w-full max-w-4xl mx-auto px-4 sm:px-6 pt-5 sm:pt-7 pb-20 sm:pb-24 space-y-6 sm:space-y-8">
-      {/* 1. Four Electronic Glass Vitrines: Вірші · Проза · Блог · Крамниця */}
-      <section aria-label="Електронні вітрини розділів Вірші, Проза, Блог та Крамниця">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+      {/* 1. Four Frameless Repeaters: Вірші · Проза · Блог · Крамниця */}
+      <section aria-label="Ретранслятори розділів Вірші, Проза, Блог та Крамниця">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 md:gap-x-12 gap-y-7 sm:gap-y-9">
           <WorkGlassVitrine
             sectionLabel="Вірші"
             slides={poemSlides}
             autoIntervalMs={8000}
             catalogLoaded={catalogLoaded}
-            fullHeightThumbnail
+            tone="emerald"
+            bleedEdge="left"
             onOpenSection={() => onNavigateSection('poetry')}
           />
 
@@ -1552,7 +1249,8 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
             slides={proseSlides}
             autoIntervalMs={9200}
             catalogLoaded={catalogLoaded}
-            fullHeightThumbnail
+            tone="amber"
+            bleedEdge="right"
             onOpenSection={() => onNavigateSection('prose')}
           />
 
@@ -1561,7 +1259,8 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
             slides={blogSlides}
             autoIntervalMs={10400}
             catalogLoaded={catalogLoaded}
-            fullHeightThumbnail
+            tone="rose"
+            bleedEdge="left"
             onOpenSection={() => onNavigateSection('blog')}
           />
 
@@ -1570,132 +1269,14 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
             slides={storeSlides}
             autoIntervalMs={11600}
             catalogLoaded={catalogLoaded}
-            fullHeightThumbnail
+            tone="sky"
+            bleedEdge="right"
             onOpenSection={() => onNavigateSection('store')}
           />
         </div>
       </section>
 
       {quickActionsNode}
-
-      {/* 3. Fifth Electronic Glass Vitrine: Оцінки та коментарі читачів */}
-      <section
-        aria-label="Скляна вітрина останніх оцінок і коментарів"
-        className="space-y-3"
-      >
-        {!catalogLoaded && mergedFeedback.length === 0 ? (
-          <div className={`${VITRINE_GLASS_CARD} space-y-2.5`}>
-            <GlassOverlays />
-            <div className="relative z-10 divide-y divide-pine-dark/[0.06] dark:divide-white/[0.06]">
-              {[0, 1, 2].map((idx) => (
-                <div key={idx} className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
-                  <div className="w-8 h-8 rounded-full bg-pine-dark/10 dark:bg-white/10 shrink-0" />
-                  <div className="flex-1 space-y-1.5 min-w-0">
-                    <div className="h-3.5 w-44 max-w-full rounded bg-pine-dark/10 dark:bg-white/10" />
-                    <div className="h-3 w-64 max-w-full rounded bg-pine-dark/8 dark:bg-white/[0.07]" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <div
-            onMouseMove={handleSpotlightMove}
-            className={`${VITRINE_GLASS_CARD} space-y-2.5`}
-          >
-            <GlassOverlays />
-
-            {mergedFeedback.length > 0 && (
-              <div className="relative z-10 flex items-center justify-between pb-0.5">
-                <h3 className="font-serif text-[16px] sm:text-[17px] font-semibold text-pine-night dark:text-cream">
-                  Остання активність
-                </h3>
-              </div>
-            )}
-
-            {visibleFeedback.length === 0 ? (
-              <div className="relative z-10 flex items-center justify-center min-h-[76px]">
-                <p className="font-serif text-[15px] sm:text-base font-normal italic text-ink-muted dark:text-parchment text-center">
-                  Тут поки що тиша
-                </p>
-              </div>
-            ) : (
-              <AnimatePresence mode="wait" initial={false}>
-                <m.div
-                  key={feedbackFilter}
-                  initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, x: 10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, x: -10 }}
-                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-                  className="relative z-10 flex flex-col divide-y divide-pine-dark/[0.06] dark:divide-white/[0.06]"
-                >
-                  {visibleFeedback.map((item) => {
-                    const hasComment = Boolean(item.comment && item.comment.trim());
-                    return (
-                      <button
-                        key={`${item.targetType}:${item.targetId}:${item.id}`}
-                        type="button"
-                        onClick={() => handleOpenFeedbackTarget(item)}
-                        className="group/activity w-full text-left flex items-center gap-3 py-2.5 first:pt-1.5 last:pb-1.5 px-2 -mx-2 rounded-xl hover:bg-black/[0.03] dark:hover:bg-white/[0.04] active:scale-[0.995] transition-all duration-150 cursor-pointer"
-                      >
-                        <FeedbackAvatar photoUrl={item.authorPhotoUrl} name={item.authorName} />
-
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-x-1.5 gap-y-0.5 flex-wrap min-w-0">
-                            <span className="text-[13px] font-semibold text-pine-night dark:text-cream truncate max-w-[18ch]">
-                              {item.authorName}
-                            </span>
-                            <UserRankBadges badges={item.authorBadges} size="xs" />
-                            <span
-                              aria-hidden="true"
-                              className="text-ink-subtle dark:text-sandstone text-xs"
-                            >
-                              ·
-                            </span>
-                            <span className="text-xs text-ink-muted dark:text-parchment truncate max-w-[26ch]">
-                              {getFeedbackTargetKindLabel(item.targetType)} «{item.targetTitle}»
-                            </span>
-                            <span className="text-[11px] text-ink-subtle dark:text-sandstone font-mono tabular-nums shrink-0">
-                              · {formatFeedbackDate(item.createdAt)}
-                            </span>
-                          </div>
-
-                          {hasComment && (
-                            <p className="text-[13px] leading-snug text-[#2F2F2C] dark:text-paper-stone line-clamp-1">
-                              {item.comment}
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0 pl-1">
-                          {item.rating !== null && (
-                            <span
-                              aria-label={`Оцінка ${item.rating} з 5`}
-                              className="inline-flex items-center gap-1 font-mono text-xs font-semibold tabular-nums text-pine-night dark:text-cream"
-                            >
-                              <Star
-                                className="w-3.5 h-3.5 fill-[#FACC15] text-[#EAB308]"
-                                strokeWidth={1.75}
-                              />
-                              <span>{item.rating.toFixed(1)}</span>
-                            </span>
-                          )}
-                          <ArrowUpRight
-                            className="w-3.5 h-3.5 text-ink-subtle dark:text-sandstone opacity-55 group-hover/activity:opacity-100 group-hover/activity:translate-x-0.5 group-hover/activity:-translate-y-0.5 transition-all"
-                            strokeWidth={1.85}
-                            aria-hidden="true"
-                          />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </m.div>
-              </AnimatePresence>
-            )}
-
-          </div>
-        )}
-      </section>
 
       {showVisitorCounter && (
         <div className="flex justify-center pt-1">

@@ -4,7 +4,7 @@ import {
   LogIn,
   Menu,
 } from 'lucide-react';
-import { AnimatePresence, m } from 'motion/react';
+import { m } from 'motion/react';
 import {
   lazy,
   memo,
@@ -23,7 +23,6 @@ import type {
 import { trackClick } from '../utils/analytics.ts';
 import { useRadioStore } from '../store/useRadioStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
-import { CosmicHeadphonesIcon } from './CosmicHeadphonesIcon.tsx';
 import { EditorialImage } from './EditorialImage.tsx';
 import type { HeroModalKind } from './HeroActionModals.tsx';
 import { SignatureLogo } from './SignatureLogo.tsx';
@@ -292,15 +291,13 @@ export const HeroSection = memo(function HeroSection({
   onOpenWeeklyMusic,
   onOpenLikedRadio,
   onLogout,
-  hasUnreadReply = false,
-  unreadChatMentionsCount = 0,
+  hasUnreadReply: _hasUnreadReply = false,
+  unreadChatMentionsCount: _unreadChatMentionsCount = 0,
 }: HeroSectionProps) {
   const [activeModal, setActiveModal] = useState<HeroModalKind | null>(null);
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false);
   const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, true>>({});
-  const setLatestGhostMessage = useUiStore((s) => s.setLatestGhostMessage);
   const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
-  const newWeeklyMusicCount = useUiStore((s) => s.newWeeklyMusicCount);
   const radioListenersCount = useRadioStore((s) => s.radioListenersCount);
 
   const galleryPhotos = useMemo(() => {
@@ -402,234 +399,19 @@ export const HeroSection = memo(function HeroSection({
     <section
       className="hero-pine-bg w-full relative flex-1 flex flex-col justify-between overflow-hidden text-pine-night dark:text-cream transition-colors duration-200"
     >
-      {/* Top Utility Strip with Auth Button (left) and Radio & Settings Burger Menu (right) */}
+      {/* Top Utility Strip with Auth Button or Minimized Logo (left) and Settings Burger Menu (right) */}
       <header className="relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 flex flex-col items-end gap-2">
-        <div className="w-full flex items-center justify-between gap-1.5 sm:gap-2 min-w-0">
-          <div
-            className="inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl gap-1 min-w-0"
-            role="group"
-            aria-label={guestUser ? 'Радіо, підбірки та чат' : 'Акаунт гостя'}
-          >
-
-
-            {guestUser && onOpenWeeklyMusic && (
-              <button
-                type="button"
-                onClick={() => {
-                  trackClick('header:weekly_music', 'Кнопка музичних підбірок', 'section');
-                  onOpenWeeklyMusic();
-                }}
-                aria-label={
-                  newWeeklyMusicCount > 0
-                    ? `Щомісячні підбірки музики — нових: ${newWeeklyMusicCount}`
-                    : 'Щомісячні підбірки музики'
-                }
-                title={
-                  newWeeklyMusicCount > 0
-                    ? `Щомісячні підбірки музики (нових: ${newWeeklyMusicCount})`
-                    : 'Щомісячні підбірки музики'
-                }
-                className="group relative overflow-hidden touch-surface inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-lg bg-[linear-gradient(135deg,#180812_0%,#2A0E22_50%,#351326_100%)] text-[#FBCFE8] shadow-[0_6px_16px_-6px_rgba(24,8,18,0.82),0_0_14px_-4px_rgba(244,63,94,0.38),inset_0_1px_0_rgba(255,255,255,0.18)] hover:shadow-[0_8px_20px_-6px_rgba(24,8,18,0.92),0_0_20px_-2px_rgba(236,72,153,0.55),inset_0_1px_0_rgba(255,255,255,0.28)] hover:scale-105 active:scale-[0.94] transition-all duration-200 shrink-0 cursor-pointer"
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    background: 'radial-gradient(circle, rgba(244, 63, 94, 0.38) 0%, transparent 72%)',
-                  }}
-                  className="pointer-events-none absolute -left-2 -top-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-                />
-                <span
-                  aria-hidden="true"
-                  style={{
-                    background: 'radial-gradient(circle, rgba(217, 70, 239, 0.3) 0%, transparent 72%)',
-                  }}
-                  className="pointer-events-none absolute -right-2 -bottom-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-                />
-
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 40 40"
-                  fill="none"
-                  className="pointer-events-none absolute inset-0 w-full h-full opacity-80 group-hover:opacity-100 transition-opacity duration-300"
-                >
-                  <circle cx="8" cy="9" r="0.65" fill="#FCE7F3" opacity="0.8" />
-                  <circle cx="32" cy="8" r="0.8" fill="#FDE68A" opacity="0.85" className="animate-pulse" />
-                  <circle cx="10" cy="31" r="0.6" fill="#F9A8D4" opacity="0.65" />
-                  <circle cx="31" cy="32" r="0.7" fill="#F472B6" opacity="0.7" />
-                </svg>
-
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out bg-gradient-to-r from-transparent via-white/15 to-transparent"
-                />
-
-                <CosmicHeadphonesIcon className="relative z-10 w-[18px] h-[18px] transition-transform duration-300 group-hover:rotate-6 group-hover:scale-110" />
-
-                <AnimatePresence>
-                  {newWeeklyMusicCount > 0 && (
-                    <m.span
-                      key="weekly-music-new-indicator"
-                      initial={{ scale: 0.5, opacity: 0 }}
-                      animate={{ scale: 1, opacity: 1 }}
-                      exit={{ scale: 0.5, opacity: 0 }}
-                      transition={{ duration: 0.16, ease: 'easeOut' }}
-                      aria-label="Нові підбірки музики"
-                      className="pointer-events-none absolute top-1.5 right-1.5 z-20 inline-flex items-center justify-center"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="relative z-10 w-2 h-2 rounded-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.65)] ring-1 ring-paper-sand dark:ring-night-card"
-                      />
-                    </m.span>
-                  )}
-                </AnimatePresence>
-              </button>
-            )}
-
-          {guestUser && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  trackClick('header:chat', 'Кнопка глобального чату', 'section');
-                  setLatestGhostMessage(null);
-                  onOpenChat();
-                }}
-                aria-label={
-                  unreadChatMentionsCount > 0
-                    ? `Глобальний чат (${unreadChatMentionsCount} згадок)`
-                    : hasUnreadReply
-                      ? "Глобальний чат (є нові відповіді)"
-                      : "Глобальний чат спільноти"
-                }
-                title={
-                  unreadChatMentionsCount > 0
-                    ? `Вас згадали у чаті (${unreadChatMentionsCount})!`
-                    : hasUnreadReply
-                      ? "Є нова відповідь на ваш допис у чаті!"
-                      : "Глобальний чат"
-                }
-                className={`group relative overflow-hidden touch-surface inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-lg transition-all duration-200 shrink-0 cursor-pointer ${
-                  hasUnreadReply || unreadChatMentionsCount > 0
-                    ? "bg-[linear-gradient(135deg,#3A1F04_0%,#4A2806_50%,#261502_100%)] text-[#FCD34D] shadow-[0_6px_20px_-4px_rgba(245,158,11,0.5),0_0_18px_-2px_rgba(251,191,36,0.5),inset_0_1px_0_rgba(255,255,255,0.25)] hover:scale-105 active:scale-[0.94]"
-                    : "bg-[linear-gradient(135deg,#061816_0%,#0B2825_50%,#0D2335_100%)] text-[#A7F3D0] shadow-[0_6px_16px_-6px_rgba(6,24,22,0.8),0_0_14px_-4px_rgba(45,212,191,0.38),inset_0_1px_0_rgba(255,255,255,0.18)] hover:shadow-[0_8px_20px_-6px_rgba(6,24,22,0.9),0_0_20px_-2px_rgba(52,211,153,0.55),inset_0_1px_0_rgba(255,255,255,0.28)] hover:scale-105 active:scale-[0.94]"
-                }`}
-              >
-                {hasUnreadReply || unreadChatMentionsCount > 0 ? (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        background: 'radial-gradient(circle, rgba(245, 158, 11, 0.45) 0%, transparent 72%)',
-                      }}
-                      className="pointer-events-none absolute -left-2 -top-2 w-9 h-9 rounded-full motion-safe:animate-pulse"
-                    />
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        background: 'radial-gradient(circle, rgba(217, 119, 6, 0.38) 0%, transparent 72%)',
-                      }}
-                      className="pointer-events-none absolute -right-2 -bottom-2 w-9 h-9 rounded-full"
-                    />
-                    {unreadChatMentionsCount === 0 && (
-                      <>
-                        <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-[#F59E0B] ring-2 ring-[#261502] animate-ping" />
-                        <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-[#FCD34D] ring-2 ring-[#261502]" />
-                      </>
-                    )}
-
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={1.8}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      className="relative z-10 w-[18px] h-[18px] text-[#FCD34D] transition-transform duration-300 group-hover:scale-110"
-                    >
-                      <path
-                        d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
-                        className="fill-[#F59E0B]/25"
-                      />
-                      <path d="M9 10h6" />
-                      <path d="M9 13.5h3.5" />
-                      <path d="M14 6l3 3-3 3" stroke="#FCD34D" strokeWidth={2} />
-                    </svg>
-                  </>
-                ) : (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        background: 'radial-gradient(circle, rgba(16, 185, 129, 0.36) 0%, transparent 72%)',
-                      }}
-                      className="pointer-events-none absolute -left-2 -top-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-                    />
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        background: 'radial-gradient(circle, rgba(6, 182, 212, 0.3) 0%, transparent 72%)',
-                      }}
-                      className="pointer-events-none absolute -right-2 -bottom-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-                    />
-
-                    <svg
-                      aria-hidden="true"
-                      viewBox="0 0 40 40"
-                      fill="none"
-                      className="pointer-events-none absolute inset-0 w-full h-full opacity-80 group-hover:opacity-100 transition-opacity duration-300"
-                    >
-                      <circle cx="8" cy="9" r="0.65" fill="#CCFBF1" opacity="0.8" />
-                      <circle cx="32" cy="9" r="0.75" fill="#6EE7B7" opacity="0.85" className="animate-pulse" />
-                      <circle cx="9" cy="31" r="0.6" fill="#5EEAD4" opacity="0.65" />
-                      <circle cx="31" cy="31" r="0.65" fill="#67E8F9" opacity="0.75" />
-                    </svg>
-
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out bg-gradient-to-r from-transparent via-white/15 to-transparent"
-                    />
-
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={1.6}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      className="relative z-10 w-[18px] h-[18px] transition-transform duration-300 group-hover:rotate-6 group-hover:scale-110"
-                    >
-                      <path
-                        d="M15.5 4.75h2.25A2.25 2.25 0 0 1 20 7v5.5a2.25 2.25 0 0 1-2.25 2.25H16.5v2.75l-2.6-2.25"
-                        stroke="#67E8F9"
-                        className="fill-[#06B6D4]/20"
-                      />
-                      <path
-                        d="M4 6.75A2.25 2.25 0 0 1 6.25 4.5h8A2.25 2.25 0 0 1 16.5 6.75v5.5a2.25 2.25 0 0 1-2.25 2.25H9l-3.25 2.75V14.5H6.25A2.25 2.25 0 0 1 4 12.25v-5.5Z"
-                        className="fill-[#10B981]/28"
-                      />
-                      <circle cx="7.75" cy="9.5" r="0.8" fill="#ECFDF5" stroke="none" />
-                      <circle cx="10.25" cy="9.5" r="0.8" fill="#ECFDF5" stroke="none" />
-                      <circle cx="12.75" cy="9.5" r="0.8" fill="#ECFDF5" stroke="none" />
-                    </svg>
-                  </>
-                )}
-              </button>
-
-              {unreadChatMentionsCount > 0 && (
-                <span
-                  aria-label={`${unreadChatMentionsCount} непрочитаних згадок у чаті`}
-                  className="pointer-events-none absolute -top-1.5 -right-1.5 z-20 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-[#261502] text-[10px] font-bold leading-none inline-flex items-center justify-center ring-2 ring-paper dark:ring-night-ink shadow-[0_2px_8px_rgba(245,158,11,0.55)] font-mono tabular-nums"
-                >
-                  {unreadChatMentionsCount > 99 ? '99+' : unreadChatMentionsCount}
-                </span>
-              )}
-            </div>
-          )}
-
-            {!guestUser && (
+        <div
+          className={`w-full flex items-center ${
+            !guestUser || homeCommunityHubEnabled ? 'justify-between' : 'justify-end'
+          } gap-2 sm:gap-3 min-w-0`}
+        >
+          {!guestUser ? (
+            <div
+              className="inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl gap-1 min-w-0"
+              role="group"
+              aria-label="Акаунт гостя"
+            >
               <button
                 type="button"
                 onClick={onOpenAuthModal}
@@ -640,8 +422,27 @@ export const HeroSection = memo(function HeroSection({
                 <LogIn className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
                 <span>Увійти</span>
               </button>
-            )}
-          </div>
+            </div>
+          ) : (
+            homeCommunityHubEnabled && (
+              <m.h1
+                initial={{ opacity: 0, scale: 1.12, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                className="shrink-0 min-w-0 flex items-center origin-left"
+              >
+                <button
+                  type="button"
+                  onClick={handleColophonTap}
+                  aria-label="Андрій Даньків"
+                  className="inline-flex items-center py-0.5 rounded-lg focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-cream cursor-default select-none"
+                >
+                  <span className="sr-only">Андрій Даньків</span>
+                  <SignatureLogo compact />
+                </button>
+              </m.h1>
+            )
+          )}
 
           <Suspense fallback={utilityDropdownFallback}>
             <TopUtilityDropdown
