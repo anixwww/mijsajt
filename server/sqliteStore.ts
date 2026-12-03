@@ -295,6 +295,7 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       songs: Array.isArray(rawStore?.songs) ? rawStore.songs : [],
       songLikes:
         rawStore?.songLikes && typeof rawStore.songLikes === 'object' ? rawStore.songLikes : {},
+      songCollections: Array.isArray(rawStore?.songCollections) ? rawStore.songCollections : [],
       analytics: rawStore?.analytics ?? {
         totalSessions: 0,
         seenSessionIds: [],
@@ -380,6 +381,7 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
           return {
             songs: Array.isArray(dbObj.songs) ? dbObj.songs : [],
             songLikes: dbObj.songLikes && typeof dbObj.songLikes === 'object' ? dbObj.songLikes : {},
+            songCollections: Array.isArray(dbObj.songCollections) ? dbObj.songCollections : [],
           };
         case 'analytics':
           return { analytics: dbObj.analytics };
@@ -538,11 +540,13 @@ export function loadSiteDatabaseFromSqlite(): SiteDatabase {
     merged.songLikes && typeof merged.songLikes === 'object' && !Array.isArray(merged.songLikes)
       ? (merged.songLikes as Record<string, string[]>)
       : {};
+  const loadedSongCollections = Array.isArray(merged.songCollections) ? merged.songCollections : [];
   return {
     ...base,
     ...merged,
     songs: loadedSongs,
     songLikes: loadedSongLikes,
+    songCollections: loadedSongCollections,
     orders,
   } as SiteDatabase;
 }
@@ -630,6 +634,7 @@ function getSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown {
       return {
         songs: Array.isArray(dbObj.songs) ? dbObj.songs : [],
         songLikes: dbObj.songLikes && typeof dbObj.songLikes === 'object' ? dbObj.songLikes : {},
+        songCollections: Array.isArray(dbObj.songCollections) ? dbObj.songCollections : [],
       };
     case 'analytics':
       return { analytics: dbObj.analytics };
@@ -746,91 +751,6 @@ export function saveSiteDatabaseToSqlite(
   }
 }
 
-// Payment sessions storage helpers in SQLite
-export interface SqlitePaymentSession {
-  sessionId: string;
-  nonce: string;
-  privateKeyEnc: string;
-  kind: 'store' | 'prose';
-  expectedItemIdsJson: string;
-  expectedAmountUah: number;
-  authorizedDiscountUid?: string;
-  telegramDiscountTgId?: number;
-  expiresAtMs: number;
-  consumed: number;
-  createdAtMs: number;
-}
-
-export function savePaymentSessionToSqlite(session: {
-  sessionId: string;
-  nonce: string;
-  privateKeyEnc: string;
-  kind: 'store' | 'prose';
-  expectedItemIds: string[];
-  expectedAmountUah: number;
-  authorizedDiscountUid?: string;
-  telegramDiscountTgId?: number;
-  expiresAtMs: number;
-  consumed: boolean;
-}): void {
-  const db = getSqliteDb();
-  const stmt = db.prepare(`
-    INSERT OR REPLACE INTO payment_sessions (
-      session_id, nonce, private_key_enc, kind, expected_item_ids_json, expected_amount_uah,
-      authorized_discount_uid, telegram_discount_tg_id, expires_at_ms, consumed, created_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  stmt.run(
-    session.sessionId,
-    session.nonce,
-    session.privateKeyEnc,
-    session.kind,
-    JSON.stringify(session.expectedItemIds),
-    session.expectedAmountUah,
-    session.authorizedDiscountUid || null,
-    session.telegramDiscountTgId || null,
-    session.expiresAtMs,
-    session.consumed ? 1 : 0,
-    Date.now()
-  );
-}
-
-export function getAndConsumePaymentSessionFromSqlite(sessionId: string): SqlitePaymentSession | null {
-  const db = getSqliteDb();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const stmt = db.prepare('SELECT * FROM payment_sessions WHERE session_id = ?');
-    const row = stmt.get(sessionId) as any;
-    if (!row) {
-      db.exec('ROLLBACK');
-      return null;
-    }
-    if (row.consumed === 1 || row.expiresAtMs <= Date.now()) {
-      db.exec('ROLLBACK');
-      return null;
-    }
-    const updateStmt = db.prepare('UPDATE payment_sessions SET consumed = 1 WHERE session_id = ?');
-    updateStmt.run(sessionId);
-    db.exec('COMMIT');
-    return {
-      sessionId: row.session_id,
-      nonce: row.nonce,
-      privateKeyEnc: row.private_key_enc,
-      kind: row.kind,
-      expectedItemIdsJson: row.expected_item_ids_json,
-      expectedAmountUah: row.expected_amount_uah,
-      authorizedDiscountUid: row.authorized_discount_uid || undefined,
-      telegramDiscountTgId: row.telegram_discount_tg_id || undefined,
-      expiresAtMs: row.expiresAtMs,
-      consumed: 1,
-      createdAtMs: row.created_at_ms,
-    };
-  } catch {
-    db.exec('ROLLBACK');
-    return null;
-  }
-}
-
 export function purgeExpiredPaymentSessionsSqlite(): void {
   const db = getSqliteDb();
   const stmt = db.prepare('DELETE FROM payment_sessions WHERE expires_at_ms <= ? OR consumed = 1');
@@ -881,30 +801,6 @@ export function upsertMonobankInvoiceSqlite(inv: SqliteMonobankInvoice): void {
     inv.expiresAtMs,
     Date.now()
   );
-}
-
-export function getMonobankInvoiceSqlite(invoiceId: string): SqliteMonobankInvoice | null {
-  const db = getSqliteDb();
-  const stmt = db.prepare('SELECT * FROM monobank_invoices WHERE invoice_id = ?');
-  const row = stmt.get(invoiceId) as any;
-  if (!row) return null;
-  return {
-    invoiceId: row.invoice_id,
-    kind: row.kind,
-    orderCode: row.order_code,
-    proseId: row.prose_id || undefined,
-    productIds: row.product_ids_json ? JSON.parse(row.product_ids_json) : undefined,
-    amountUah: row.amount_uah,
-    buyerName: row.buyer_name,
-    buyerEmail: row.buyer_email,
-    shipping: row.shipping_json ? JSON.parse(row.shipping_json) : undefined,
-    guestUid: row.guest_uid || undefined,
-    status: row.status,
-    failureReason: row.failure_reason || undefined,
-    finalizedOrderCode: row.finalized_order_code || undefined,
-    createdAtMs: row.created_at_ms,
-    expiresAtMs: row.expires_at_ms,
-  };
 }
 
 export function listMonobankInvoicesSqlite(): SqliteMonobankInvoice[] {

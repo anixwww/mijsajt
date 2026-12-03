@@ -91,12 +91,6 @@ export function createEmptyAnalytics(): SiteAnalyticsData {
   };
 }
 
-const BUILTIN_IMAGE_EXT_RE = /^(\/src\/assets\/images\/[a-z0-9_]+_179502567\d+)\.jpg$/i;
-
-export function normalizeBuiltInImageUrl(url: string): string {
-  return url.replace(BUILTIN_IMAGE_EXT_RE, '$1.webp');
-}
-
 let cachedDb: SiteDatabase | null = null;
 let catalogRevision = 1;
 export let visitorIpSet: Set<string> = new Set();

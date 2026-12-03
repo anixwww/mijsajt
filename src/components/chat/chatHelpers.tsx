@@ -10,7 +10,7 @@ import {
   Star,
   User,
 } from 'lucide-react';
-import type { ChatAttachmentType, ChatSystemNewsKind, GlobalChatMessage } from '../../types.ts';
+import type { ChatSystemNewsKind, GlobalChatMessage } from '../../types.ts';
 
 export const EDIT_WINDOW_MS = 5 * 60 * 1000;
 export const GROUP_WINDOW_MS = 5 * 60 * 1000;
@@ -177,20 +177,6 @@ export function renderHighlightedText(
     }
     return <span key={`p-${idx}`}>{renderSearchMarks(part, `p-${idx}`)}</span>;
   });
-}
-
-export function AttachmentBadgeIcon({ type }: { type: ChatAttachmentType }) {
-  if (type === 'poem') return <BookOpen className="w-4 h-4 shrink-0 text-amber-500 dark:text-amber-300" />;
-  if (type === 'prose') return <FileText className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-300" />;
-  if (type === 'product') return <ShoppingBag className="w-4 h-4 shrink-0 text-violet-600 dark:text-violet-300" />;
-  return <Sparkles className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-300" />;
-}
-
-export function getAttachmentTypeLabel(type: ChatAttachmentType): string {
-  if (type === 'poem') return 'Вірш';
-  if (type === 'prose') return 'Проза';
-  if (type === 'product') return 'Крамниця';
-  return 'Допис';
 }
 
 export function SystemNewsIcon({

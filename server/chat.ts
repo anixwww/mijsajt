@@ -52,7 +52,7 @@ export const MAX_STORED_CHAT_MESSAGES = 1000;
 export const DEFAULT_CHAT_PAGE_LIMIT = 100;
 export const SYSTEM_NEWS_AUTHOR_UID = 'system_news';
 export const SYSTEM_NEWS_AUTHOR_NAME = 'Новини сайту';
-const VALID_ATTACHMENT_TYPES = new Set<ChatAttachmentType>(['poem', 'prose', 'product', 'blog']);
+const VALID_ATTACHMENT_TYPES = new Set<ChatAttachmentType>(['poem', 'prose', 'product', 'blog', 'song']);
 const VALID_REACTION_SET = new Set<string>(CHAT_REACTION_EMOJIS);
 
 interface ChatClientMeta {
@@ -387,6 +387,20 @@ export function resolveChatAttachment(
       id: post.id,
       title: post.title.slice(0, 160),
       subtitle: (post.category || 'Авторське кіно').slice(0, 100),
+    };
+  }
+
+  if (type === 'song') {
+    const song = (db.songs || []).find((s) => s.id === id);
+    if (!song) return undefined;
+    return {
+      type: 'song',
+      id: song.id,
+      title: song.title.slice(0, 160),
+      subtitle: song.artist.slice(0, 100),
+      soundcloudUrl: song.soundcloudUrl,
+      embedTargetUrl: song.embedTargetUrl || song.soundcloudUrl,
+      ...(song.artworkUrl ? { artworkUrl: song.artworkUrl } : {}),
     };
   }
 

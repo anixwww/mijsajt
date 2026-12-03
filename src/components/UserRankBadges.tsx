@@ -97,7 +97,7 @@ export function UserRankBadges({
 
   return (
     <span
-      className={`inline-flex items-center flex-wrap ${
+      className={`inline-flex items-center leading-none flex-wrap ${
         isProfileSize ? 'gap-3' : 'gap-1.5'
       } ${className}`}
     >
@@ -107,24 +107,24 @@ export function UserRankBadges({
           <span
             title={tier.title}
             aria-label={tier.title}
-            className={`inline-flex items-center font-medium tracking-tight select-none shrink-0 ${
+            className={`inline-flex items-center font-medium tracking-tight select-none shrink-0 leading-none ${
               isProfileSize
-                ? 'gap-1 text-xs leading-none'
-                : 'gap-0.5 text-[10.5px] leading-none'
+                ? 'gap-1 text-xs'
+                : 'gap-0.5 text-[11px]'
             } ${tier.text}`}
           >
             {badges.activityRank === 1 ? (
               <Crown
-                className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} shrink-0 ${tier.icon}`}
+                className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0 ${tier.icon}`}
                 strokeWidth={1.85}
               />
             ) : (
               <Flame
-                className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} shrink-0 ${tier.icon}`}
+                className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0 ${tier.icon}`}
                 strokeWidth={1.85}
               />
             )}
-            <span className="tabular-nums">
+            <span className="tabular-nums leading-none">
               {isProfileSize ? tier.label : `#${badges.activityRank}`}
             </span>
           </span>
@@ -137,17 +137,17 @@ export function UserRankBadges({
           <span
             title={tier.title}
             aria-label={tier.title}
-            className={`inline-flex items-center font-medium tracking-tight select-none shrink-0 ${
+            className={`inline-flex items-center font-medium tracking-tight select-none shrink-0 leading-none ${
               isProfileSize
-                ? 'gap-1 text-xs leading-none'
-                : 'gap-0.5 text-[10.5px] leading-none'
+                ? 'gap-1 text-xs'
+                : 'gap-0.5 text-[11px]'
             } ${tier.text}`}
           >
             <Heart
-              className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} shrink-0 ${tier.icon}`}
+              className={`${isProfileSize ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0 ${tier.icon}`}
               strokeWidth={1.85}
             />
-            <span className="tabular-nums">
+            <span className="tabular-nums leading-none">
               {isProfileSize ? tier.label : `#${badges.donorRank}`}
             </span>
           </span>

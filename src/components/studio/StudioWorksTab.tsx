@@ -13,14 +13,12 @@ import { StudioProseSubmissionsPanel } from './StudioProseSubmissionsPanel.tsx';
 import type { GetAuthHeadersFn } from './studioShared.ts';
 import { StudioWorksListTab } from './StudioWorksListTab.tsx';
 import {
-  POEM_THEME_PRESETS,
-  type PoemThemePreset,
   type UploadedProsePdfMeta,
   type WorksSubTab,
 } from './studioWorksHelpers.ts';
 import { useStudioCompose } from './useStudioCompose.ts';
 
-export { POEM_THEME_PRESETS, type PoemThemePreset, type WorksSubTab };
+export type { WorksSubTab };
 
 const StudioWorksComposeTab = lazy(() => import('./StudioWorksComposeTab.tsx'));
 const StudioWorksSettingsTab = lazy(() => import('./StudioWorksSettingsTab.tsx'));

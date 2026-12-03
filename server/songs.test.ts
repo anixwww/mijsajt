@@ -383,6 +383,15 @@ test('Songs API: resolve, strict server validation, dedupe, cursor sorting, idem
     const songThree = addMoreJson.songs.find((s) => s.soundcloudUrl.includes('track-three'))!;
     assert.ok(songThree);
 
+    // Multi-song batch (2 added) should NOT attach single-song player metadata, while 1-song batch SHOULD
+    const songNewsMessages = db.chatMessages.filter((m) => m.systemKind === 'new_song');
+    assert.strictEqual(songNewsMessages.length, 2);
+    assert.strictEqual(songNewsMessages[0].attachment, undefined);
+    assert.ok(songNewsMessages[1].attachment);
+    assert.strictEqual(songNewsMessages[1].attachment?.type, 'song');
+    assert.strictEqual(songNewsMessages[1].attachment?.id, songThree.id);
+    assert.strictEqual(songNewsMessages[1].attachment?.soundcloudUrl, songThree.soundcloudUrl);
+
     // Ensure SQLite persistence & NO Firestore cloud sync slice triggered
     assert.deepStrictEqual(consumePendingCloudSyncSlices(), []);
     saveDatabase(db, { flushDelayMs: 0, slices: ['songs'], bumpCatalogRevision: false });
@@ -573,6 +582,328 @@ test('Songs API: resolve, strict server validation, dedupe, cursor sorting, idem
     assert.strictEqual(deleteRes.status, 200);
     assert.strictEqual(db.songs.some((s) => s.id === songTwo.id), false);
     assert.strictEqual(db.songLikes[songTwo.id], undefined, 'Deleting song must clean songLikes');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevAdminEmails === undefined) {
+      delete process.env.ADMIN_EMAILS;
+    } else {
+      process.env.ADMIN_EMAILS = prevAdminEmails;
+    }
+    cloudSyncState.publicHydrated = prevPublicHydrated;
+    cloudSyncState.adminSecretsHydrated = prevAdminSecretsHydrated;
+
+    const restored = JSON.parse(savedSnapshot) as typeof db;
+    Object.assign(db, restored);
+    saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: [...ALL_DB_SLICES], ordersDirty: true });
+    resetSongsResponseCache();
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Song Collections API: auth guards, photo/track validation, catalog enrichment, ETag, SQLite persistence, and edit/delete', async () => {
+  const projectId = readFirebaseProjectId();
+  const prevAdminEmails = process.env.ADMIN_EMAILS;
+  const adminEmail = 'collections-admin@example.com';
+  process.env.ADMIN_EMAILS = adminEmail;
+
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const kid = `cols-kid-${Date.now()}`;
+  const adminToken = createSignedFirebaseIdToken({
+    privateKey,
+    kid,
+    projectId,
+    uid: 'cols-admin-fb-uid',
+    email: adminEmail,
+  });
+  const nonAdminToken = createSignedFirebaseIdToken({
+    privateKey,
+    kid,
+    projectId,
+    uid: 'cols-non-admin-fb-uid',
+    email: 'listener@example.com',
+  });
+
+  const prevPublicHydrated = cloudSyncState.publicHydrated;
+  const prevAdminSecretsHydrated = cloudSyncState.adminSecretsHydrated;
+  cloudSyncState.publicHydrated = true;
+  cloudSyncState.adminSecretsHydrated = true;
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.startsWith('https://www.googleapis.com/robot/v1/metadata/x509/')) {
+      return new Response(JSON.stringify({ [kid]: publicKeyPem }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'cache-control': 'max-age=3600' },
+      });
+    }
+
+    if (url.startsWith('https://soundcloud.com/oembed')) {
+      const target = new URL(url).searchParams.get('url') || '';
+      if (target.includes('artist/track-one')) {
+        return new Response(
+          JSON.stringify({
+            title: 'Перший трек',
+            author_name: 'Автор Один',
+            thumbnail_url: 'https://i1.sndcdn.com/artworks-c1-large.jpg',
+            html: '<iframe src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/501"></iframe>',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (target.includes('artist/track-extra')) {
+        return new Response(
+          JSON.stringify({
+            title: 'Додатковий трек',
+            author_name: 'Автор Додатковий',
+            thumbnail_url: 'https://i1.sndcdn.com/artworks-extra-large.jpg',
+            html: '<iframe src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/502"></iframe>',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    }
+
+    if (url === 'https://soundcloud.com/') {
+      return new Response('<html><body></body></html>', { status: 200 });
+    }
+
+    return originalFetch(input as RequestInfo, init);
+  }) as typeof fetch;
+
+  const app = express();
+  registerAuthorMiddlewareAndRawRoutes(app);
+  app.use(express.json({ limit: '100kb' }));
+  registerAuthorRoutes(app);
+  registerSongsRoutes(app);
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  const db = ensureDatabase();
+  const savedSnapshot = JSON.stringify(db);
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    db.guestAccounts = [
+      {
+        uid: 'col_guest_1',
+        displayName: 'Слухач Підбірок',
+        email: 'colguest@example.com',
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    db.songs = [
+      {
+        id: 'catalog_song_1',
+        title: 'Перший трек',
+        artist: 'Автор Один',
+        soundcloudUrl: 'https://soundcloud.com/artist/track-one',
+        embedTargetUrl: 'https://api.soundcloud.com/tracks/501',
+        addedAt: new Date().toISOString(),
+      },
+    ];
+    db.songLikes = {
+      catalog_song_1: ['col_guest_1'],
+    };
+    db.songCollections = [];
+    saveDatabase(db, { flushDelayMs: 0, slices: ['songs', 'community'], bumpCatalogRevision: false });
+    consumePendingCloudSyncSlices();
+    resetSongsResponseCache();
+
+    const guestToken = issueGuestSessionToken(db.guestAccounts[0], 'google');
+
+    // 1. Auth guards on admin collection routes
+    const anonCreate = await fetch(`${baseUrl}/api/author/song-collections`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ title: 'Тест', text: 'Текст' }),
+    });
+    assert.strictEqual(anonCreate.status, 401);
+
+    const nonAdminCreate = await fetch(`${baseUrl}/api/author/song-collections`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${nonAdminToken}`,
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ title: 'Тест', text: 'Текст' }),
+    });
+    assert.strictEqual(nonAdminCreate.status, 403);
+
+    // 2. Validation guards: empty body & unsafe/private photo URLs
+    const emptyCreate = await fetch(`${baseUrl}/api/author/song-collections`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({ title: 'Лише заголовок' }),
+    });
+    assert.strictEqual(emptyCreate.status, 400);
+
+    for (const badPhoto of [
+      'http://example.com/photo.jpg',
+      'https://localhost/evil.png',
+      'https://192.168.1.10/img.jpg',
+      'javascript:alert(1)',
+      '/uploads/../secret.txt',
+    ]) {
+      const badPhotoRes = await fetch(`${baseUrl}/api/author/song-collections`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+          Origin: baseUrl,
+        },
+        body: JSON.stringify({
+          text: 'Підпис',
+          photos: [badPhoto],
+        }),
+      });
+      assert.strictEqual(badPhotoRes.status, 400, `Bad photo URL must fail: ${badPhoto}`);
+    }
+
+    // 3. Create valid collection with photos (local + external https), text, and SoundCloud tracks
+    const createRes = await fetch(`${baseUrl}/api/author/song-collections`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({
+        title: 'Нічний ліс',
+        text: 'Перший абзац\n\nДругий абзац',
+        photos: [
+          '/uploads/collection_cover_1.webp',
+          '/uploads/collection_cover_1.webp',
+          'https://cdn.example.com/forest.jpg',
+        ],
+        urls: [
+          'https://soundcloud.com/artist/track-one/?utm_source=test',
+          'https://soundcloud.com/artist/track-extra',
+          'https://soundcloud.com/artist/track-one',
+        ],
+      }),
+    });
+    assert.strictEqual(createRes.status, 201);
+    const createdJson = (await createRes.json()) as {
+      collection: {
+        id: string;
+        title?: string;
+        text: string;
+        photos: string[];
+        tracks: Array<{ id: string; catalogSongId?: string; likesCount?: number; likedByMe?: boolean; soundcloudUrl: string }>;
+      };
+      collections: unknown[];
+    };
+    assert.strictEqual(createdJson.collection.title, 'Нічний ліс');
+    assert.deepStrictEqual(createdJson.collection.photos, [
+      '/uploads/collection_cover_1.webp',
+      'https://cdn.example.com/forest.jpg',
+    ]);
+    assert.strictEqual(createdJson.collection.tracks.length, 2, 'Duplicate track URL in collection must be deduped');
+    const colId = createdJson.collection.id;
+
+    // 4. GET /api/songs/collections enriches matching catalog track likesCount/likedByMe + supports ETag 304
+    const listRes = await fetch(`${baseUrl}/api/songs/collections`, {
+      headers: { Authorization: `Bearer ${guestToken}` },
+    });
+    assert.strictEqual(listRes.status, 200);
+    const colEtag = listRes.headers.get('etag');
+    assert.ok(colEtag);
+    const listJson = (await listRes.json()) as {
+      collections: Array<{
+        id: string;
+        tracks: Array<{ catalogSongId?: string; likesCount?: number; likedByMe?: boolean; soundcloudUrl: string }>;
+      }>;
+    };
+    assert.strictEqual(listJson.collections.length, 1);
+    const catalogMatched = listJson.collections[0].tracks.find((t) =>
+      t.soundcloudUrl.includes('track-one')
+    )!;
+    const standaloneTrack = listJson.collections[0].tracks.find((t) =>
+      t.soundcloudUrl.includes('track-extra')
+    )!;
+    assert.strictEqual(catalogMatched.catalogSongId, 'catalog_song_1');
+    assert.strictEqual(catalogMatched.likesCount, 1);
+    assert.strictEqual(catalogMatched.likedByMe, true);
+    assert.strictEqual(standaloneTrack.catalogSongId, undefined);
+    assert.strictEqual(standaloneTrack.likesCount, 0);
+
+    const notModifiedCols = await fetch(`${baseUrl}/api/songs/collections`, {
+      headers: { Authorization: `Bearer ${guestToken}`, 'If-None-Match': colEtag },
+    });
+    assert.strictEqual(notModifiedCols.status, 304);
+
+    // 5. SQLite persistence check (no cloud sync slice triggered)
+    assert.deepStrictEqual(consumePendingCloudSyncSlices(), []);
+    saveDatabase(db, { flushDelayMs: 0, slices: ['songs'], bumpCatalogRevision: false });
+    const reloaded = loadSiteDatabaseFromSqlite();
+    assert.strictEqual(reloaded.songCollections.length, 1);
+    assert.strictEqual(reloaded.songCollections[0].title, 'Нічний ліс');
+
+    // 6. Edit collection
+    const updateRes = await fetch(`${baseUrl}/api/author/song-collections/${colId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+        Origin: baseUrl,
+      },
+      body: JSON.stringify({
+        title: 'Оновлена підбірка',
+        text: 'Оновлений текст',
+        photos: ['https://cdn.example.com/updated.jpg'],
+        tracks: [
+          {
+            soundcloudUrl: 'https://soundcloud.com/artist/track-extra',
+            embedTargetUrl: 'https://api.soundcloud.com/tracks/502',
+            title: 'Додатковий трек',
+            artist: 'Автор Додатковий',
+          },
+        ],
+      }),
+    });
+    assert.strictEqual(updateRes.status, 200);
+    const updatedJson = (await updateRes.json()) as {
+      collection: { title?: string; text: string; photos: string[]; tracks: unknown[]; updatedAt?: string };
+    };
+    assert.strictEqual(updatedJson.collection.title, 'Оновлена підбірка');
+    assert.strictEqual(updatedJson.collection.text, 'Оновлений текст');
+    assert.deepStrictEqual(updatedJson.collection.photos, ['https://cdn.example.com/updated.jpg']);
+    assert.strictEqual(updatedJson.collection.tracks.length, 1);
+    assert.ok(updatedJson.collection.updatedAt);
+
+    // Non-admin cannot delete
+    const nonAdminDelete = await fetch(`${baseUrl}/api/author/song-collections/${colId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${nonAdminToken}`, Origin: baseUrl },
+    });
+    assert.strictEqual(nonAdminDelete.status, 403);
+
+    // Admin delete succeeds
+    const deleteColRes = await fetch(`${baseUrl}/api/author/song-collections/${colId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}`, Origin: baseUrl },
+    });
+    assert.strictEqual(deleteColRes.status, 200);
+    assert.strictEqual(db.songCollections.length, 0);
+
+    const afterDeleteList = await fetch(`${baseUrl}/api/songs/collections`);
+    assert.strictEqual(afterDeleteList.status, 200);
+    const afterDeleteJson = (await afterDeleteList.json()) as { collections: unknown[] };
+    assert.strictEqual(afterDeleteJson.collections.length, 0);
   } finally {
     globalThis.fetch = originalFetch;
     if (prevAdminEmails === undefined) {

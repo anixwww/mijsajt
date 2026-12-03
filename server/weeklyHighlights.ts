@@ -147,32 +147,6 @@ export function getPreviousWeekPeriod(date: Date = new Date(), weeksBack = 1): W
   };
 }
 
-export function getWeekPeriodForWeekKey(rawWeekKey: string): WeeklyPeriodInfo | null {
-  const match = rawWeekKey.trim().match(/^(\d{4})-W(\d{2})$/);
-  if (!match) return null;
-  const isoYear = Number(match[1]);
-  const weekNum = Number(match[2]);
-  if (!Number.isInteger(isoYear) || isoYear < 2000 || isoYear > 2200) return null;
-  if (!Number.isInteger(weekNum) || weekNum < 1 || weekNum > 53) return null;
-
-  const jan4 = new Date(Date.UTC(isoYear, 0, 4, 12, 0, 0));
-  const jan4Day = jan4.getUTCDay() === 0 ? 7 : jan4.getUTCDay();
-  const firstMonday = new Date(jan4.getTime());
-  firstMonday.setUTCDate(jan4.getUTCDate() - (jan4Day - 1) + (weekNum - 1) * 7);
-  const periodStart = formatUtcDateYmd(firstMonday);
-  const periodEnd = addDaysYmd(periodStart, 6);
-  const verifiedKey = getIsoWeekKeyFromMondayYmd(periodStart);
-  if (verifiedKey !== `${isoYear}-W${String(weekNum).padStart(2, '0')}`) {
-    return null;
-  }
-  return {
-    weekKey: verifiedKey,
-    periodStart,
-    periodEnd,
-    periodLabel: formatUkrainianPeriodLabel(periodStart, periodEnd),
-  };
-}
-
 function parseWorkCreatedYmd(rawDate?: string): string | null {
   if (!rawDate || typeof rawDate !== 'string') return null;
   const trimmed = rawDate.trim();

@@ -109,10 +109,6 @@ export function extractYouTubeVideoId(rawUrl: unknown): string | null {
   }
 }
 
-export function isValidYouTubeUrl(rawUrl: unknown): rawUrl is string {
-  return Boolean(extractYouTubeVideoId(rawUrl));
-}
-
 export function getYouTubeWatchUrl(videoId: string): string {
   return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
 }

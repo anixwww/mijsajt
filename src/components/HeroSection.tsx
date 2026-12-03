@@ -76,7 +76,6 @@ interface HeroSectionProps {
   siteFeedbackItems?: FeedbackRecord[];
   onSiteFeedbackItemsChange?: (items: FeedbackRecord[]) => void;
   unreadFeedbackRepliesCount?: number;
-  unreadDonationsCount?: number;
   onFeedbackRepliesMarkedRead?: () => void;
   isAdmin: boolean;
   getAdminToken: () => Promise<string | null>;
@@ -85,12 +84,12 @@ interface HeroSectionProps {
   onOpenLeaderboard: () => void;
   onOpenChat: () => void;
   onLogout?: (mode?: 'lock' | 'forget') => Promise<void> | void;
-  hasUnreadReply?: boolean;
-  unreadChatMentionsCount?: number;
   activePlayingSongId?: string | null;
   isPlaying?: boolean;
+  isLoopingSong?: boolean;
   onPlaySong?: (song: Song, playlist: Song[]) => void;
   onPause?: () => void;
+  onToggleLoopSong?: (songId?: string) => void;
 }
 
 function HomeActionIcon({ kind }: { kind: HeroModalKind }) {
@@ -196,7 +195,6 @@ export const HeroSection = memo(function HeroSection({
   siteFeedbackItems,
   onSiteFeedbackItemsChange,
   unreadFeedbackRepliesCount = 0,
-  unreadDonationsCount = 0,
   onFeedbackRepliesMarkedRead,
   isAdmin,
   getAdminToken,
@@ -205,12 +203,12 @@ export const HeroSection = memo(function HeroSection({
   onOpenLeaderboard,
   onOpenChat,
   onLogout,
-  hasUnreadReply: _hasUnreadReply = false,
-  unreadChatMentionsCount: _unreadChatMentionsCount = 0,
   activePlayingSongId = null,
   isPlaying = false,
+  isLoopingSong = false,
   onPlaySong,
   onPause,
+  onToggleLoopSong,
 }: HeroSectionProps) {
   const [activeModal, setActiveModal] = useState<HeroModalKind | null>(null);
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false);
@@ -447,11 +445,9 @@ export const HeroSection = memo(function HeroSection({
               siteFeedbackItems={siteFeedbackItems}
               onSiteFeedbackItemsChange={onSiteFeedbackItemsChange}
               unreadFeedbackRepliesCount={unreadFeedbackRepliesCount}
-              unreadDonationsCount={unreadDonationsCount}
               isAdmin={isAdmin}
               getAdminToken={getAdminToken}
               onFeedbackRepliesMarkedRead={onFeedbackRepliesMarkedRead}
-              onOpenLeaderboard={onOpenLeaderboard}
               onOpenAuthorStudio={onOpenAuthorStudio}
               initialMenuOpen={pendingMenuOpen}
               onOpenAuthModal={onOpenAuthModal}
@@ -477,6 +473,10 @@ export const HeroSection = memo(function HeroSection({
             getAdminToken={getAdminToken}
             onOpenChat={onOpenChat}
             onOpenLeaderboard={onOpenLeaderboard}
+            activePlayingSongId={activePlayingSongId}
+            isSongPlaying={isPlaying}
+            onPlaySong={onPlaySong}
+            onPauseSong={onPause}
           />
         </Suspense>
       ) : null}
@@ -484,10 +484,14 @@ export const HeroSection = memo(function HeroSection({
       {guestUser && (
         <SongsWindow
           onOpenAuthModal={onOpenAuthModal}
+          isAdmin={isAdmin}
+          getAdminToken={getAdminToken}
           activePlayingSongId={activePlayingSongId}
           isPlaying={isPlaying}
+          isLooping={isLoopingSong}
           onPlaySong={onPlaySong}
           onPause={onPause}
+          onToggleLoop={onToggleLoopSong}
         />
       )}
 

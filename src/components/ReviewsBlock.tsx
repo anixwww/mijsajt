@@ -14,7 +14,6 @@ import {
   fetchJsonWithRetry,
   parseJsonResponseSafe,
 } from '../utils/safeFetchJson.ts';
-import { StarBloomIcon } from './ActionBloom.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
 
 interface ReviewsBlockProps {
@@ -35,12 +34,23 @@ interface ReviewsBlockProps {
   onLinkedRatingChange?: (rating: number | null) => void;
   userHasRated?: boolean;
   userRatingValue?: number | null;
-  onWithdrawRating?: () => Promise<void> | void;
   withdrawingRating?: boolean;
+  transparent?: boolean;
+  textColor?: string;
   onReviewSubmitted: (payload: { poem?: Poem; prose?: ProseWork; product?: StoreProduct }) => void;
 }
 
-function ReviewAvatar({ photoUrl, name }: { photoUrl?: string; name: string }) {
+function ReviewAvatar({
+  photoUrl,
+  name,
+  transparent = false,
+  textColor,
+}: {
+  photoUrl?: string;
+  name: string;
+  transparent?: boolean;
+  textColor?: string;
+}) {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);
@@ -62,7 +72,14 @@ function ReviewAvatar({ photoUrl, name }: { photoUrl?: string; name: string }) {
     );
   }
   return (
-    <span className="w-5 h-5 rounded-full bg-paper-warm dark:bg-night-elevated flex items-center justify-center text-ink-muted dark:text-sandstone-light shrink-0">
+    <span
+      style={transparent && textColor ? { color: textColor } : undefined}
+      className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+        transparent
+          ? `bg-transparent ${textColor ? 'opacity-75' : 'text-ink-muted dark:text-sandstone-light'}`
+          : 'bg-paper-warm dark:bg-night-elevated text-ink-muted dark:text-sandstone-light'
+      }`}
+    >
       <User className="w-3 h-3" />
     </span>
   );
@@ -71,6 +88,8 @@ function ReviewAvatar({ photoUrl, name }: { photoUrl?: string; name: string }) {
 interface ReviewRowData {
   reviews: ReviewItem[];
   compact: boolean;
+  transparent: boolean;
+  textColor?: string;
   isAdmin: boolean;
   guestUserUid?: string;
   guestUserFirebaseUid?: string;
@@ -91,6 +110,8 @@ interface ReviewRowData {
 const ReviewCard = memo(function ReviewCard({
   rev,
   compact,
+  transparent,
+  textColor,
   canModify,
   isEditing,
   editCommentText,
@@ -107,6 +128,8 @@ const ReviewCard = memo(function ReviewCard({
 }: {
   rev: ReviewItem;
   compact: boolean;
+  transparent: boolean;
+  textColor?: string;
   canModify: boolean;
   isEditing: boolean;
   editCommentText: string;
@@ -123,27 +146,48 @@ const ReviewCard = memo(function ReviewCard({
 }) {
   return (
     <div
+      style={transparent && textColor ? { color: textColor } : undefined}
       className={
-        compact
-          ? 'p-3.5 bg-paper dark:bg-night-card rounded-xl space-y-1.5'
-          : 'p-4 bg-white dark:bg-night-card rounded-xl space-y-2'
+        transparent
+          ? 'py-2.5 bg-transparent space-y-1.5'
+          : compact
+            ? 'p-3.5 bg-paper dark:bg-night-card rounded-xl space-y-1.5'
+            : 'p-4 bg-white dark:bg-night-card rounded-xl space-y-2'
       }
     >
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <ReviewAvatar photoUrl={rev.authorPhotoUrl} name={rev.authorName} />
+          <ReviewAvatar
+            photoUrl={rev.authorPhotoUrl}
+            name={rev.authorName}
+            transparent={transparent}
+            textColor={textColor}
+          />
           <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-            <span className="text-xs font-semibold text-ink dark:text-cream truncate max-w-full">
+            <span
+              className={`text-xs font-semibold truncate max-w-full ${
+                transparent && textColor ? '' : 'text-ink dark:text-cream'
+              }`}
+            >
               {rev.authorName}
             </span>
             <UserRankBadges badges={rev.authorBadges} size="xs" />
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] text-ink-muted dark:text-sandstone-light font-mono tabular-nums">
+        <div
+          style={transparent && textColor ? { color: textColor, opacity: 0.78 } : undefined}
+          className={`flex items-center gap-2 text-[11px] font-mono tabular-nums ${
+            transparent && textColor ? '' : 'text-ink-muted dark:text-sandstone-light'
+          }`}
+        >
           {typeof rev.rating === 'number' && (
             <>
-              <span className="inline-flex items-center gap-1 text-ink dark:text-cream font-medium">
+              <span
+                className={`inline-flex items-center gap-1 font-medium ${
+                  transparent && textColor ? '' : 'text-ink dark:text-cream'
+                }`}
+              >
                 <Star className="w-3 h-3 fill-[#FACC15] text-[#EAB308]" strokeWidth={1.75} />
                 <span>{rev.rating.toFixed(1)}</span>
               </span>
@@ -164,7 +208,11 @@ const ReviewCard = memo(function ReviewCard({
                 onClick={() => onStartEdit(rev)}
                 title="Редагувати коментар"
                 aria-label="Редагувати коментар"
-                className="p-1 rounded text-ink-subtle hover:text-ink dark:text-sandstone dark:hover:text-cream hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  transparent
+                    ? `${textColor ? 'opacity-75 hover:opacity-100' : 'text-ink-subtle hover:text-ink dark:text-sandstone dark:hover:text-cream'} bg-transparent`
+                    : 'text-ink-subtle hover:text-ink dark:text-sandstone dark:hover:text-cream hover:bg-black/5 dark:hover:bg-white/5'
+                }`}
               >
                 <Pencil className="w-3 h-3" />
               </button>
@@ -173,7 +221,11 @@ const ReviewCard = memo(function ReviewCard({
                 onClick={() => onToggleConfirmDelete(rev.id)}
                 title="Видалити коментар"
                 aria-label="Видалити коментар"
-                className="p-1 rounded text-ink-subtle hover:text-rose-600 dark:text-sandstone dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  transparent
+                    ? `${textColor ? 'opacity-75 hover:opacity-100 hover:text-rose-400' : 'text-ink-subtle hover:text-rose-600 dark:text-sandstone dark:hover:text-rose-400'} bg-transparent`
+                    : 'text-ink-subtle hover:text-rose-600 dark:text-sandstone dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30'
+                }`}
               >
                 <Trash2 className="w-3 h-3" />
               </button>
@@ -183,14 +235,24 @@ const ReviewCard = memo(function ReviewCard({
       </div>
 
       {isConfirmingDelete && (
-        <div className="mt-2 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-300">
+        <div
+          className={`mt-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+            transparent
+              ? 'py-1.5 bg-transparent text-rose-700 dark:text-rose-300'
+              : 'p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/40 text-rose-800 dark:text-rose-300'
+          }`}
+        >
           <span className="font-medium">Видалити цей коментар?</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={deleteSubmitting}
               onClick={() => onToggleConfirmDelete(rev.id)}
-              className="px-2.5 py-1 rounded-md bg-white/70 dark:bg-black/30 hover:bg-white dark:hover:bg-black/50 transition-colors cursor-pointer"
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                transparent
+                  ? 'bg-transparent hover:opacity-75'
+                  : 'bg-white/70 dark:bg-black/30 hover:bg-white dark:hover:bg-black/50'
+              }`}
             >
               Скасувати
             </button>
@@ -198,7 +260,11 @@ const ReviewCard = memo(function ReviewCard({
               type="button"
               disabled={deleteSubmitting}
               onClick={() => onConfirmDelete(rev.id)}
-              className="px-2.5 py-1 rounded-md bg-rose-600 text-white font-semibold hover:bg-rose-700 transition-colors cursor-pointer disabled:opacity-50"
+              className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                transparent
+                  ? 'bg-transparent text-rose-600 dark:text-rose-400 hover:underline'
+                  : 'bg-rose-600 text-white hover:bg-rose-700'
+              }`}
             >
               {deleteSubmitting ? 'Видалення...' : 'Так, видалити'}
             </button>
@@ -219,7 +285,16 @@ const ReviewCard = memo(function ReviewCard({
             maxLength={1500}
             value={editCommentText}
             onChange={(e) => onEditTextChange(e.target.value)}
-            className="input-editorial w-full text-xs sm:text-sm"
+            style={transparent && textColor ? { color: textColor } : undefined}
+            className={
+              transparent
+                ? `w-full bg-transparent border-b px-0 py-1.5 text-xs sm:text-sm focus:outline-none resize-none ${
+                    textColor
+                      ? 'border-current/25 focus:border-current/60'
+                      : 'border-black/15 dark:border-white/15 focus:border-black/40 dark:focus:border-white/40 text-ink dark:text-cream'
+                  }`
+                : 'input-editorial w-full text-xs sm:text-sm'
+            }
             autoFocus
           />
           {editError && (
@@ -230,14 +305,24 @@ const ReviewCard = memo(function ReviewCard({
               type="button"
               disabled={editSubmitting}
               onClick={onCancelEdit}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-ink-subtle dark:text-sandstone hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                transparent
+                  ? `bg-transparent hover:opacity-75 ${textColor ? '' : 'text-ink-subtle dark:text-sandstone'}`
+                  : 'text-ink-subtle dark:text-sandstone hover:bg-black/5 dark:hover:bg-white/5'
+              }`}
             >
               Скасувати
             </button>
             <button
               type="submit"
               disabled={editSubmitting || !editCommentText.trim()}
-              className="btn-editorial-primary px-3 py-1.5 text-xs font-semibold gap-1.5 disabled:opacity-45"
+              className={
+                transparent
+                  ? `inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-transparent hover:opacity-75 transition-opacity cursor-pointer disabled:opacity-45 ${
+                      textColor ? '' : 'text-emerald-700 dark:text-emerald-400'
+                    }`
+                  : 'btn-editorial-primary px-3 py-1.5 text-xs font-semibold gap-1.5 disabled:opacity-45'
+              }
             >
               {editSubmitting ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
@@ -249,7 +334,12 @@ const ReviewCard = memo(function ReviewCard({
           </div>
         </form>
       ) : (
-        <p className="text-sm text-[#444440] dark:text-parchment leading-relaxed whitespace-pre-wrap">
+        <p
+          style={transparent && textColor ? { color: textColor, opacity: 0.9 } : undefined}
+          className={`text-sm leading-relaxed whitespace-pre-wrap ${
+            transparent && textColor ? '' : 'text-[#444440] dark:text-parchment'
+          }`}
+        >
           {rev.comment}
         </p>
       )}
@@ -263,6 +353,8 @@ function ReviewRow({
   style,
   reviews,
   compact,
+  transparent,
+  textColor,
   isAdmin,
   guestUserUid,
   guestUserFirebaseUid,
@@ -288,13 +380,15 @@ function ReviewRow({
           (guestUserFirebaseUid && rev.authorUid === guestUserFirebaseUid)))
   );
   const spacingClass =
-    index < reviews.length - 1 ? (compact ? 'pb-2.5' : 'pb-3') : '';
+    index < reviews.length - 1 ? (transparent ? 'pb-1.5' : compact ? 'pb-2.5' : 'pb-3') : '';
   return (
     <div {...ariaAttributes} style={style}>
       <div className={spacingClass}>
         <ReviewCard
           rev={rev}
           compact={compact}
+          transparent={transparent}
+          textColor={textColor}
           canModify={canModify}
           isEditing={editingReviewId === rev.id}
           editCommentText={editCommentText}
@@ -332,14 +426,14 @@ export const ReviewsBlock = memo(function ReviewsBlock({
   onLinkedRatingChange,
   userHasRated = false,
   userRatingValue = null,
-  onWithdrawRating,
   withdrawingRating = false,
+  transparent,
+  textColor,
   onReviewSubmitted,
 }: ReviewsBlockProps) {
+  const isTransparent = transparent ?? (targetType === 'poem' || targetType === 'prose');
   const [comment, setComment] = useState('');
-  const [guestNameInput, setGuestNameInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [internalWithdrawing, setInternalWithdrawing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const [localReviews, setLocalReviews] = useState<ReviewItem[]>(reviews);
@@ -350,7 +444,6 @@ export const ReviewsBlock = memo(function ReviewsBlock({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleteSubmittingId, setDeleteSubmittingId] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useState<{ text: string; isError?: boolean } | null>(null);
-  const [ratingConfirmedKey, setRatingConfirmedKey] = useState(0);
 
   useEffect(() => {
     setComment('');
@@ -358,7 +451,6 @@ export const ReviewsBlock = memo(function ReviewsBlock({
     setEditingReviewId(null);
     setConfirmDeleteId(null);
     setActionStatus(null);
-    setRatingConfirmedKey(0);
   }, [targetId]);
 
   useEffect(() => {
@@ -378,8 +470,7 @@ export const ReviewsBlock = memo(function ReviewsBlock({
   const trimmedComment = comment.trim();
   const hasComment = trimmedComment.length > 0;
   const hasSelectedRating = activeRating !== null;
-  const isWithdrawing = withdrawingRating || internalWithdrawing;
-  const canSubmit = !submitting && !isWithdrawing && (hasComment || hasSelectedRating);
+  const canSubmit = !submitting && !withdrawingRating && (hasComment || hasSelectedRating);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -391,7 +482,6 @@ export const ReviewsBlock = memo(function ReviewsBlock({
 
     const effectiveAuthorName = (
       guestUser?.displayName ||
-      guestNameInput ||
       (isAdmin ? 'Андрій Даньків' : 'Гість')
     )
       .trim()
@@ -462,9 +552,6 @@ export const ReviewsBlock = memo(function ReviewsBlock({
       if (activeRating !== null) {
         onLinkedRatingChange?.(null);
       }
-      if (activeRating !== null && !data.alreadyRatedIp) {
-        setRatingConfirmedKey((prev) => prev + 1);
-      }
 
       if (data.ratingOnly && activeRating !== null) {
         setStatusMessage({
@@ -519,67 +606,6 @@ export const ReviewsBlock = memo(function ReviewsBlock({
       if (refreshed) guestTok = refreshed;
     }
     return guestTok;
-  };
-
-  const handleWithdrawRatingClick = async () => {
-    if (!guestUser && !isAdmin) {
-      onOpenAuthModal();
-      return;
-    }
-    if (isWithdrawing) return;
-    trackClick(`withdraw_rating:${targetType}:${targetId}`, 'Відкликання оцінки', 'action');
-    if (onWithdrawRating) {
-      await onWithdrawRating();
-      onLinkedRatingChange?.(null);
-      setStatusMessage({ text: 'Вашу оцінку відкликано.' });
-      return;
-    }
-    setInternalWithdrawing(true);
-    setStatusMessage(null);
-    try {
-      const rateSegment = targetType === 'prose' ? 'prose' : `${targetType}s`;
-      const orderQuery =
-        targetType === 'prose' && orderCode
-          ? `?orderCode=${encodeURIComponent(orderCode)}`
-          : '';
-      const sendWithdraw = async (authToken: string | null) => {
-        const res = await fetch(`/api/${rateSegment}/${encodeURIComponent(targetId)}/rate${orderQuery}`, {
-          method: 'DELETE',
-          credentials: 'include',
-          headers: {
-            'X-Requested-With': 'XMLHttpRequest',
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-          },
-        });
-        return parseJsonResponseSafe<any>(res);
-      };
-
-      const firstToken = await resolveModifyToken(false);
-      let result = await sendWithdraw(firstToken);
-      if (result.status === 401 || result.status === 403) {
-        const refreshed = await resolveModifyToken(true);
-        if (refreshed && refreshed !== firstToken) {
-          result = await sendWithdraw(refreshed);
-        }
-      }
-      const data = result.data || {};
-      if (!result.ok) {
-        setStatusMessage({
-          text: extractSafeApiError(result, 'Не вдалося відкликати оцінку.'),
-          isError: true,
-        });
-        return;
-      }
-      if (data.poem || data.prose || data.product) {
-        onReviewSubmitted({ poem: data.poem, prose: data.prose, product: data.product });
-      }
-      onLinkedRatingChange?.(null);
-      setStatusMessage({ text: 'Вашу оцінку відкликано.' });
-    } catch {
-      setStatusMessage({ text: 'Помилка з’єднання із сервером.', isError: true });
-    } finally {
-      setInternalWithdrawing(false);
-    }
   };
 
   const handleSaveEdit = async (reviewId: string) => {
@@ -716,6 +742,8 @@ export const ReviewsBlock = memo(function ReviewsBlock({
     () => ({
       reviews: localReviews,
       compact,
+      transparent: isTransparent,
+      textColor,
       isAdmin,
       guestUserUid: guestUser?.uid,
       guestUserFirebaseUid: guestUser?.firebaseUid,
@@ -735,6 +763,8 @@ export const ReviewsBlock = memo(function ReviewsBlock({
     [
       localReviews,
       compact,
+      isTransparent,
+      textColor,
       isAdmin,
       guestUser?.uid,
       guestUser?.firebaseUid,
@@ -793,13 +823,21 @@ export const ReviewsBlock = memo(function ReviewsBlock({
       {/* Rating & Review Form (authorized) OR Sign-in Notice (guests) */}
       {!guestUser && !isAdmin ? (
         <div
+          style={isTransparent && textColor ? { color: textColor } : undefined}
           className={
-            compact
-              ? 'px-4 py-4 rounded-xl bg-paper dark:bg-night-card flex flex-col items-center text-center gap-3'
-              : 'p-5 bg-white dark:bg-night-card rounded-2xl flex flex-col items-center text-center gap-3'
+            isTransparent
+              ? 'py-3 bg-transparent flex flex-col items-center text-center gap-2.5'
+              : compact
+                ? 'px-4 py-4 rounded-xl bg-paper dark:bg-night-card flex flex-col items-center text-center gap-3'
+                : 'p-5 bg-white dark:bg-night-card rounded-2xl flex flex-col items-center text-center gap-3'
           }
         >
-          <p className="text-xs sm:text-sm text-[#444440] dark:text-parchment">
+          <p
+            style={isTransparent && textColor ? { color: textColor, opacity: 0.85 } : undefined}
+            className={`text-xs sm:text-sm ${
+              isTransparent && textColor ? '' : 'text-[#444440] dark:text-parchment'
+            }`}
+          >
             Щоб залишити оцінку або відгук
           </p>
           <button
@@ -808,7 +846,14 @@ export const ReviewsBlock = memo(function ReviewsBlock({
               trackClick(`review_auth:${targetType}:${targetId}`, 'Увійти для оцінки/відгуку', 'action');
               onOpenAuthModal();
             }}
-            className="btn-editorial-primary w-full max-w-xs min-h-[42px] px-6 py-2.5 text-xs font-semibold justify-center"
+            style={isTransparent && textColor ? { color: textColor } : undefined}
+            className={
+              isTransparent
+                ? `inline-flex items-center justify-center min-h-[40px] px-4 py-2 text-xs font-semibold bg-transparent underline underline-offset-4 hover:opacity-75 transition-opacity cursor-pointer ${
+                    textColor ? '' : 'text-pine-deep dark:text-silver'
+                  }`
+                : 'btn-editorial-primary w-full max-w-xs min-h-[42px] px-6 py-2.5 text-xs font-semibold justify-center'
+            }
           >
             Увійти
           </button>
@@ -816,39 +861,55 @@ export const ReviewsBlock = memo(function ReviewsBlock({
       ) : (
         <form
           onSubmit={handleSubmit}
-          className={compact ? 'space-y-3' : 'p-5 bg-white dark:bg-night-card rounded-2xl space-y-4'}
+          className={
+            isTransparent
+              ? 'space-y-3 bg-transparent'
+              : compact
+                ? 'space-y-3'
+                : 'p-5 bg-white dark:bg-night-card rounded-2xl space-y-4'
+          }
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 flex-wrap flex-1 min-w-[200px]">
-              <label htmlFor={`guest-name-${targetId}`} className="text-xs font-medium text-ink-muted dark:text-sandstone-light shrink-0">
-                Від імені:
-              </label>
-              <strong className="text-xs font-semibold text-ink dark:text-cream">
-                {guestUser?.displayName || 'Андрій Даньків'}
-              </strong>
-              <UserRankBadges badges={guestUser?.badges} size="xs" />
-            </div>
-
-          </div>
-
-          <div className="rounded-xl bg-paper-warm dark:bg-night-hover focus-within:ring-1 focus-within:ring-pine/30 dark:focus-within:ring-white/25 transition-all">
+          <div
+            style={isTransparent && textColor ? { color: textColor } : undefined}
+            className={
+              isTransparent
+                ? `bg-transparent border-b transition-colors ${
+                    textColor
+                      ? 'border-current/20 focus-within:border-current/55'
+                      : 'border-black/12 dark:border-white/15 focus-within:border-black/40 dark:focus-within:border-white/40'
+                  }`
+                : 'rounded-xl bg-paper-warm dark:bg-night-hover focus-within:ring-1 focus-within:ring-pine/30 dark:focus-within:ring-white/25 transition-all'
+            }
+          >
             <textarea
               rows={2}
               maxLength={1500}
               value={comment}
               onChange={(e) => setComment(e.target.value)}
-              placeholder={
-                activeRating !== null
-                  ? 'Додайте коментар до вашої оцінки (або підтвердьте саму оцінку)...'
-                  : 'Напишіть коментар...'
+              placeholder="Коментар..."
+              style={isTransparent && textColor ? { color: textColor } : undefined}
+              className={
+                isTransparent
+                  ? `w-full bg-transparent px-0 pt-2 pb-1 text-sm focus:outline-none resize-none ${
+                      textColor
+                        ? 'placeholder:text-current/55'
+                        : 'text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80]'
+                    }`
+                  : 'w-full bg-transparent px-3.5 pt-3 pb-1 text-sm text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80] focus:outline-none resize-none'
               }
-              className="w-full bg-transparent px-3.5 pt-3 pb-1 text-sm text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80] focus:outline-none resize-none"
             />
-            <div className="flex items-center justify-end px-2.5 pb-2">
+            <div className={`flex items-center justify-end ${isTransparent ? 'pb-2 pt-1' : 'px-2.5 pb-2'}`}>
               <button
                 type="submit"
                 disabled={!canSubmit}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0"
+                style={isTransparent && textColor ? { color: textColor } : undefined}
+                className={
+                  isTransparent
+                    ? `inline-flex items-center gap-1.5 px-1 py-1 text-[11px] font-semibold bg-transparent hover:opacity-75 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0 ${
+                        textColor ? '' : 'text-emerald-700 dark:text-emerald-400'
+                      }`
+                    : 'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0'
+                }
               >
                 {hasSelectedRating && !hasComment ? (
                   <Check className="w-3 h-3" strokeWidth={2.2} />
@@ -862,8 +923,13 @@ export const ReviewsBlock = memo(function ReviewsBlock({
 
           {statusMessage && (
             <p
+              style={isTransparent && !statusMessage.isError && textColor ? { color: textColor, opacity: 0.9 } : undefined}
               className={`text-xs font-medium ${
-                statusMessage.isError ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-800 dark:text-silver'
+                statusMessage.isError
+                  ? 'text-rose-700 dark:text-rose-400'
+                  : isTransparent && textColor
+                    ? ''
+                    : 'text-emerald-800 dark:text-silver'
               }`}
             >
               {statusMessage.text}
@@ -874,17 +940,27 @@ export const ReviewsBlock = memo(function ReviewsBlock({
 
       {actionStatus && (
         <div
-          className={`p-2.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2 ${
-            actionStatus.isError
-              ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/40'
-              : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40'
+          className={`text-xs font-medium flex items-center justify-between gap-2 ${
+            isTransparent
+              ? `py-1 bg-transparent ${
+                  actionStatus.isError
+                    ? 'text-rose-700 dark:text-rose-300'
+                    : 'text-emerald-800 dark:text-emerald-300'
+                }`
+              : `p-2.5 rounded-xl ${
+                  actionStatus.isError
+                    ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/40'
+                    : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/40'
+                }`
           }`}
         >
           <span>{actionStatus.text}</span>
           <button
             type="button"
             onClick={() => setActionStatus(null)}
-            className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              isTransparent ? 'bg-transparent hover:opacity-75' : 'hover:bg-black/5 dark:hover:bg-white/5'
+            }`}
           >
             <X className="w-3 h-3" />
           </button>
@@ -905,7 +981,7 @@ export const ReviewsBlock = memo(function ReviewsBlock({
             />
           </div>
         ) : (
-          <div className={compact ? 'space-y-2.5' : 'space-y-3'}>
+          <div className={isTransparent ? 'space-y-1.5' : compact ? 'space-y-2.5' : 'space-y-3'}>
             {localReviews.map((rev) => {
               const canModify = Boolean(
                 isAdmin ||
@@ -918,6 +994,8 @@ export const ReviewsBlock = memo(function ReviewsBlock({
                   key={rev.id}
                   rev={rev}
                   compact={compact}
+                  transparent={isTransparent}
+                  textColor={textColor}
                   canModify={canModify}
                   isEditing={editingReviewId === rev.id}
                   editCommentText={editCommentText}

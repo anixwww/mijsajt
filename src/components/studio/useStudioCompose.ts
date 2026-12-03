@@ -60,11 +60,7 @@ interface StudioComposeDraft {
   pubPoemPositionMode: 'start' | 'end' | 'custom';
   pubPoemCustomPosition: string;
   pubPoemNote: string;
-  pubPoemFontSize: 'sm' | 'base' | 'lg' | 'xl' | '2xl';
   pubPoemTextAlign: 'left' | 'center' | 'right';
-  pubPoemLineSpacing: 'tight' | 'normal' | 'relaxed' | 'loose';
-  pubPoemTextColor: string;
-  pubPoemBackgroundColor: string;
   pubPoemImageUrl: string;
   pubPoemImagePalette: PoemImagePalette | null;
   pubPoemSoundCloudTracks: PoemSoundCloudTrack[];
@@ -93,15 +89,9 @@ function isMeaningfulComposeDraft(d: Partial<StudioComposeDraft> | null): boolea
       d.pubBlogHasSpoilers ||
       (d.pubBlogMedia && d.pubBlogMedia.length > 0) ||
       d.pubPoemNote?.trim() ||
-      d.pubPoemTextColor?.trim() ||
-      d.pubPoemBackgroundColor?.trim() ||
       d.pubPoemImageUrl?.trim() ||
       (d.pubPoemSoundCloudTracks && d.pubPoemSoundCloudTracks.length > 0)
   );
-}
-
-export function hasSavedStudioComposeDraft(): boolean {
-  return isMeaningfulComposeDraft(loadDraft<Partial<StudioComposeDraft>>(STUDIO_COMPOSE_DRAFT_KEY));
 }
 
 interface UseStudioComposeOptions {
@@ -240,7 +230,13 @@ export function useStudioCompose({
       ? savedDraft.pubPoemYear
       : String(new Date().getFullYear())
   );
-  const [pubPoemWorkStatus, setPubPoemWorkStatus] = useState<ProseStatus | ''>('');
+  const [pubPoemWorkStatus, setPubPoemWorkStatus] = useState<ProseStatus | ''>(() =>
+    savedDraft?.pubPoemWorkStatus === 'completed' ||
+    savedDraft?.pubPoemWorkStatus === 'in_progress' ||
+    savedDraft?.pubPoemWorkStatus === ''
+      ? savedDraft.pubPoemWorkStatus
+      : 'completed'
+  );
   const [pubPoemPositionMode, setPubPoemPositionMode] = useState<'start' | 'end' | 'custom'>(() =>
     savedDraft?.pubPoemPositionMode === 'end' || savedDraft?.pubPoemPositionMode === 'custom'
       ? savedDraft.pubPoemPositionMode
@@ -252,30 +248,10 @@ export function useStudioCompose({
   const [pubPoemNote, setPubPoemNote] = useState(() =>
     typeof savedDraft?.pubPoemNote === 'string' ? savedDraft.pubPoemNote : ''
   );
-  const [pubPoemFontSize, setPubPoemFontSize] = useState<'sm' | 'base' | 'lg' | 'xl' | '2xl'>(() =>
-    savedDraft?.pubPoemFontSize &&
-    ['sm', 'base', 'lg', 'xl', '2xl'].includes(savedDraft.pubPoemFontSize)
-      ? savedDraft.pubPoemFontSize
-      : 'lg'
-  );
   const [pubPoemTextAlign, setPubPoemTextAlign] = useState<'left' | 'center' | 'right'>(() =>
     savedDraft?.pubPoemTextAlign && ['left', 'center', 'right'].includes(savedDraft.pubPoemTextAlign)
       ? savedDraft.pubPoemTextAlign
       : 'left'
-  );
-  const [pubPoemLineSpacing, setPubPoemLineSpacing] = useState<
-    'tight' | 'normal' | 'relaxed' | 'loose'
-  >(() =>
-    savedDraft?.pubPoemLineSpacing &&
-    ['tight', 'normal', 'relaxed', 'loose'].includes(savedDraft.pubPoemLineSpacing)
-      ? savedDraft.pubPoemLineSpacing
-      : 'relaxed'
-  );
-  const [pubPoemTextColor, setPubPoemTextColor] = useState(() =>
-    typeof savedDraft?.pubPoemTextColor === 'string' ? savedDraft.pubPoemTextColor : ''
-  );
-  const [pubPoemBackgroundColor, setPubPoemBackgroundColor] = useState(() =>
-    typeof savedDraft?.pubPoemBackgroundColor === 'string' ? savedDraft.pubPoemBackgroundColor : ''
   );
   const [pubPoemImageUrl, setPubPoemImageUrl] = useState(() =>
     typeof savedDraft?.pubPoemImageUrl === 'string' ? savedDraft.pubPoemImageUrl : ''
@@ -287,7 +263,6 @@ export function useStudioCompose({
   );
   const [poemPhotoUploadBusy, setPoemPhotoUploadBusy] = useState(false);
   const [poemPhotoUrlDraft, setPoemPhotoUrlDraft] = useState('');
-  const [poemPaletteExtracting, setPoemPaletteExtracting] = useState(false);
   const [pubPoemSoundCloudTracks, setPubPoemSoundCloudTracks] = useState<PoemSoundCloudTrack[]>(() =>
     Array.isArray(savedDraft?.pubPoemSoundCloudTracks) ? savedDraft.pubPoemSoundCloudTracks : []
   );
@@ -326,11 +301,7 @@ export function useStudioCompose({
       pubPoemPositionMode,
       pubPoemCustomPosition,
       pubPoemNote,
-      pubPoemFontSize,
       pubPoemTextAlign,
-      pubPoemLineSpacing,
-      pubPoemTextColor,
-      pubPoemBackgroundColor,
       pubPoemImageUrl,
       pubPoemImagePalette,
       pubPoemSoundCloudTracks,
@@ -366,11 +337,7 @@ export function useStudioCompose({
       pubPoemPositionMode,
       pubPoemCustomPosition,
       pubPoemNote,
-      pubPoemFontSize,
       pubPoemTextAlign,
-      pubPoemLineSpacing,
-      pubPoemTextColor,
-      pubPoemBackgroundColor,
       pubPoemImageUrl,
       pubPoemImagePalette,
       pubPoemSoundCloudTracks,
@@ -427,11 +394,7 @@ export function useStudioCompose({
     setPubPoemPositionMode('start');
     setPubPoemCustomPosition('1');
     setPubPoemNote('');
-    setPubPoemFontSize('lg');
     setPubPoemTextAlign('left');
-    setPubPoemLineSpacing('relaxed');
-    setPubPoemTextColor('');
-    setPubPoemBackgroundColor('');
     setPubPoemImageUrl('');
     setPubPoemImagePalette(null);
     setPoemPhotoUrlDraft('');
@@ -464,13 +427,12 @@ export function useStudioCompose({
   }, []);
 
   const extractAndApplyPoemPalette = useCallback(
-    async (imageUrl: string, resetManualOverrides: boolean) => {
+    async (imageUrl: string) => {
       const clean = imageUrl.trim();
       if (!clean) {
         setPubPoemImagePalette(null);
         return;
       }
-      setPoemPaletteExtracting(true);
       try {
         const headers = await getAuthHeaders();
         const palette = await extractImagePalette(clean, {
@@ -478,12 +440,8 @@ export function useStudioCompose({
           proxyHeaders: headers || undefined,
         });
         setPubPoemImagePalette(palette);
-        if (resetManualOverrides && palette) {
-          setPubPoemBackgroundColor('');
-          setPubPoemTextColor('');
-        }
-      } finally {
-        setPoemPaletteExtracting(false);
+      } catch {
+        setPubPoemImagePalette(null);
       }
     },
     [getAuthHeaders]
@@ -516,11 +474,7 @@ export function useStudioCompose({
       setPubPoemPositionMode('start');
       setPubContent(resolvedPoem.content);
       setPubPoemNote(resolvedPoem.note || '');
-      setPubPoemFontSize(resolvedPoem.fontSize || 'lg');
       setPubPoemTextAlign(resolvedPoem.textAlign || 'left');
-      setPubPoemLineSpacing(resolvedPoem.lineSpacing || 'relaxed');
-      setPubPoemTextColor(resolvedPoem.textColor || '');
-      setPubPoemBackgroundColor(resolvedPoem.backgroundColor || '');
       setPubPoemImageUrl(resolvedPoem.imageUrl || '');
       setPubPoemImagePalette(resolvedPoem.imagePalette || null);
       setPoemPhotoUrlDraft('');
@@ -535,7 +489,7 @@ export function useStudioCompose({
       setFeedback(null);
       setSubTab('compose');
       if (resolvedPoem.imageUrl && !resolvedPoem.imagePalette) {
-        void extractAndApplyPoemPalette(resolvedPoem.imageUrl, false);
+        void extractAndApplyPoemPalette(resolvedPoem.imageUrl);
       }
     },
     [extractAndApplyPoemPalette, setFeedback, setPoems, setSubTab]
@@ -564,8 +518,8 @@ export function useStudioCompose({
         }
         setPubPoemImageUrl(data.url);
         setPoemPhotoUrlDraft('');
-        await extractAndApplyPoemPalette(data.url, true);
-        setFeedback('Фото додано, а фон вірша підлаштовано під його палітру.');
+        await extractAndApplyPoemPalette(data.url);
+        setFeedback('Фото додано до вірша.');
       } catch {
         setFeedback('Не вдалося завантажити фото до вірша.');
       } finally {
@@ -585,8 +539,8 @@ export function useStudioCompose({
     setFeedback(null);
     setPubPoemImageUrl(trimmed);
     setPoemPhotoUrlDraft('');
-    await extractAndApplyPoemPalette(trimmed, true);
-    setFeedback('Фото додано, а фон вірша підлаштовано під його палітру.');
+    await extractAndApplyPoemPalette(trimmed);
+    setFeedback('Фото додано до вірша.');
   }, [extractAndApplyPoemPalette, poemPhotoUrlDraft, setFeedback]);
 
   const handleClearPoemPhoto = useCallback(() => {
@@ -1032,11 +986,8 @@ export function useStudioCompose({
       if (pubKind === 'poem') {
         payload.cycle = pubMeta || 'Нові вірші';
         if (pubPoemNote.trim()) payload.note = pubPoemNote.trim();
-        payload.fontSize = pubPoemFontSize;
+        if (pubPoemWorkStatus) payload.workStatus = pubPoemWorkStatus;
         payload.textAlign = pubPoemTextAlign;
-        payload.lineSpacing = pubPoemLineSpacing;
-        if (pubPoemTextColor.trim()) payload.textColor = pubPoemTextColor.trim();
-        if (pubPoemBackgroundColor.trim()) payload.backgroundColor = pubPoemBackgroundColor.trim();
         if (pubPoemImageUrl.trim()) {
           payload.imageUrl = pubPoemImageUrl.trim();
           if (pubPoemImagePalette) {
@@ -1071,11 +1022,7 @@ export function useStudioCompose({
             workStatus: pubPoemWorkStatus || null,
             content: formattedContent,
             note: pubPoemNote.trim() || null,
-            fontSize: pubPoemFontSize,
             textAlign: pubPoemTextAlign,
-            lineSpacing: pubPoemLineSpacing,
-            textColor: pubPoemTextColor.trim() || null,
-            backgroundColor: pubPoemBackgroundColor.trim() || null,
             imageUrl: pubPoemImageUrl.trim() || null,
             imagePalette: pubPoemImageUrl.trim() && pubPoemImagePalette ? pubPoemImagePalette : null,
             soundcloudTracks: pubPoemSoundCloudTracks,
@@ -1311,22 +1258,13 @@ export function useStudioCompose({
     setPubPoemCustomPosition,
     pubPoemNote,
     setPubPoemNote,
-    pubPoemFontSize,
-    setPubPoemFontSize,
     pubPoemTextAlign,
     setPubPoemTextAlign,
-    pubPoemLineSpacing,
-    setPubPoemLineSpacing,
-    pubPoemTextColor,
-    setPubPoemTextColor,
-    pubPoemBackgroundColor,
-    setPubPoemBackgroundColor,
     pubPoemImageUrl,
     pubPoemImagePalette,
     poemPhotoUploadBusy,
     poemPhotoUrlDraft,
     setPoemPhotoUrlDraft,
-    poemPaletteExtracting,
     pubPoemSoundCloudTracks,
     setPubPoemSoundCloudTracks,
     poemScUrlDraft,
@@ -1335,7 +1273,6 @@ export function useStudioCompose({
     blogParagraphs,
     blogPlacementOptions,
     resetComposeForm,
-    extractAndApplyPoemPalette,
     handleStartEditPoem,
     handleUploadPoemPhoto,
     handleSetPoemPhotoUrl,

@@ -69,6 +69,7 @@ export function refreshCatalogForNewsMessageIfNeeded(msg: GlobalChatMessage): vo
   if (
     msg.attachment &&
     (msg.attachment.type as string) !== 'radio' &&
+    msg.attachment.type !== 'song' &&
     !isCatalogItemPresent(msg.attachment.type, msg.attachment.id)
   ) {
     void refreshCatalogSnapshot();
@@ -89,7 +90,7 @@ export async function ensureCatalogItemReady(
   type: ChatAttachmentType,
   id: string
 ): Promise<void> {
-  if ((type as string) === 'radio') return;
+  if ((type as string) === 'radio' || type === 'song') return;
   if (!isCatalogItemPresent(type, id)) {
     await refreshCatalogSnapshot();
   }

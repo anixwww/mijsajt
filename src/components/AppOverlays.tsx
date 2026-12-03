@@ -15,6 +15,7 @@ import type {
   PurchasedAccess,
   SectionId,
   SocialLinkItem,
+  Song,
   StoreProduct,
   TelegramSubscriptionState,
 } from '../types.ts';
@@ -61,7 +62,6 @@ export interface AppOverlaysProps {
     options?: { isAdmin?: boolean; sessionToken?: string; requiresGoogleForAdmin?: boolean }
   ) => void;
   handleGuestUserUpdated: (user: GuestUser) => void;
-  handleLogoutGuest: (mode?: 'lock' | 'forget') => Promise<void> | void;
   handleForgetRememberedGuest: () => void;
   handleTelegramVerified: (next: TelegramSubscriptionState) => void;
   handleClearTelegramVerification: () => void;
@@ -92,6 +92,10 @@ export interface AppOverlaysProps {
   handleHomeActionInterviewsUpdated: (title: string) => void;
   handleHomeRepeatersUpdated: (nextRepeaters: HomeRepeatersConfig) => void;
   handleShowVisitorCounterUpdated?: (show: boolean) => void;
+  activePlayingSongId?: string | null;
+  isSongPlaying?: boolean;
+  onPlaySong?: (song: Song, playlist: Song[]) => void;
+  onPauseSong?: () => void;
 }
 
 export const AppOverlays = memo(function AppOverlays({
@@ -106,7 +110,6 @@ export const AppOverlays = memo(function AppOverlays({
   fetchCatalog,
   handleAuthenticatedGuest,
   handleGuestUserUpdated,
-  handleLogoutGuest,
   handleForgetRememberedGuest,
   handleTelegramVerified,
   handleClearTelegramVerification,
@@ -131,6 +134,10 @@ export const AppOverlays = memo(function AppOverlays({
   handleHomeActionInterviewsUpdated,
   handleHomeRepeatersUpdated,
   handleShowVisitorCounterUpdated,
+  activePlayingSongId = null,
+  isSongPlaying = false,
+  onPlaySong,
+  onPauseSong,
 }: AppOverlaysProps) {
   const catalog = useCatalogStore((s) => s.catalog);
   const adminDonationNotification = useUiStore((s) => s.adminDonationNotification);
@@ -299,6 +306,26 @@ export const AppOverlays = memo(function AppOverlays({
       if ((attachment.type as string) === 'radio') {
         return;
       }
+      if (attachment.type === 'song') {
+        const songUrl = attachment.soundcloudUrl || attachment.embedTargetUrl;
+        if (!songUrl) return;
+        if (activePlayingSongId === attachment.id && isSongPlaying) {
+          onPauseSong?.();
+        } else {
+          const songItem: Song = {
+            id: attachment.id,
+            title: attachment.title,
+            artist: attachment.subtitle || 'SoundCloud',
+            soundcloudUrl: songUrl,
+            embedTargetUrl: attachment.embedTargetUrl || songUrl,
+            ...(attachment.artworkUrl ? { artworkUrl: attachment.artworkUrl } : {}),
+            addedAt: new Date().toISOString(),
+            likesCount: 0,
+          };
+          onPlaySong?.(songItem, [songItem]);
+        }
+        return;
+      }
       setChatOpen(false);
       if (attachment.type === 'poem') {
         void ensureCatalogItemReady('poem', attachment.id);
@@ -314,7 +341,7 @@ export const AppOverlays = memo(function AppOverlays({
         handleOpenSectionItem('blog', attachment.id);
       }
     },
-    [handleOpenSectionItem, setChatOpen]
+    [activePlayingSongId, handleOpenSectionItem, isSongPlaying, onPauseSong, onPlaySong, setChatOpen]
   );
 
   return (
@@ -446,6 +473,8 @@ export const AppOverlays = memo(function AppOverlays({
             onOpenAuthModal={handleOpenAuthModalStable}
             onGuestUserUpdated={handleGuestUserUpdated}
             onOpenAttachment={handleOpenChatAttachment}
+            activePlayingSongId={activePlayingSongId}
+            isSongPlaying={isSongPlaying}
           />
         </Suspense>
       )}

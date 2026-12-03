@@ -68,7 +68,6 @@ function clearClientActivityCaches(): void {
   const uiStore = useUiStore.getState();
   uiStore.clearAdminNotificationsState();
   uiStore.clearUserNotificationsState();
-  uiStore.setUnreadDonationsCount(0);
   uiStore.setAdminDonationNotification(null);
   uiStore.setLatestGhostMessage(null);
 

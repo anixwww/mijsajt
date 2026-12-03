@@ -11,6 +11,7 @@ interface ShareButtonProps {
   variant?: 'inline' | 'button' | 'icon' | 'compact-icon';
   iconStyle?: CSSProperties;
   iconClassName?: string;
+  transparentIcon?: boolean;
 }
 
 function legacyCopyText(value: string): boolean {
@@ -34,7 +35,7 @@ function legacyCopyText(value: string): boolean {
   }
 }
 
-export function ShareButton({ title, text, url, variant = 'inline', iconStyle, iconClassName }: ShareButtonProps) {
+export function ShareButton({ title, text, url, variant = 'inline', iconStyle, iconClassName, transparentIcon = false }: ShareButtonProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -292,10 +293,14 @@ export function ShareButton({ title, text, url, variant = 'inline', iconStyle, i
           onClick={(e) => void handleShareClick(e)}
           title="Поділитися"
           aria-label={`Поділитися: ${title}`}
-          style={!copied ? iconStyle : undefined}
+          style={!copied || transparentIcon ? iconStyle : undefined}
           className={`${iconClassName || 'btn-editorial-icon'} ${
             copied
-              ? 'bg-emerald-50 dark:bg-night-elevated text-emerald-800 dark:text-silver hover:bg-emerald-100 dark:hover:bg-night-muted hover:text-emerald-900 dark:hover:text-[#FFFFFF]'
+              ? transparentIcon
+                ? iconStyle?.color
+                  ? ''
+                  : 'text-emerald-700 dark:text-silver'
+                : 'bg-emerald-50 dark:bg-night-elevated text-emerald-800 dark:text-silver hover:bg-emerald-100 dark:hover:bg-night-muted hover:text-emerald-900 dark:hover:text-[#FFFFFF]'
               : ''
           }`}
         >

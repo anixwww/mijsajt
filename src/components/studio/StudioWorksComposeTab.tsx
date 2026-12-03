@@ -1,4 +1,4 @@
-import { Plus, RotateCcw, Save, Upload } from 'lucide-react';
+import { AlignCenter, AlignLeft, AlignRight, Plus, RotateCcw, Save, Upload } from 'lucide-react';
 import type { ProseTag } from '../../types.ts';
 import { PROSE_WORDS_PER_PAGE } from '../../utils/prosePagination.ts';
 import {
@@ -46,6 +46,8 @@ export function StudioWorksComposeTab({
     pubProsePdfMeta,
     editingBlogId,
     editingPoemId,
+    pubPoemTextAlign,
+    setPubPoemTextAlign,
     pubBlogMedia,
     blogParagraphs,
     resetComposeForm,
@@ -194,6 +196,15 @@ export function StudioWorksComposeTab({
         }
         value={pubContent}
         onChange={setPubContent}
+        className={
+          pubKind === 'poem'
+            ? pubPoemTextAlign === 'center'
+              ? 'text-center'
+              : pubPoemTextAlign === 'right'
+                ? 'text-right'
+                : 'text-left'
+            : ''
+        }
         statsMode={pubKind === 'prose' ? 'pages' : 'chars'}
         placeholder={
           pubKind === 'prose' && pubProsePdfMeta
@@ -214,7 +225,40 @@ export function StudioWorksComposeTab({
           (pubKind === 'prose' ? 'Текст прози' : pubKind === 'blog' ? 'Текст рецензії' : 'Текст вірша')
         }
         headerActions={
-          (pubKind === 'prose' || pubKind === 'blog') && (
+          pubKind === 'poem' ? (
+            <div
+              role="group"
+              aria-label="Вирівнювання тексту вірша"
+              className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-paper-warm dark:bg-night-card"
+            >
+              {(
+                [
+                  { id: 'left', label: 'Вирівняти зліва', Icon: AlignLeft },
+                  { id: 'center', label: 'Вирівняти по центру', Icon: AlignCenter },
+                  { id: 'right', label: 'Вирівняти справа', Icon: AlignRight },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = pubPoemTextAlign === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setPubPoemTextAlign(id)}
+                    aria-label={label}
+                    aria-pressed={active}
+                    title={label}
+                    className={`inline-flex items-center justify-center w-8 h-8 rounded-md transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-ink dark:bg-cream-soft text-white dark:text-night'
+                        : 'text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-cream-soft'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </button>
+                );
+              })}
+            </div>
+          ) : (pubKind === 'prose' || pubKind === 'blog') && (
             <label className="btn-editorial-secondary min-h-[40px] px-3 text-xs cursor-pointer">
               <Upload className="w-3.5 h-3.5 text-pine dark:text-silver" />
               <span>Завантажити .txt / .md</span>

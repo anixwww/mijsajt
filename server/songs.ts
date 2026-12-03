@@ -4,12 +4,15 @@ import type { Request, Response } from 'express';
 import type {
   ResolvedSongTrack,
   Song,
+  SongCollection,
+  SongCollectionsListResponse,
+  SongCollectionTrack,
   SongsAddResponse,
   SongsListResponse,
   SongsResolveResponse,
   SongsSortMode,
 } from '../src/types.ts';
-import type { RawSong, SiteDatabase } from './seedData.ts';
+import type { RawSong, RawSongCollection, SiteDatabase } from './seedData.ts';
 import {
   checkRateLimit,
   ensureDatabase,
@@ -35,6 +38,8 @@ import {
 import { appendSystemNewsMessage } from './chat.ts';
 
 export const MAX_SONGS_PER_BATCH = 100;
+export const MAX_SONGS_PER_COLLECTION = 50;
+export const MAX_PHOTOS_PER_COLLECTION = 12;
 export const MAX_SONGS_LIMIT = 50;
 export const DEFAULT_SONGS_LIMIT = 10;
 export const MAX_LIKES_PER_SONG = 20_000;
@@ -52,6 +57,45 @@ export function resetSongsResponseCache(): void {
 
 function stripControlChars(value: string): string {
   return value.replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function sanitizeCollectionText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F]+/g, '')
+    .trim()
+    .slice(0, 6000);
+}
+
+function sanitizeCollectionPhotoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1000) return null;
+  if (trimmed.startsWith('/uploads/')) {
+    return /^\/uploads\/[A-Za-z0-9._-]+$/.test(trimmed) ? trimmed : null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function canonicalizeSongDedupeKey(rawUrl: string): string {
@@ -159,6 +203,75 @@ export function enrichSongForViewer(
   return song;
 }
 
+export function enrichSongCollectionForViewer(
+  raw: RawSongCollection,
+  db: SiteDatabase,
+  viewerUid?: string
+): SongCollection {
+  const catalogByDedupeKey = new Map<string, RawSong>();
+  for (const song of db.songs || []) {
+    if (song?.id && song?.soundcloudUrl) {
+      catalogByDedupeKey.set(canonicalizeSongDedupeKey(song.soundcloudUrl), song);
+    }
+  }
+
+  const enrichedTracks: SongCollectionTrack[] = (Array.isArray(raw.tracks) ? raw.tracks : [])
+    .filter((t): t is RawSong => Boolean(t && t.id && t.soundcloudUrl))
+    .map((track) => {
+      const matchedCatalogSong = catalogByDedupeKey.get(
+        canonicalizeSongDedupeKey(track.soundcloudUrl)
+      );
+      if (matchedCatalogSong) {
+        const rawLikes =
+          db.songLikes &&
+          typeof db.songLikes === 'object' &&
+          Array.isArray(db.songLikes[matchedCatalogSong.id])
+            ? db.songLikes[matchedCatalogSong.id]
+            : [];
+        return {
+          id: track.id,
+          title: track.title,
+          artist: track.artist,
+          soundcloudUrl: track.soundcloudUrl,
+          embedTargetUrl: track.embedTargetUrl || track.soundcloudUrl,
+          ...(track.artworkUrl ? { artworkUrl: track.artworkUrl } : {}),
+          addedAt: track.addedAt,
+          catalogSongId: matchedCatalogSong.id,
+          likesCount: rawLikes.length,
+          ...(viewerUid ? { likedByMe: rawLikes.includes(viewerUid) } : {}),
+        };
+      }
+      return {
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        soundcloudUrl: track.soundcloudUrl,
+        embedTargetUrl: track.embedTargetUrl || track.soundcloudUrl,
+        ...(track.artworkUrl ? { artworkUrl: track.artworkUrl } : {}),
+        addedAt: track.addedAt,
+        likesCount: 0,
+      };
+    });
+
+  return {
+    id: raw.id,
+    ...(raw.title ? { title: raw.title } : {}),
+    text: raw.text || '',
+    photos: Array.isArray(raw.photos) ? raw.photos : [],
+    tracks: enrichedTracks,
+    createdAt: raw.createdAt,
+    ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
+function getAllEnrichedCollections(db: SiteDatabase, viewerUid?: string): SongCollection[] {
+  const rawList = Array.isArray(db.songCollections) ? db.songCollections : [];
+  return rawList
+    .filter((item): item is RawSongCollection => Boolean(item && item.id))
+    .map((item) => enrichSongCollectionForViewer(item, db, viewerUid))
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+}
+
 interface SongCursorPayload {
   s: SongsSortMode;
   l?: number;
@@ -243,7 +356,40 @@ function buildSongsEtag(params: {
 }
 
 export function registerSongsRoutes(app: express.Express): void {
-  // IMPORTANT: /api/songs/liked must be registered before parameterized /api/songs/:id/* routes.
+  // IMPORTANT: /api/songs/liked and /api/songs/collections must be registered before parameterized /api/songs/:id/* routes.
+  app.get('/api/songs/collections', async (req: Request, res: Response) => {
+    res.setHeader('Vary', 'Authorization, Cookie');
+
+    const db = ensureDatabase();
+    const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
+    const viewerUid =
+      optionalAuth && !optionalAuth.account.blocked ? optionalAuth.account.uid : undefined;
+
+    const etag = buildSongsEtag({
+      viewerUid: viewerUid ?? null,
+      sort: 'collections',
+      limit: 0,
+      cursor: '',
+    });
+    res.setHeader('ETag', etag);
+    res.setHeader(
+      'Cache-Control',
+      viewerUid
+        ? 'private, max-age=10, must-revalidate'
+        : 'public, max-age=15, stale-while-revalidate=30'
+    );
+
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
+
+    const payload: SongCollectionsListResponse = {
+      collections: getAllEnrichedCollections(db, viewerUid),
+    };
+    res.json(payload);
+  });
+
   app.get('/api/songs/liked', async (req: Request, res: Response) => {
     res.setHeader('Vary', 'Authorization, Cookie');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -833,6 +979,19 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
         systemKind: 'new_song',
         dedupeKey: `new_song:${firstSong.id}`,
         text: newsText,
+        ...(addedSongsRaw.length === 1
+          ? {
+              attachment: {
+                type: 'song',
+                id: firstSong.id,
+                title: firstSong.title.slice(0, 160),
+                subtitle: firstSong.artist.slice(0, 100),
+                soundcloudUrl: firstSong.soundcloudUrl,
+                embedTargetUrl: firstSong.embedTargetUrl || firstSong.soundcloudUrl,
+                ...(firstSong.artworkUrl ? { artworkUrl: firstSong.artworkUrl } : {}),
+              },
+            }
+          : {}),
       });
     }
 
@@ -935,5 +1094,375 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     });
 
     res.json({ deletedId: songId });
+  });
+
+  const normalizeCollectionTracksPayload = async (body: {
+    urls?: unknown;
+    tracks?: unknown;
+  }): Promise<{ ok: true; tracks: RawSong[] } | { ok: false; error: string }> => {
+    const candidates: Array<{
+      soundcloudUrl: string;
+      embedTargetUrl?: string;
+      title?: string;
+      artist?: string;
+      artworkUrl?: string;
+      needsMetadataResolve: boolean;
+    }> = [];
+
+    if (Array.isArray(body.urls)) {
+      for (const rawItem of body.urls.slice(0, MAX_SONGS_PER_COLLECTION)) {
+        if (typeof rawItem !== 'string' || !rawItem.trim()) {
+          return { ok: false, error: 'У списку посилань знайдено некоректний запис.' };
+        }
+        const normalized = normalizeSoundCloudInputUrl(rawItem.trim());
+        if (!normalized) {
+          return {
+            ok: false,
+            error:
+              'Дозволені лише коректні посилання SoundCloud (наприклад, https://soundcloud.com/artist/track).',
+          };
+        }
+        const canonical = await resolveSoundCloudShortUrl(normalized);
+        if (!normalizeSoundCloudInputUrl(canonical)) {
+          return { ok: false, error: 'Посилання не веде на дійсний домен SoundCloud.' };
+        }
+        if (isSoundCloudPlaylistUrl(canonical)) {
+          const playlistRes = await resolveSoundCloudPlaylistTracks(
+            canonical,
+            Math.max(1, MAX_SONGS_PER_COLLECTION - candidates.length)
+          );
+          if (!playlistRes.ok) {
+            return { ok: false, error: playlistRes.error };
+          }
+          for (const pt of playlistRes.tracks) {
+            if (candidates.length >= MAX_SONGS_PER_COLLECTION) break;
+            candidates.push({
+              soundcloudUrl: pt.soundcloudUrl,
+              embedTargetUrl: pt.embedTargetUrl || pt.soundcloudUrl,
+              title: pt.title,
+              artist: pt.artist,
+              artworkUrl: pt.artworkUrl,
+              needsMetadataResolve: false,
+            });
+          }
+        } else {
+          candidates.push({
+            soundcloudUrl: canonical,
+            needsMetadataResolve: true,
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(body.tracks)) {
+      for (const rawTrack of body.tracks.slice(0, MAX_SONGS_PER_COLLECTION - candidates.length)) {
+        if (!rawTrack || typeof rawTrack !== 'object') {
+          return { ok: false, error: 'Некоректні дані треку.' };
+        }
+        const t = rawTrack as {
+          soundcloudUrl?: unknown;
+          url?: unknown;
+          embedTargetUrl?: unknown;
+          title?: unknown;
+          artist?: unknown;
+          artworkUrl?: unknown;
+        };
+        const rawUrl =
+          typeof t.soundcloudUrl === 'string' && t.soundcloudUrl.trim()
+            ? t.soundcloudUrl.trim()
+            : typeof t.url === 'string' && t.url.trim()
+              ? t.url.trim()
+              : '';
+        const normalized = normalizeSoundCloudInputUrl(rawUrl);
+        if (!normalized) {
+          return { ok: false, error: 'Кожен трек повинен мати дійсне посилання SoundCloud.' };
+        }
+        const canonical = await resolveSoundCloudShortUrl(normalized);
+        if (!normalizeSoundCloudInputUrl(canonical) || isSoundCloudPlaylistUrl(canonical)) {
+          return { ok: false, error: 'Некоректне посилання треку SoundCloud.' };
+        }
+        const validatedEmbed = validateSoundCloudEmbedTargetUrl(t.embedTargetUrl, canonical);
+        if (!validatedEmbed) {
+          return { ok: false, error: 'Некоректне посилання вбудованого плеєра SoundCloud.' };
+        }
+
+        const cleanTitle =
+          typeof t.title === 'string' ? stripControlChars(t.title).slice(0, 200) : '';
+        const cleanArtist =
+          typeof t.artist === 'string' ? stripControlChars(t.artist).slice(0, 140) : '';
+        const safeArtwork = sanitizeSongArtworkUrl(t.artworkUrl);
+
+        candidates.push({
+          soundcloudUrl: canonical,
+          embedTargetUrl: validatedEmbed,
+          title: cleanTitle || undefined,
+          artist: cleanArtist || undefined,
+          artworkUrl: safeArtwork,
+          needsMetadataResolve: !cleanTitle || !cleanArtist,
+        });
+      }
+    }
+
+    const toResolve = candidates.filter((c) => c.needsMetadataResolve);
+    for (let i = 0; i < toResolve.length; i += 6) {
+      const batch = toResolve.slice(i, i + 6);
+      await Promise.all(
+        batch.map(async (entry) => {
+          const resolved = await resolveSoundCloudTrackMetadata(entry.soundcloudUrl);
+          if (resolved.ok) {
+            entry.soundcloudUrl = resolved.track.soundcloudUrl;
+            entry.embedTargetUrl =
+              entry.embedTargetUrl ||
+              validateSoundCloudEmbedTargetUrl(
+                resolved.track.embedTargetUrl,
+                resolved.track.soundcloudUrl
+              ) ||
+              resolved.track.soundcloudUrl;
+            if (!entry.title) entry.title = resolved.track.title;
+            if (!entry.artist) entry.artist = resolved.track.artist;
+            if (!entry.artworkUrl) {
+              entry.artworkUrl = sanitizeSongArtworkUrl(resolved.track.artworkUrl);
+            }
+          } else {
+            const fallback = deriveSoundCloudFallbackMeta(entry.soundcloudUrl);
+            if (!entry.title) entry.title = fallback.title;
+            if (!entry.artist) entry.artist = fallback.artist;
+            if (!entry.embedTargetUrl) entry.embedTargetUrl = entry.soundcloudUrl;
+          }
+        })
+      );
+    }
+
+    const seenKeys = new Set<string>();
+    const tracks: RawSong[] = [];
+    const nowBase = Date.now();
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const candidate = candidates[idx];
+      const dedupeKey = canonicalizeSongDedupeKey(candidate.soundcloudUrl);
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+
+      const fallback = deriveSoundCloudFallbackMeta(candidate.soundcloudUrl);
+      const finalTitle =
+        stripControlChars(candidate.title || fallback.title).slice(0, 200) || fallback.title;
+      const finalArtist =
+        stripControlChars(candidate.artist || fallback.artist).slice(0, 140) || fallback.artist;
+      const finalEmbed =
+        validateSoundCloudEmbedTargetUrl(candidate.embedTargetUrl, candidate.soundcloudUrl) ||
+        candidate.soundcloudUrl;
+      const finalArtwork = sanitizeSongArtworkUrl(candidate.artworkUrl);
+
+      tracks.push({
+        id: `coltrack_${nowBase}_${idx}_${crypto.randomBytes(3).toString('hex')}`,
+        title: finalTitle,
+        artist: finalArtist,
+        soundcloudUrl: candidate.soundcloudUrl,
+        embedTargetUrl: finalEmbed,
+        ...(finalArtwork ? { artworkUrl: finalArtwork } : {}),
+        addedAt: new Date(nowBase - idx).toISOString(),
+      });
+    }
+
+    return { ok: true, tracks };
+  };
+
+  app.post('/api/author/song-collections', async (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      title?: unknown;
+      text?: unknown;
+      photos?: unknown;
+      urls?: unknown;
+      tracks?: unknown;
+    };
+
+    const cleanTitle =
+      typeof body.title === 'string' ? stripControlChars(body.title).slice(0, 160) : '';
+    const cleanText = sanitizeCollectionText(body.text);
+
+    const rawPhotos = Array.isArray(body.photos) ? body.photos : [];
+    const cleanPhotos: string[] = [];
+    const seenPhotos = new Set<string>();
+    for (const rawPhoto of rawPhotos.slice(0, MAX_PHOTOS_PER_COLLECTION)) {
+      const safe = sanitizeCollectionPhotoUrl(rawPhoto);
+      if (!safe) {
+        res.status(400).json({ error: 'Одне з фото має некоректне посилання.' });
+        return;
+      }
+      if (!seenPhotos.has(safe)) {
+        seenPhotos.add(safe);
+        cleanPhotos.push(safe);
+      }
+    }
+
+    const tracksRes = await normalizeCollectionTracksPayload(body);
+    if (!tracksRes.ok) {
+      res.status(400).json({ error: tracksRes.error });
+      return;
+    }
+
+    if (!cleanText && cleanPhotos.length === 0 && tracksRes.tracks.length === 0) {
+      res.status(400).json({ error: 'Додайте пісні SoundCloud, текст або фото до підбірки.' });
+      return;
+    }
+
+    const db = ensureDatabase();
+    if (!Array.isArray(db.songCollections)) db.songCollections = [];
+
+    const nowIso = new Date().toISOString();
+    const record: RawSongCollection = {
+      id: `scol_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      ...(cleanTitle ? { title: cleanTitle } : {}),
+      text: cleanText,
+      photos: cleanPhotos,
+      tracks: tracksRes.tracks,
+      createdAt: nowIso,
+    };
+
+    db.songCollections = [record, ...db.songCollections];
+    bumpSongsResponseVersion();
+    saveDatabase(db, {
+      slices: ['songs'],
+      bumpCatalogRevision: false,
+    });
+
+    res.status(201).json({
+      collection: enrichSongCollectionForViewer(record, db),
+      collections: getAllEnrichedCollections(db),
+    });
+  });
+
+  app.put('/api/author/song-collections/:id', async (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
+      return;
+    }
+
+    const collectionId = String(req.params.id || '').trim();
+    if (!isValidSongIdParam(collectionId)) {
+      res.status(400).json({ error: 'Некоректний ідентифікатор підбірки.' });
+      return;
+    }
+
+    const db = ensureDatabase();
+    if (!Array.isArray(db.songCollections)) db.songCollections = [];
+    const index = db.songCollections.findIndex((c) => c.id === collectionId);
+    if (index === -1) {
+      res.status(404).json({ error: 'Підбірку не знайдено.' });
+      return;
+    }
+
+    const existing = db.songCollections[index];
+    const body = (req.body || {}) as {
+      title?: unknown;
+      text?: unknown;
+      photos?: unknown;
+      urls?: unknown;
+      tracks?: unknown;
+    };
+
+    const nextTitle =
+      body.title !== undefined
+        ? typeof body.title === 'string'
+          ? stripControlChars(body.title).slice(0, 160)
+          : ''
+        : existing.title || '';
+    const nextText =
+      body.text !== undefined ? sanitizeCollectionText(body.text) : existing.text;
+
+    let nextPhotos = existing.photos || [];
+    if (body.photos !== undefined) {
+      const rawPhotos = Array.isArray(body.photos) ? body.photos : [];
+      const parsedPhotos: string[] = [];
+      const seen = new Set<string>();
+      for (const rawPhoto of rawPhotos.slice(0, MAX_PHOTOS_PER_COLLECTION)) {
+        const safe = sanitizeCollectionPhotoUrl(rawPhoto);
+        if (!safe) {
+          res.status(400).json({ error: 'Одне з фото має некоректне посилання.' });
+          return;
+        }
+        if (!seen.has(safe)) {
+          seen.add(safe);
+          parsedPhotos.push(safe);
+        }
+      }
+      nextPhotos = parsedPhotos;
+    }
+
+    let nextTracks = existing.tracks || [];
+    if (body.tracks !== undefined || body.urls !== undefined) {
+      const tracksRes = await normalizeCollectionTracksPayload(body);
+      if (!tracksRes.ok) {
+        res.status(400).json({ error: tracksRes.error });
+        return;
+      }
+      nextTracks = tracksRes.tracks;
+    }
+
+    if (!nextText && nextPhotos.length === 0 && nextTracks.length === 0) {
+      res.status(400).json({ error: 'Підбірка повинна містити пісні SoundCloud, текст або фото.' });
+      return;
+    }
+
+    const updated: RawSongCollection = {
+      ...existing,
+      ...(nextTitle ? { title: nextTitle } : {}),
+      text: nextText,
+      photos: nextPhotos,
+      tracks: nextTracks,
+      updatedAt: new Date().toISOString(),
+    };
+    if (!nextTitle) {
+      delete updated.title;
+    }
+
+    db.songCollections[index] = updated;
+    bumpSongsResponseVersion();
+    saveDatabase(db, {
+      slices: ['songs'],
+      bumpCatalogRevision: false,
+    });
+
+    res.json({
+      collection: enrichSongCollectionForViewer(updated, db),
+      collections: getAllEnrichedCollections(db),
+    });
+  });
+
+  app.delete('/api/author/song-collections/:id', (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
+      return;
+    }
+
+    const collectionId = String(req.params.id || '').trim();
+    if (!isValidSongIdParam(collectionId)) {
+      res.status(400).json({ error: 'Некоректний ідентифікатор підбірки.' });
+      return;
+    }
+
+    const db = ensureDatabase();
+    if (!Array.isArray(db.songCollections)) db.songCollections = [];
+    const beforeLen = db.songCollections.length;
+    db.songCollections = db.songCollections.filter((c) => c.id !== collectionId);
+    if (db.songCollections.length === beforeLen) {
+      res.status(404).json({ error: 'Підбірку не знайдено.' });
+      return;
+    }
+
+    bumpSongsResponseVersion();
+    saveDatabase(db, {
+      slices: ['songs'],
+      bumpCatalogRevision: false,
+    });
+
+    res.json({
+      deletedId: collectionId,
+      collections: getAllEnrichedCollections(db),
+    });
   });
 }

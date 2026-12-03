@@ -63,11 +63,9 @@ interface TopUtilityDropdownProps {
   siteFeedbackItems?: FeedbackRecord[];
   onSiteFeedbackItemsChange?: (items: FeedbackRecord[]) => void;
   unreadFeedbackRepliesCount?: number;
-  unreadDonationsCount?: number;
   isAdmin?: boolean;
   getAdminToken?: (forceRefresh?: boolean) => Promise<string | null>;
   onFeedbackRepliesMarkedRead?: () => void;
-  onOpenLeaderboard?: () => void;
   onOpenAuthorStudio?: () => void;
   initialMenuOpen?: boolean;
   onOpenAuthModal?: () => void;
@@ -236,11 +234,9 @@ export function TopUtilityDropdown({
   siteFeedbackItems,
   onSiteFeedbackItemsChange,
   unreadFeedbackRepliesCount = 0,
-  unreadDonationsCount = 0,
   isAdmin = false,
   getAdminToken,
   onFeedbackRepliesMarkedRead,
-  onOpenLeaderboard,
   onOpenAuthorStudio,
   initialMenuOpen = false,
   onOpenAuthModal,

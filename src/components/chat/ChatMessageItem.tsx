@@ -7,14 +7,15 @@ import {
   type ReactElement,
 } from 'react';
 import {
-  ArrowUpRight,
   Check,
   CornerUpLeft,
   Flag,
   MoreHorizontal,
+  Pause,
   Pencil,
   Pin,
   PinOff,
+  Play,
   SmilePlus,
   Trash2,
   VolumeX,
@@ -31,13 +32,11 @@ import { doesMessageMentionUser } from '../../utils/chatMentions.ts';
 import { triggerHapticFeedback } from '../../utils/haptics.ts';
 import { UserRankBadges } from '../UserRankBadges.tsx';
 import {
-  AttachmentBadgeIcon,
   canGroupMessages,
   ChatAvatar,
   EDIT_WINDOW_MS,
   formatDateDivider,
   formatMessageTime,
-  getAttachmentTypeLabel,
   getDateKey,
   renderHighlightedText,
   SystemNewsIcon,
@@ -78,6 +77,8 @@ export interface ChatMessageRowData {
   onReportMessage: (msg: GlobalChatMessage) => void;
   onLongPress?: (msg: GlobalChatMessage) => void;
   onOpenAttachment?: (attachment: ChatMessageAttachment) => void;
+  activePlayingSongId?: string | null;
+  isSongPlaying?: boolean;
 }
 
 export const ChatMessageItem = memo(function ChatMessageItem({
@@ -119,6 +120,8 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   onReportMessage,
   onLongPress,
   onOpenAttachment,
+  activePlayingSongId,
+  isSongPlaying,
 }: {
   msg: GlobalChatMessage;
   prevMsg?: GlobalChatMessage;
@@ -158,6 +161,8 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   onReportMessage: (msg: GlobalChatMessage) => void;
   onLongPress?: (msg: GlobalChatMessage) => void;
   onOpenAttachment?: (attachment: ChatMessageAttachment) => void;
+  activePlayingSongId?: string | null;
+  isSongPlaying?: boolean;
 }) {
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
@@ -294,9 +299,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
         hasFramedCard
           ? `px-3 py-2.5 ${innerSurfaceClass}`
           : `${isGrouped ? 'px-2.5 sm:px-3 py-1' : 'px-2.5 sm:px-3 pt-2 pb-1.5'} rounded-xl ${
-              isSystemMsg
-                ? 'bg-white/[0.025] hover:bg-white/[0.045]'
-                : isOwn && !isAdminMsg
+              isOwn && !isAdminMsg
                 ? 'bg-white/[0.03] hover:bg-white/[0.055]'
                 : 'hover:bg-white/[0.035]'
             }`
@@ -314,9 +317,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
         </div>
       ) : (
         <div
-          className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
-            isSystemMsg ? 'bg-white/[0.06]' : 'bg-night-elevated'
-          } ${avatarRingClass}`}
+          className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-night-elevated ${avatarRingClass}`}
         >
           {isSystemMsg ? (
             <SystemNewsIcon kind={msg.systemKind} className="w-4 h-4" />
@@ -332,8 +333,8 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           <div className="flex items-center justify-between gap-2 min-w-0 pr-1">
             <div className="flex items-center gap-1.5 flex-wrap min-w-0">
               <span
-                className={`text-[13px] font-semibold truncate max-w-full ${
-                  isSystemMsg ? 'text-amber-200' : isOwn ? 'text-paper' : 'text-cream'
+                className={`inline-flex items-center text-[13px] leading-none font-semibold truncate max-w-full ${
+                  isOwn ? 'text-paper' : 'text-cream'
                 }`}
               >
                 {msg.authorName}
@@ -342,19 +343,19 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                 <>
                   {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
                   {isAdminMsg && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-silver text-night font-semibold whitespace-nowrap shrink-0">
+                    <span className="inline-flex items-center text-[10px] leading-none px-1.5 py-0.5 rounded bg-silver text-night font-semibold whitespace-nowrap shrink-0">
                       Адмін
                     </span>
                   )}
                 </>
               )}
               {isPinned && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300 font-medium whitespace-nowrap shrink-0">
+                <span className="inline-flex items-center gap-0.5 text-[10px] leading-none text-amber-300 font-medium whitespace-nowrap shrink-0">
                   <Pin className="w-2.5 h-2.5" />
                   Закріплено
                 </span>
               )}
-              <span className="text-[11px] text-parchment/60 tabular-nums whitespace-nowrap">
+              <span className="inline-flex items-center text-[11px] leading-none text-parchment/60 tabular-nums whitespace-nowrap">
                 {formatMessageTime(msg.createdAt)}
                 {msg.editedAt ? ' · ред.' : ''}
               </span>
@@ -489,8 +490,23 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                 uiState.setLeaderboardOpen(true);
               }
             }}
-            className="block w-full text-left text-[13px] sm:text-sm text-cream/95 hover:text-amber-200 hover:underline decoration-amber-300/55 underline-offset-2 leading-relaxed break-words whitespace-pre-wrap pr-10 md:pr-4 transition-colors cursor-pointer"
+            className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap pr-10 md:pr-4 transition-colors cursor-pointer ${
+              msg.attachment?.type === 'song' &&
+              activePlayingSongId === msg.attachment.id &&
+              isSongPlaying
+                ? 'text-amber-200'
+                : 'text-cream/95 hover:text-amber-200 hover:underline decoration-amber-300/55 underline-offset-2'
+            }`}
           >
+            {msg.attachment?.type === 'song' && (
+              <span className="inline-flex items-center justify-center align-middle mr-1.5 -mt-0.5 text-amber-300">
+                {activePlayingSongId === msg.attachment.id && isSongPlaying ? (
+                  <Pause className="w-3.5 h-3.5 fill-current" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                )}
+              </span>
+            )}
             {renderHighlightedText(msg.text, searchQuery, guestUserDisplayName)}
             {isGrouped && msg.editedAt && (
               <span className="ml-1.5 text-[10px] text-parchment/55">(ред.)</span>
@@ -503,33 +519,6 @@ export const ChatMessageItem = memo(function ChatMessageItem({
               <span className="ml-1.5 text-[10px] text-parchment/55">(ред.)</span>
             )}
           </p>
-        )}
-
-        {msg.attachment && (msg.attachment.type as string) !== 'radio' && (
-          <button
-            type="button"
-            onClick={() => onOpenAttachment?.(msg.attachment!)}
-            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 hover:border-white/25 hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
-                <AttachmentBadgeIcon type={msg.attachment.type} />
-              </span>
-              <div className="min-w-0">
-                <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
-                  {getAttachmentTypeLabel(msg.attachment.type)}
-                  {msg.attachment.subtitle ? ` · ${msg.attachment.subtitle}` : ''}
-                </p>
-                <p className="text-xs font-medium text-paper truncate">
-                  {msg.attachment.title}
-                </p>
-              </div>
-            </div>
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-silver shrink-0 whitespace-nowrap">
-              <span>Відкрити</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </span>
-          </button>
         )}
 
         {/* Reactions Row */}
@@ -803,6 +792,8 @@ export function ChatMessageRow({
   onReportMessage,
   onLongPress,
   onOpenAttachment,
+  activePlayingSongId,
+  isSongPlaying,
 }: RowComponentProps<ChatMessageRowData>): ReactElement | null {
   const msg = messages[index];
   if (!msg) return null;
@@ -847,6 +838,8 @@ export function ChatMessageRow({
         onReportMessage={onReportMessage}
         onLongPress={onLongPress}
         onOpenAttachment={onOpenAttachment}
+        activePlayingSongId={activePlayingSongId}
+        isSongPlaying={isSongPlaying}
       />
     </div>
   );

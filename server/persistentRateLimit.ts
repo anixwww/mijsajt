@@ -1,16 +1,6 @@
 import type { ClientRateLimitInfo, IncrementResponse, Options, Store } from 'express-rate-limit';
 import { getSqliteDb } from './sqliteStore.ts';
 
-const MAX_BUCKETS = 10_000;
-
-export function configurePersistentRateLimitPath(_filePath: string): void {
-  // No-op for SQLite
-}
-
-export function flushRateLimitStoreSync(): void {
-  // No-op for SQLite (WAL transactions are immediate)
-}
-
 export function checkPersistentRateLimit(
   bucketKey: string,
   maxRequests: number,

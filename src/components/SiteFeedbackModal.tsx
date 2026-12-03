@@ -268,15 +268,11 @@ export function SiteFeedbackModal({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                {!guestUser ? (
+              <div className={`flex items-center gap-2 pt-0.5 ${!guestUser ? 'justify-between' : 'justify-end'}`}>
+                {!guestUser && (
                   <p className="text-[11px] text-stone-warm">
                     Увійдіть в акаунт, щоб отримувати відповіді автора тут.
                   </p>
-                ) : (
-                  <span className="text-[11px] text-stone-warm truncate">
-                    Від імені: {guestUser.displayName}
-                  </span>
                 )}
 
                 <button

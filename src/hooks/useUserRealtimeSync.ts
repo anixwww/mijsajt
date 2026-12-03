@@ -391,13 +391,10 @@ export function useUserRealtimeSync({
   );
 
   const isAdmin = useAuthStore((s) => s.isAdmin);
-  const setUnreadDonationsCount = useUiStore((s) => s.setUnreadDonationsCount);
   const setAdminDonationNotification = useUiStore((s) => s.setAdminDonationNotification);
-  const unreadDonationsCount = useUiStore((s) => s.unreadDonationsCount);
 
   useEffect(() => {
     if (!isAdmin) {
-      setUnreadDonationsCount(0);
       setAdminDonationNotification(null);
       return;
     }
@@ -425,7 +422,6 @@ export function useUserRealtimeSync({
             unreadCount++;
           }
           if (unreadCount > 0) {
-            setUnreadDonationsCount(unreadCount);
             const notifiedId = localStorage.getItem('dankiv_notified_donation_id');
             if (latest.id !== notifiedId) {
               localStorage.setItem('dankiv_notified_donation_id', latest.id);
@@ -456,7 +452,7 @@ export function useUserRealtimeSync({
       active = false;
       window.clearInterval(interval);
     };
-  }, [isAdmin, setUnreadDonationsCount]);
+  }, [isAdmin]);
 
   // Admin notification bell polling (Prose = yellow, Store = red, Submissions = white)
   useEffect(() => {
@@ -660,7 +656,6 @@ export function useUserRealtimeSync({
 
   return {
     unreadFeedbackRepliesCount,
-    unreadDonationsCount,
     handleOpenChatModal,
   };
 }

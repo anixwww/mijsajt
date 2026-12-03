@@ -102,7 +102,6 @@ interface UiState {
   heroMarqueeVisible: boolean;
   newWorkNotification: NewWorkNotificationState | null;
   adminDonationNotification: AdminDonationNotification | null;
-  unreadDonationsCount: number;
   latestGhostMessage: GhostMessageState | null;
   newSectionCounts: NewSectionCounts;
   adminNotifications: AdminNotificationItem[];
@@ -143,7 +142,6 @@ interface UiState {
   setHeroMarqueeVisible: (visible: boolean | ((prev: boolean) => boolean)) => void;
   setNewWorkNotification: (notif: NewWorkNotificationState | null) => void;
   setAdminDonationNotification: (notif: AdminDonationNotification | null) => void;
-  setUnreadDonationsCount: (count: number) => void;
   markDonationsSeen: (latestId?: string) => void;
   setLatestGhostMessage: (msg: GhostMessageState | null) => void;
   setNewSectionCounts: (counts: NewSectionCounts) => void;
@@ -181,7 +179,6 @@ export const useUiStore = create<UiState>((set) => ({
   heroMarqueeVisible: readInitialBooleanFlag(HERO_MARQUEE_VISIBLE_STORAGE_KEY, true),
   newWorkNotification: null,
   adminDonationNotification: null,
-  unreadDonationsCount: 0,
   latestGhostMessage: null,
   newSectionCounts: EMPTY_NEW_SECTION_COUNTS,
   adminNotifications: [],
@@ -324,14 +321,13 @@ export const useUiStore = create<UiState>((set) => ({
     }),
   setNewWorkNotification: (newWorkNotification) => set({ newWorkNotification }),
   setAdminDonationNotification: (adminDonationNotification) => set({ adminDonationNotification }),
-  setUnreadDonationsCount: (unreadDonationsCount) => set({ unreadDonationsCount }),
   markDonationsSeen: (latestId) => {
     if (latestId) {
       try {
         localStorage.setItem('dankiv_last_seen_donation_id', latestId);
       } catch {}
     }
-    set({ unreadDonationsCount: 0, adminDonationNotification: null });
+    set({ adminDonationNotification: null });
   },
   setLatestGhostMessage: (latestGhostMessage) => set({ latestGhostMessage }),
   setNewSectionCounts: (newSectionCounts) => set({ newSectionCounts }),

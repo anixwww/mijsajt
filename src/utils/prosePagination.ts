@@ -117,22 +117,3 @@ export function paginateProseText(text: string, wordsPerPage = PROSE_WORDS_PER_P
 
   return pages.length > 0 ? pages : [[normalized]];
 }
-
-export function getProsePreviewPages(
-  text: string,
-  maxPreviewPages = 2,
-  wordsPerPage = PROSE_WORDS_PER_PAGE
-): { previewPages: string[]; previewText: string; totalPages: number } {
-  const allPages = paginateProseText(text, wordsPerPage);
-  if (allPages.length === 0) {
-    return { previewPages: [], previewText: '', totalPages: 0 };
-  }
-  const previewPages = allPages
-    .slice(0, Math.max(1, maxPreviewPages))
-    .map((parts) => parts.join('\n\n'));
-  return {
-    previewPages,
-    previewText: previewPages.join('\n\n'),
-    totalPages: allPages.length,
-  };
-}

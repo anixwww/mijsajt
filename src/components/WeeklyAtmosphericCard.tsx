@@ -4,7 +4,7 @@ export const WEEKLY_ATMOSPHERIC_SURFACE_CLASS =
   'relative overflow-hidden rounded-[28px] bg-gradient-to-b from-paper-warm via-[#EAE6DC] to-[#E2DDD1] dark:from-night-card dark:via-night-panel dark:to-night-deep px-6 py-8 sm:px-12 sm:py-12 shadow-[0_24px_60px_-32px_rgba(20,30,22,0.2)] dark:shadow-[0_28px_70px_-30px_rgba(0,0,0,0.8)]';
 
 export const WEEKLY_ICON_BTN_CLASS =
-  'inline-flex items-center justify-center w-9 h-9 rounded-xl bg-pine/10 dark:bg-white/[0.07] text-[#242B26] dark:text-[#F1EFE7] hover:bg-pine/18 dark:hover:bg-white/[0.15] active:scale-[0.94] transition-all duration-150 shrink-0 cursor-pointer disabled:opacity-45 disabled:pointer-events-none';
+  'inline-flex items-center justify-center w-9 h-9 rounded-xl bg-transparent text-[#242B26] dark:text-[#F1EFE7] hover:opacity-75 active:scale-[0.94] transition-all duration-150 shrink-0 cursor-pointer disabled:opacity-45 disabled:pointer-events-none';
 
 export function WeeklyAtmosphericBackdrop() {
   return (

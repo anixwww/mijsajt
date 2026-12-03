@@ -20,10 +20,6 @@ const TRACKED_SECTIONS: TrackedNewSection[] = ['poetry', 'prose', 'blog', 'store
 
 let memorySeenFallback: SeenSectionItemsMap | null = null;
 
-export function isTrackedNewSection(section: SectionId): section is TrackedNewSection {
-  return section === 'poetry' || section === 'prose' || section === 'blog' || section === 'store';
-}
-
 function getCatalogIdsBySection(catalog: CatalogResponse): SeenSectionItemsMap {
   return {
     poetry: (catalog.poems || []).map((p) => p.id).filter(Boolean),
@@ -153,29 +149,6 @@ export function syncNewSectionCounts(
   }
 
   writeStoredSeenMap(nextMap);
-  return counts;
-}
-
-export function computeNewSectionCountsFromStorage(catalog: CatalogResponse): NewSectionCounts {
-  const seenMap = readStoredSeenMap();
-  if (!seenMap) return EMPTY_NEW_SECTION_COUNTS;
-
-  const idsBySection = getCatalogIdsBySection(catalog);
-  const counts: NewSectionCounts = {
-    poetry: 0,
-    prose: 0,
-    blog: 0,
-    store: 0,
-  };
-
-  for (const section of TRACKED_SECTIONS) {
-    const seenSet = new Set(seenMap[section]);
-    counts[section] = idsBySection[section].reduce(
-      (acc, id) => (seenSet.has(id) ? acc : acc + 1),
-      0
-    );
-  }
-
   return counts;
 }
 

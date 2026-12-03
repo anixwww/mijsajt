@@ -1,4 +1,4 @@
-import { Bookmark, Check, ShoppingBag, Star } from 'lucide-react';
+import { Bookmark, Check, ShoppingBag } from 'lucide-react';
 import type { CSSProperties } from 'react';
 
 const SPARK_ANGLES = [0, 60, 120, 180, 240, 300] as const;
@@ -92,46 +92,6 @@ export function CartBloomIcon({
       )}
       <Icon
         key={bloomKey > 0 ? `cart-icon-${bloomKey}` : 'cart-icon-static'}
-        className={`${className} ${showBloom ? 'heart-bloom-pop' : ''}`}
-        strokeWidth={strokeWidth}
-      />
-    </span>
-  );
-}
-
-interface StarBloomIconProps {
-  bloomKey?: number;
-  className?: string;
-  strokeWidth?: number;
-}
-
-export function StarBloomIcon({
-  bloomKey = 0,
-  className = 'w-3.5 h-3.5',
-  strokeWidth = 1.85,
-}: StarBloomIconProps) {
-  const showBloom = bloomKey > 0;
-
-  return (
-    <span className="relative inline-flex items-center justify-center shrink-0">
-      {showBloom && (
-        <span
-          key={`star-bloom-${bloomKey}`}
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 flex items-center justify-center"
-        >
-          <span className="heart-bloom-ring absolute w-5 h-5 rounded-full border border-[#FACC15]/85" />
-          {SPARK_ANGLES.map((angle) => (
-            <span
-              key={angle}
-              style={{ '--petal-angle': `${angle}deg` } as CSSProperties}
-              className="heart-bloom-petal absolute w-1 h-1 rounded-full bg-[#FACC15]"
-            />
-          ))}
-        </span>
-      )}
-      <Star
-        key={bloomKey > 0 ? `star-icon-${bloomKey}` : 'star-icon-static'}
         className={`${className} ${showBloom ? 'heart-bloom-pop' : ''}`}
         strokeWidth={strokeWidth}
       />

@@ -208,6 +208,8 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
   app.put('/api/author/prose-submissions/:id', largeAuthorJsonParser);
   app.post('/api/author/products', largeAuthorJsonParser);
   app.put('/api/author/products/:id', largeAuthorJsonParser);
+  app.post('/api/author/song-collections', largeAuthorJsonParser);
+  app.put('/api/author/song-collections/:id', largeAuthorJsonParser);
   app.put('/api/author/settings', largeAuthorJsonParser);
 
   // Raw binary upload for e-book files into database storage (up to 40 MB)
@@ -3682,10 +3684,14 @@ export function registerAuthorRoutes(app: express.Express): void {
       }
 
       saveDatabase(db, { slices: ['poems'] });
+      const poemAuthor =
+        typeof poem.authorName === 'string' && poem.authorName.trim()
+          ? poem.authorName.trim()
+          : 'Андрій Даньків';
       appendSystemNewsMessage(db, {
         systemKind: 'new_poem',
         dedupeKey: `new_poem:${poem.id}`,
-        text: `Опубліковано новий вірш: «${poem.title}»`,
+        text: `Опубліковано новий вірш: «${poem.title}» — ${poemAuthor}`,
         attachment: {
           type: 'poem',
           id: poem.id,
@@ -3786,10 +3792,14 @@ export function registerAuthorRoutes(app: express.Express): void {
       };
       db.prose.unshift(prose);
       saveDatabase(db, { slices: ['prose'] });
+      const proseAuthor =
+        typeof prose.authorName === 'string' && prose.authorName.trim()
+          ? prose.authorName.trim()
+          : 'Андрій Даньків';
       appendSystemNewsMessage(db, {
         systemKind: 'new_prose',
         dedupeKey: `new_prose:${prose.id}`,
-        text: `Опубліковано нову прозу: «${prose.title}»`,
+        text: `Опубліковано нову прозу: «${prose.title}» — ${proseAuthor}`,
         attachment: {
           type: 'prose',
           id: prose.id,

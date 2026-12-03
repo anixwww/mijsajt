@@ -139,7 +139,6 @@ let cachedWebhookInfo: {
   fetchedAtMs: number;
   tokenDigest: string;
 } | null = null;
-let registeredWebhookSecret = '';
 let telegramUpdateOffset = 0;
 let activeTelegramPollPromise: Promise<void> | null = null;
 let configuredDataDir = path.join(process.cwd(), 'data');
@@ -273,7 +272,6 @@ function getOrDeriveWebhookSecretForRegistration(): string {
     .update('telegram-webhook-secret-v1')
     .digest('hex')
     .slice(0, 48);
-  registeredWebhookSecret = derived;
   return derived;
 }
 
@@ -1337,7 +1335,6 @@ export function registerTelegramBotRoutes(app: Express, deps: TelegramBotRouteDe
         drop_pending_updates: false,
       });
       cachedWebhookInfo = null;
-      registeredWebhookSecret = '';
       if (!del.ok) {
         res.status(502).json({ error: del.description || 'Не вдалося вимкнути webhook.' });
         return;

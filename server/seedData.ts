@@ -292,6 +292,16 @@ export interface RawSong {
   addedAt: string;
 }
 
+export interface RawSongCollection {
+  id: string;
+  title?: string;
+  text: string;
+  photos: string[];
+  tracks: RawSong[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface SiteDatabase {
   activityResetAt?: string;
   heroLeadText: string;
@@ -359,6 +369,7 @@ export interface SiteDatabase {
   userDeletedNotificationIds?: Record<string, string[]>;
   songs: RawSong[];
   songLikes: Record<string, string[]>;
+  songCollections: RawSongCollection[];
   analytics: SiteAnalyticsData;
 }
 
@@ -463,6 +474,7 @@ export const INITIAL_DATABASE: SiteDatabase = {
   userDeletedNotificationIds: {},
   songs: [],
   songLikes: {},
+  songCollections: [],
   analytics: {
     totalSessions: 0,
     seenSessionIds: [],

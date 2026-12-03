@@ -5261,7 +5261,6 @@ function hasPaidProseAccess(
 
   const buildUserNotifications = async (
     req: Request,
-    res: Response,
     options?: { skipHydrate?: boolean }
   ) => {
     const db = ensureDatabase();
@@ -5490,7 +5489,7 @@ function hasPaidProseAccess(
   };
 
   app.get('/api/user/notifications', async (req: Request, res: Response) => {
-    const result = await buildUserNotifications(req, res);
+    const result = await buildUserNotifications(req);
     res.json(result.empty);
   });
 
@@ -5500,7 +5499,7 @@ function hasPaidProseAccess(
       return;
     }
 
-    const result = await buildUserNotifications(req, res, { skipHydrate: true });
+    const result = await buildUserNotifications(req, { skipHydrate: true });
     if (!result.ownerKey) {
       res.json({ ok: true, updatedCount: 0 });
       return;
@@ -5633,7 +5632,7 @@ function hasPaidProseAccess(
       return;
     }
 
-    const result = await buildUserNotifications(req, res, { skipHydrate: true });
+    const result = await buildUserNotifications(req, { skipHydrate: true });
     if (!result.ownerKey) {
       res.json({ ok: true, deletedCount: 0 });
       return;

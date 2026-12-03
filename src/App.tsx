@@ -152,8 +152,6 @@ export default function App() {
   const authSessionChecked = useAuthStore((s) => s.authSessionChecked);
   const isAdmin = useAuthStore((s) => s.isAdmin);
   const telegramSubscription = useAuthStore((s) => s.telegramSubscription);
-  const hasUnreadReply = useAuthStore((s) => s.hasUnreadReply);
-  const unreadChatMentionsCount = useAuthStore((s) => s.unreadChatMentionsCount);
   const mySiteFeedback = useAuthStore((s) => s.mySiteFeedback);
   const setMySiteFeedback = useAuthStore((s) => s.setMySiteFeedback);
   const markFeedbackRepliesRead = useAuthStore((s) => s.markFeedbackRepliesRead);
@@ -178,7 +176,7 @@ export default function App() {
     handleLogoutGuest,
   } = useAuthSession();
 
-  const { unreadFeedbackRepliesCount, unreadDonationsCount, handleOpenChatModal } = useUserRealtimeSync({
+  const { unreadFeedbackRepliesCount, handleOpenChatModal } = useUserRealtimeSync({
     getGuestToken,
     getAdminToken,
     guestSessionTokenRef,
@@ -196,11 +194,13 @@ export default function App() {
   const [activeSong, setActiveSong] = useState<Song | null>(null);
   const [songPlaylist, setSongPlaylist] = useState<Song[]>([]);
   const [songIsPlaying, setSongIsPlaying] = useState<boolean>(false);
+  const [loopedSongId, setLoopedSongId] = useState<string | null>(null);
 
   const handlePlaySong = useCallback((song: Song, playlist: Song[]) => {
     setActiveSong(song);
     setSongPlaylist(playlist);
     setSongIsPlaying(true);
+    setLoopedSongId((prev) => (prev === song.id ? prev : null));
   }, []);
 
   const handlePauseSong = useCallback(() => {
@@ -210,7 +210,19 @@ export default function App() {
   const handleStopSong = useCallback(() => {
     setActiveSong(null);
     setSongIsPlaying(false);
+    setLoopedSongId(null);
   }, []);
+
+  const handleToggleLoopSong = useCallback(
+    (songId?: string) => {
+      const targetId = songId || activeSong?.id;
+      if (!targetId) return;
+      setLoopedSongId((prev) => (prev === targetId ? null : targetId));
+    },
+    [activeSong?.id]
+  );
+
+  const isActiveSongLooped = Boolean(activeSong?.id && loopedSongId === activeSong.id);
 
   useEffect(() => {
     if (activeSection !== 'poetry' && poetryImmersionMode) {
@@ -816,13 +828,13 @@ export default function App() {
                   getAdminToken={getAdminToken}
                   onOpenLeaderboard={handleOpenLeaderboardStable}
                   onOpenChat={handleOpenChatModal}
-                  hasUnreadReply={hasUnreadReply}
-                  unreadChatMentionsCount={unreadChatMentionsCount}
                   onLogout={handleLogoutGuest}
                   activePlayingSongId={activeSong?.id ?? null}
                   isPlaying={songIsPlaying}
+                  isLoopingSong={isActiveSongLooped}
                   onPlaySong={handlePlaySong}
                   onPause={handlePauseSong}
+                  onToggleLoopSong={handleToggleLoopSong}
                   renderShowcase={(quickActionsNode) => (
                     <HomeShowcaseSection
                       poems={catalog?.poems ?? []}
@@ -950,6 +962,7 @@ export default function App() {
             activeSong={activeSong}
             playlist={songPlaylist}
             isPlaying={songIsPlaying}
+            isLooping={isActiveSongLooped}
             onPlaySong={handlePlaySong}
             onPause={handlePauseSong}
             onStop={handleStopSong}
@@ -968,7 +981,6 @@ export default function App() {
               fetchCatalog={fetchCatalog}
               handleAuthenticatedGuest={handleAuthenticatedGuest}
               handleGuestUserUpdated={handleGuestUserUpdated}
-              handleLogoutGuest={handleLogoutGuest}
               handleForgetRememberedGuest={handleForgetRememberedGuest}
               handleTelegramVerified={handleTelegramVerified}
               handleClearTelegramVerification={handleClearTelegramVerification}
@@ -993,6 +1005,10 @@ export default function App() {
               handleHomeActionInterviewsUpdated={handleHomeActionInterviewsUpdated}
               handleHomeRepeatersUpdated={handleHomeRepeatersUpdated}
               handleShowVisitorCounterUpdated={handleShowVisitorCounterUpdated}
+              activePlayingSongId={activeSong?.id ?? null}
+              isSongPlaying={songIsPlaying}
+              onPlaySong={handlePlaySong}
+              onPauseSong={handlePauseSong}
             />
           </Suspense>
         </div>

@@ -10,7 +10,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
-  ArrowUpRight,
   Clock,
   CornerUpLeft,
   Crown,
@@ -18,8 +17,10 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  Pause,
   Pin,
   PinOff,
+  Play,
   SendHorizontal,
   Trash2,
   VolumeX,
@@ -31,6 +32,7 @@ import type {
   ChatMutedUserEntry,
   GlobalChatMessage,
   GuestUser,
+  Song,
   UserLeaderboardResponse,
   UserTopBadges,
 } from '../types.ts';
@@ -61,10 +63,8 @@ import {
 } from '../utils/useChatMentionAutocomplete.ts';
 import { doesMessageMentionUser } from '../utils/chatMentions.ts';
 import {
-  AttachmentBadgeIcon,
   ChatAvatar,
   formatMessageTime,
-  getAttachmentTypeLabel,
   renderHighlightedText,
   SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
@@ -78,6 +78,10 @@ interface HeroCommunityHubProps {
   getAdminToken?: (forceRefresh?: boolean) => Promise<string | null>;
   onOpenChat?: () => void;
   onOpenLeaderboard: () => void;
+  activePlayingSongId?: string | null;
+  isSongPlaying?: boolean;
+  onPlaySong?: (song: Song, playlist: Song[]) => void;
+  onPauseSong?: () => void;
 }
 
 function formatPointsLabel(points: number): string {
@@ -98,6 +102,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   getAdminToken,
   onOpenChat,
   onOpenLeaderboard,
+  activePlayingSongId = null,
+  isSongPlaying = false,
+  onPlaySong,
+  onPauseSong,
 }: HeroCommunityHubProps) {
   const chatModalOpen = useUiStore((s) => s.chatOpen);
   const setChatFullscreen = useUiStore((s) => s.setChatFullscreen);
@@ -1122,6 +1130,27 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
   const handleAttachmentClick = useCallback(
     (attachment: ChatMessageAttachment) => {
+      if (attachment.type === 'song') {
+        const songUrl = attachment.soundcloudUrl || attachment.embedTargetUrl;
+        if (!songUrl) return;
+        triggerHapticFeedback(12);
+        if (activePlayingSongId === attachment.id && isSongPlaying) {
+          onPauseSong?.();
+        } else {
+          const songItem: Song = {
+            id: attachment.id,
+            title: attachment.title,
+            artist: attachment.subtitle || 'SoundCloud',
+            soundcloudUrl: songUrl,
+            embedTargetUrl: attachment.embedTargetUrl || songUrl,
+            ...(attachment.artworkUrl ? { artworkUrl: attachment.artworkUrl } : {}),
+            addedAt: new Date().toISOString(),
+            likesCount: 0,
+          };
+          onPlaySong?.(songItem, [songItem]);
+        }
+        return;
+      }
       if (attachment.type === 'poem') {
         void ensureCatalogItemReady('poem', attachment.id);
         setActiveSection('poetry');
@@ -1155,7 +1184,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         return;
       }
     },
-    [setActiveSection, setDeepLinkItemId]
+    [activePlayingSongId, isSongPlaying, onPauseSong, onPlaySong, setActiveSection, setDeepLinkItemId]
   );
 
   const handleChatScroll = useCallback(() => {
@@ -1172,12 +1201,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         .slice(-60),
     [messages, chatFilters]
   );
-  const latestChatMessage = visibleMessages.length > 0 ? visibleMessages[visibleMessages.length - 1] : null;
-  const latestChatPreview = latestChatMessage
-    ? `${latestChatMessage.authorName}: ${
-        latestChatMessage.text || latestChatMessage.attachment?.title || ''
-      }`.trim()
-    : '';
 
   const markInlineChatRead = useCallback(() => {
     const nowMs = Date.now();
@@ -1522,20 +1545,12 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                         targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                       }}
                       className={`group/pin relative flex items-start gap-2.5 min-w-0 rounded-xl px-2.5 py-2 transition-colors cursor-pointer ${
-                        isSystemMsg
-                          ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.025] dark:hover:bg-white/[0.045]'
-                          : isOwn && !isAdminMsg
-                            ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.03] dark:hover:bg-white/[0.055]'
-                            : 'hover:bg-ink/[0.035] dark:hover:bg-white/[0.035]'
+                        isOwn && !isAdminMsg
+                          ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.03] dark:hover:bg-white/[0.055]'
+                          : 'hover:bg-ink/[0.035] dark:hover:bg-white/[0.035]'
                       }`}
                     >
-                      <span
-                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
-                          isSystemMsg
-                            ? 'bg-amber-500/12 dark:bg-white/[0.06]'
-                            : 'bg-ink/[0.06] dark:bg-night-elevated'
-                        }`}
-                      >
+                      <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-ink/[0.06] dark:bg-night-elevated">
                         {isSystemMsg ? (
                           <SystemNewsIcon kind={pinnedMsg.systemKind} className="w-3.5 h-3.5" />
                         ) : (
@@ -1548,14 +1563,12 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-1.5 min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap text-xs leading-tight min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap leading-none min-w-0">
                             <span
-                              className={`text-[13px] font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
-                                isSystemMsg
-                                  ? 'text-amber-700 dark:text-amber-200'
-                                  : isOwn
-                                    ? 'text-pine dark:text-paper'
-                                    : 'text-pine-night dark:text-cream'
+                              className={`inline-flex items-center text-[13px] leading-none font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
+                                isOwn
+                                  ? 'text-pine dark:text-paper'
+                                  : 'text-pine-night dark:text-cream'
                               }`}
                             >
                               {pinnedMsg.authorName}
@@ -1566,18 +1579,18 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                   <UserRankBadges badges={pinnedMsg.authorBadges} size="xs" />
                                 )}
                                 {isAdminMsg && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
+                                  <span className="inline-flex items-center text-[10px] leading-none px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
                                     Адмін
                                   </span>
                                 )}
                               </>
                             )}
-                            <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
+                            <span className="inline-flex items-center gap-0.5 text-[10px] leading-none text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
                               <Pin className="w-2.5 h-2.5" />
                               Закріплено
                             </span>
                             {pinnedMsg.createdAt && (
-                              <span className="text-[11px] text-ink-muted/75 dark:text-parchment/60 tabular-nums whitespace-nowrap">
+                              <span className="inline-flex items-center text-[11px] leading-none text-ink-muted/75 dark:text-parchment/60 tabular-nums whitespace-nowrap">
                                 {formatMessageTime(pinnedMsg.createdAt)}
                                 {pinnedMsg.editedAt ? ' · ред.' : ''}
                               </span>
@@ -1612,42 +1625,47 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           </div>
                         )}
 
-                        <p className="text-[13px] sm:text-sm leading-relaxed text-ink/90 dark:text-cream/95 break-words whitespace-pre-wrap">
-                          {renderHighlightedText(pinnedMsg.text, '', guestUser.displayName)}
-                        </p>
-
-                        {pinnedMsg.attachment &&
-                          (pinnedMsg.attachment.type as string) !== 'radio' && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleAttachmentClick(pinnedMsg.attachment!);
-                              }}
-                              className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-ink/[0.035] border border-ink/10 hover:border-ink/20 hover:bg-ink/[0.06] dark:bg-white/[0.04] dark:border-white/10 dark:hover:border-white/25 dark:hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <span className="w-7 h-7 rounded-lg bg-ink/[0.05] dark:bg-white/[0.06] flex items-center justify-center shrink-0">
-                                  <AttachmentBadgeIcon type={pinnedMsg.attachment.type} />
-                                </span>
-                                <div className="min-w-0">
-                                  <p className="text-[10px] uppercase tracking-wider text-ink-muted dark:text-parchment/75 truncate">
-                                    {getAttachmentTypeLabel(pinnedMsg.attachment.type)}
-                                    {pinnedMsg.attachment.subtitle
-                                      ? ` · ${pinnedMsg.attachment.subtitle}`
-                                      : ''}
-                                  </p>
-                                  <p className="text-xs font-medium text-pine-night dark:text-paper truncate">
-                                    {pinnedMsg.attachment.title}
-                                  </p>
-                                </div>
-                              </div>
-                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-pine dark:text-silver shrink-0 whitespace-nowrap">
-                                <span>Відкрити</span>
-                                <ArrowUpRight className="w-3.5 h-3.5" />
+                        {isSystemMsg &&
+                        ((pinnedMsg.attachment && (pinnedMsg.attachment.type as string) !== 'radio') ||
+                          pinnedMsg.systemKind === 'donation') ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (
+                                pinnedMsg.attachment &&
+                                (pinnedMsg.attachment.type as string) !== 'radio'
+                              ) {
+                                handleAttachmentClick(pinnedMsg.attachment);
+                              } else {
+                                onOpenLeaderboard();
+                              }
+                            }}
+                            className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap transition-colors cursor-pointer ${
+                              pinnedMsg.attachment?.type === 'song' &&
+                              activePlayingSongId === pinnedMsg.attachment.id &&
+                              isSongPlaying
+                                ? 'text-amber-700 dark:text-amber-200'
+                                : 'text-ink/90 dark:text-cream/95 hover:text-amber-800 dark:hover:text-amber-200 hover:underline decoration-amber-600/50 dark:decoration-amber-300/55 underline-offset-2'
+                            }`}
+                          >
+                            {pinnedMsg.attachment?.type === 'song' && (
+                              <span className="inline-flex items-center justify-center align-middle mr-1.5 -mt-0.5 text-amber-600 dark:text-amber-300">
+                                {activePlayingSongId === pinnedMsg.attachment.id &&
+                                isSongPlaying ? (
+                                  <Pause className="w-3.5 h-3.5 fill-current" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                )}
                               </span>
-                            </button>
-                          )}
+                            )}
+                            {renderHighlightedText(pinnedMsg.text, '', guestUser.displayName)}
+                          </button>
+                        ) : (
+                          <p className="text-[13px] sm:text-sm leading-relaxed text-ink/90 dark:text-cream/95 break-words whitespace-pre-wrap">
+                            {renderHighlightedText(pinnedMsg.text, '', guestUser.displayName)}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1703,20 +1721,12 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                       className={`group/msg relative flex items-start gap-2.5 min-w-0 rounded-xl px-2.5 py-2 transition-colors select-text ${
                         showActionStrip
                           ? 'bg-ink/[0.05] dark:bg-white/[0.055]'
-                          : isSystemMsg
-                            ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.025] dark:hover:bg-white/[0.045]'
-                            : isOwn && !isAdminMsg
-                              ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.03] dark:hover:bg-white/[0.055]'
-                              : 'hover:bg-ink/[0.035] dark:hover:bg-white/[0.035]'
+                          : isOwn && !isAdminMsg
+                            ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.03] dark:hover:bg-white/[0.055]'
+                            : 'hover:bg-ink/[0.035] dark:hover:bg-white/[0.035]'
                       }`}
                     >
-                      <span
-                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
-                          isSystemMsg
-                            ? 'bg-amber-500/12 dark:bg-white/[0.06]'
-                            : 'bg-ink/[0.06] dark:bg-night-elevated'
-                        }`}
-                      >
+                      <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-ink/[0.06] dark:bg-night-elevated">
                         {isSystemMsg ? (
                           <SystemNewsIcon kind={msg.systemKind} className="w-3.5 h-3.5" />
                         ) : (
@@ -1726,14 +1736,12 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between gap-1.5 min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap text-xs leading-tight min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap leading-none min-w-0">
                             <span
-                              className={`text-[13px] font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
-                                isSystemMsg
-                                  ? 'text-amber-700 dark:text-amber-200'
-                                  : isOwn
-                                    ? 'text-pine dark:text-paper'
-                                    : 'text-pine-night dark:text-cream'
+                              className={`inline-flex items-center text-[13px] leading-none font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
+                                isOwn
+                                  ? 'text-pine dark:text-paper'
+                                  : 'text-pine-night dark:text-cream'
                               }`}
                             >
                               {msg.authorName}
@@ -1742,19 +1750,19 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                               <>
                                 {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
                                 {isAdminMsg && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
+                                  <span className="inline-flex items-center text-[10px] leading-none px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
                                     Адмін
                                   </span>
                                 )}
                               </>
                             )}
                             {isPinnedMsg && (
-                              <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
+                              <span className="inline-flex items-center gap-0.5 text-[10px] leading-none text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
                                 <Pin className="w-2.5 h-2.5" />
                                 Закріплено
                               </span>
                             )}
-                            <span className="text-[11px] text-ink-muted/75 dark:text-parchment/60 tabular-nums whitespace-nowrap">
+                            <span className="inline-flex items-center text-[11px] leading-none text-ink-muted/75 dark:text-parchment/60 tabular-nums whitespace-nowrap">
                               {formatMessageTime(msg.createdAt)}
                               {msg.editedAt ? ' · ред.' : ''}
                             </span>
@@ -1804,41 +1812,29 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                 onOpenLeaderboard();
                               }
                             }}
-                            className="block w-full text-left text-[13px] sm:text-sm leading-relaxed text-ink/90 dark:text-cream/95 hover:text-amber-800 dark:hover:text-amber-200 hover:underline decoration-amber-600/50 dark:decoration-amber-300/55 underline-offset-2 break-words whitespace-pre-wrap transition-colors cursor-pointer"
+                            className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap transition-colors cursor-pointer ${
+                              msg.attachment?.type === 'song' &&
+                              activePlayingSongId === msg.attachment.id &&
+                              isSongPlaying
+                                ? 'text-amber-700 dark:text-amber-200'
+                                : 'text-ink/90 dark:text-cream/95 hover:text-amber-800 dark:hover:text-amber-200 hover:underline decoration-amber-600/50 dark:decoration-amber-300/55 underline-offset-2'
+                            }`}
                           >
+                            {msg.attachment?.type === 'song' && (
+                              <span className="inline-flex items-center justify-center align-middle mr-1.5 -mt-0.5 text-amber-600 dark:text-amber-300">
+                                {activePlayingSongId === msg.attachment.id && isSongPlaying ? (
+                                  <Pause className="w-3.5 h-3.5 fill-current" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                )}
+                              </span>
+                            )}
                             {renderHighlightedText(msg.text, '', guestUser.displayName)}
                           </button>
                         ) : (
                           <p className="text-[13px] sm:text-sm leading-relaxed text-ink/90 dark:text-cream/95 break-words whitespace-pre-wrap">
                             {renderHighlightedText(msg.text, '', guestUser.displayName)}
                           </p>
-                        )}
-
-                        {msg.attachment && (msg.attachment.type as string) !== 'radio' && (
-                          <button
-                            type="button"
-                            onClick={() => handleAttachmentClick(msg.attachment!)}
-                            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-ink/[0.035] border border-ink/10 hover:border-ink/20 hover:bg-ink/[0.06] dark:bg-white/[0.04] dark:border-white/10 dark:hover:border-white/25 dark:hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="w-7 h-7 rounded-lg bg-ink/[0.05] dark:bg-white/[0.06] flex items-center justify-center shrink-0">
-                                <AttachmentBadgeIcon type={msg.attachment.type} />
-                              </span>
-                              <div className="min-w-0">
-                                <p className="text-[10px] uppercase tracking-wider text-ink-muted dark:text-parchment/75 truncate">
-                                  {getAttachmentTypeLabel(msg.attachment.type)}
-                                  {msg.attachment.subtitle ? ` · ${msg.attachment.subtitle}` : ''}
-                                </p>
-                                <p className="text-xs font-medium text-pine-night dark:text-paper truncate">
-                                  {msg.attachment.title}
-                                </p>
-                              </div>
-                            </div>
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-pine dark:text-silver shrink-0 whitespace-nowrap">
-                              <span>Відкрити</span>
-                              <ArrowUpRight className="w-3.5 h-3.5" />
-                            </span>
-                          </button>
                         )}
 
                         {/* Long-press Action Bar (Reply + Admin moderation / Owner delete) */}
@@ -2111,7 +2107,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           ? `Зачекайте ${slowModeCooldownSec} с...`
                           : replyingTo
                             ? `Відповісти ${replyingTo.authorName}...`
-                            : 'Напишіть повідомлення (або @імʼя)...'
+                            : 'Повідомлення...:'
                       }
                       disabled={isComposerLocked}
                       maxLength={600}

@@ -7,24 +7,6 @@ import { preserveFormattedText } from '../../utils/textFormatting.ts';
 export type WorksSubTab = 'list' | 'compose' | 'submissions' | 'settings';
 export type WorkTypeFilter = 'all' | 'prose' | 'poem' | 'blog';
 
-export interface PoemThemePreset {
-  id: string;
-  label: string;
-  bg: string;
-  text: string;
-}
-
-export const POEM_THEME_PRESETS: ReadonlyArray<PoemThemePreset> = [
-  { id: 'default', label: 'Тема сайту', bg: '', text: '' },
-  { id: 'velvet', label: 'Нічний оксамит', bg: '#0D1117', text: '#F0F6FC' },
-  { id: 'parchment', label: 'Старий пергамент', bg: '#F6F1E7', text: '#2D2319' },
-  { id: 'forest', label: 'Карпатський ліс', bg: '#0D1C15', text: '#D1FAE5' },
-  { id: 'wine', label: 'Винний сутінок', bg: '#241018', text: '#FCE7F3' },
-  { id: 'amber', label: 'Графіт і бурштин', bg: '#1C1917', text: '#FDE68A' },
-  { id: 'indigo', label: 'Глибокий індиго', bg: '#0F172A', text: '#E2E8F0' },
-  { id: 'olive', label: 'Оливковий туман', bg: '#1A1D16', text: '#E9EDC9' },
-];
-
 export interface UploadedProsePdfMeta {
   fileName: string;
   fileSize: number;

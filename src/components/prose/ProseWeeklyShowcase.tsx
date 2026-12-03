@@ -10,7 +10,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  FolderOpen,
   Maximize2,
   Star,
   Trash2,
@@ -365,7 +364,7 @@ function SingleWeeklyProseCard({
               onClick={onToggleLargeText}
               aria-pressed={largeText}
               title={largeText ? 'Стандартний шрифт' : 'Збільшити шрифт'}
-              className="inline-flex items-center justify-center h-9 px-3 rounded-xl bg-pine/10 dark:bg-white/[0.07] text-[#242B26] dark:text-[#F1EFE7] hover:bg-pine/18 text-xs font-medium transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center h-9 px-3 rounded-xl bg-transparent text-[#242B26] dark:text-[#F1EFE7] hover:opacity-75 text-xs font-medium transition-opacity cursor-pointer"
             >
               {largeText ? 'А' : 'А+'}
             </button>
@@ -376,7 +375,7 @@ function SingleWeeklyProseCard({
               title={copiedWeeklyId === weeklyItem.id ? 'Скопійовано' : 'Скопіювати текст'}
               aria-label="Скопіювати текст"
               className={`${WEEKLY_ICON_BTN_CLASS} ${
-                copiedWeeklyId === weeklyItem.id ? 'bg-emerald-500/20 text-emerald-700 dark:text-silver' : ''
+                copiedWeeklyId === weeklyItem.id ? 'text-emerald-700 dark:text-silver' : ''
               }`}
             >
               {copiedWeeklyId === weeklyItem.id ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
@@ -384,7 +383,7 @@ function SingleWeeklyProseCard({
 
             {isAdmin &&
               (confirmDeleteWeeklyId === weeklyItem.id ? (
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-500/15 text-rose-700 dark:text-rose-300 text-xs">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-transparent text-rose-700 dark:text-rose-300 text-xs">
                   <button
                     type="button"
                     disabled={deletingWeeklyId === weeklyItem.id}
@@ -515,8 +514,10 @@ function SingleWeeklyProseCard({
                   setChapterId('base');
                   setPageIndex(0);
                 }}
-                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
-                  chapterId === 'base' ? 'bg-ink dark:bg-[#F1EFE7] text-white dark:text-night font-semibold' : 'bg-pine/10 text-ink-muted'
+                className={`min-h-[38px] px-2.5 py-1.5 rounded-xl bg-transparent text-xs transition-colors cursor-pointer ${
+                  chapterId === 'base'
+                    ? 'text-ink dark:text-[#F1EFE7] font-semibold underline underline-offset-4'
+                    : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-[#F1EFE7]'
                 }`}
               >
                 Основний текст
@@ -531,8 +532,10 @@ function SingleWeeklyProseCard({
                     setChapterId(ch.id);
                     setPageIndex(0);
                   }}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
-                    chapterId === ch.id ? 'bg-ink dark:bg-[#F1EFE7] text-white dark:text-night font-semibold' : 'bg-pine/10 text-ink-muted'
+                  className={`min-h-[38px] px-2.5 py-1.5 rounded-xl bg-transparent text-xs transition-colors cursor-pointer ${
+                    chapterId === ch.id
+                      ? 'text-ink dark:text-[#F1EFE7] font-semibold underline underline-offset-4'
+                      : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-[#F1EFE7]'
                   }`}
                 >
                   {ch.title}
@@ -570,17 +573,17 @@ function SingleWeeklyProseCard({
                   type="button"
                   disabled={safePageIndex === 0}
                   onClick={() => setPageIndex(Math.max(0, safePageIndex - 1))}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-pine/10 text-xs font-medium cursor-pointer disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-2 rounded-xl bg-transparent text-ink dark:text-[#F1EFE7] hover:opacity-75 text-xs font-medium transition-opacity cursor-pointer disabled:opacity-40"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                   <span>Попередня</span>
                 </button>
-                <span className="text-xs font-mono text-ink-muted tabular-nums">{safePageIndex + 1} / {totalPages}</span>
+                <span className="text-xs font-mono text-ink-muted dark:text-parchment tabular-nums">{safePageIndex + 1} / {totalPages}</span>
                 <button
                   type="button"
                   disabled={safePageIndex >= totalPages - 1}
                   onClick={() => setPageIndex(Math.min(totalPages - 1, safePageIndex + 1))}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-pine/10 text-xs font-medium cursor-pointer disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-2 rounded-xl bg-transparent text-ink dark:text-[#F1EFE7] hover:opacity-75 text-xs font-medium transition-opacity cursor-pointer disabled:opacity-40"
                 >
                   <span>Наступна</span>
                   <ChevronRight className="w-3.5 h-3.5" />

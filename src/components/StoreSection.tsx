@@ -979,7 +979,6 @@ export const StoreSection = memo(function StoreSection({
                     onLinkedRatingChange={setPendingProductRating}
                     userHasRated={inspectProduct.userRating !== null}
                     userRatingValue={inspectProduct.userRating}
-                    onWithdrawRating={() => handleWithdrawProductRating(inspectProduct)}
                     withdrawingRating={productRatingSubmittingId === inspectProduct.id}
                     onReviewSubmitted={({ product }) => {
                       if (product) onProductUpdated(product);

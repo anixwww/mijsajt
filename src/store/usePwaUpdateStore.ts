@@ -3,9 +3,7 @@ import { create } from 'zustand';
 
 interface PwaUpdateState {
   updateAvailable: boolean;
-  toastDismissed: boolean;
   isUpdating: boolean;
-  dismissToast: () => void;
   markUpdateAvailable: () => void;
   forceUpdateApp: () => Promise<void>;
 }
@@ -105,12 +103,9 @@ function attachRegistrationWatchers(
 
 export const usePwaUpdateStore = create<PwaUpdateState>((set, get) => ({
   updateAvailable: false,
-  toastDismissed: false,
   isUpdating: false,
 
-  dismissToast: () => set({ toastDismissed: true }),
-
-  markUpdateAvailable: () => set({ updateAvailable: true, toastDismissed: false }),
+  markUpdateAvailable: () => set({ updateAvailable: true }),
 
   forceUpdateApp: async () => {
     if (get().isUpdating) return;

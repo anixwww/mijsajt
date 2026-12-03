@@ -21,6 +21,8 @@ interface SwipeStarRatingProps {
   showHint?: boolean;
   showValue?: boolean | 'active';
   ariaLabel?: string;
+  transparent?: boolean;
+  textColor?: string;
 }
 
 function clampToTenth(raw: number): number {
@@ -39,6 +41,8 @@ export function SwipeStarRating({
   showHint = false,
   showValue = true,
   ariaLabel = 'Оцінка від 0.1 до 5.0 свайпом по зірочках',
+  transparent = false,
+  textColor,
 }: SwipeStarRatingProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [draggingValue, setDraggingValue] = useState<number | null>(null);
@@ -188,9 +192,17 @@ export function SwipeStarRating({
           onKeyDown={handleKeyDown}
           className={`relative inline-flex items-center gap-1 min-h-[44px] py-2.5 px-2 -my-2 -mx-2 rounded-lg touch-none select-none transition-transform ${
             isInteractive
-              ? 'cursor-ew-resize hover:bg-paper dark:hover:bg-night-elevated focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver'
+              ? transparent
+                ? 'cursor-ew-resize focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver'
+                : 'cursor-ew-resize hover:bg-paper dark:hover:bg-night-elevated focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver'
               : ''
-          } ${draggingValue !== null ? 'bg-paper dark:bg-night-elevated scale-[1.03]' : ''}`}
+          } ${
+            draggingValue !== null
+              ? transparent
+                ? 'scale-[1.03]'
+                : 'bg-paper dark:bg-night-elevated scale-[1.03]'
+              : ''
+          }`}
         >
           {[1, 2, 3, 4, 5].map((starIndex) => {
             const fillRatio = Math.max(0, Math.min(1, displayValue - (starIndex - 1)));
@@ -248,10 +260,15 @@ export function SwipeStarRating({
         (showValue === 'active' && (draggingValue !== null || hoverValue !== null)) ? (
           <span
             key={burstState.key > 0 ? `val-${burstState.key}` : 'val-static'}
+            style={transparent && textColor ? { color: textColor } : undefined}
             className={`font-mono text-xs tabular-nums transition-colors ${
               draggingValue !== null || hoverValue !== null
-                ? 'font-semibold text-ink bg-[#FEF08A] dark:bg-[#FACC15] px-2 py-0.5 rounded'
-                : 'text-ink-muted dark:text-sandstone-light'
+                ? transparent
+                  ? `font-semibold bg-transparent ${textColor ? '' : 'text-amber-700 dark:text-[#FACC15]'}`
+                  : 'font-semibold text-ink bg-[#FEF08A] dark:bg-[#FACC15] px-2 py-0.5 rounded'
+                : transparent && textColor
+                  ? ''
+                  : 'text-ink-muted dark:text-sandstone-light'
             } ${burstState.key > 0 ? 'counter-pop-bump' : ''}`}
           >
             {displayValue.toFixed(1)}

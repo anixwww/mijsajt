@@ -110,6 +110,33 @@ export interface SongsAddResponse {
   addedSongs: Song[];
 }
 
+export interface SongCollectionTrack {
+  id: string;
+  title: string;
+  artist: string;
+  soundcloudUrl: string;
+  embedTargetUrl: string;
+  artworkUrl?: string;
+  addedAt: string;
+  catalogSongId?: string;
+  likesCount?: number;
+  likedByMe?: boolean;
+}
+
+export interface SongCollection {
+  id: string;
+  title?: string;
+  text: string;
+  photos: string[];
+  tracks: SongCollectionTrack[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SongCollectionsListResponse {
+  collections: SongCollection[];
+}
+
 export type PoemSubmissionStatus = 'pending' | 'approved' | 'rejected';
 
 export interface Poem {
@@ -951,8 +978,6 @@ export interface AuthorAnalyticsReport {
   recentEvents: BehaviorEventRecord[];
 }
 
-export type LeaderboardCategory = 'seniority' | 'time' | 'activity' | 'donors';
-
 export interface LeaderboardSeniorityEntry {
   rank: number;
   uid: string;
@@ -1011,16 +1036,6 @@ export interface AdminSiteUserSummary {
   blockedReason?: string;
 }
 
-export interface DonationEntry {
-  id: string;
-  guestUid?: string;
-  displayName: string;
-  photoUrl?: string;
-  amountUah: number;
-  note?: string;
-  donatedAt: string;
-}
-
 export interface UserLeaderboardResponse {
   seniority: LeaderboardSeniorityEntry[];
   time: LeaderboardTimeEntry[];
@@ -1050,13 +1065,16 @@ export interface FeedbackRecord {
   readByUser?: boolean;
 }
 
-export type ChatAttachmentType = 'poem' | 'prose' | 'product' | 'blog';
+export type ChatAttachmentType = 'poem' | 'prose' | 'product' | 'blog' | 'song';
 
 export interface ChatMessageAttachment {
   type: ChatAttachmentType;
   id: string;
   title: string;
   subtitle?: string;
+  soundcloudUrl?: string;
+  embedTargetUrl?: string;
+  artworkUrl?: string;
 }
 
 export type ChatSystemNewsKind =
@@ -1071,7 +1089,6 @@ export type ChatSystemNewsKind =
   | 'user_rating';
 
 export const CHAT_REACTION_EMOJIS = ['❤️', '🔥', '✨', '👏', '🤔'] as const;
-export type ChatReactionEmoji = (typeof CHAT_REACTION_EMOJIS)[number];
 
 export interface PinnedChatMessage {
   id: string;

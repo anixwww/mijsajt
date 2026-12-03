@@ -1,13 +1,14 @@
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Check,
   CheckCircle2,
   Clock,
   ImagePlus,
   MoreHorizontal,
   Music2,
-  Palette,
   Pencil,
-  RefreshCw,
   Save,
   Trash2,
   Upload,
@@ -27,7 +28,6 @@ import { isValidBlogPhotoUrl } from '../../utils/blogMedia.ts';
 import { extractImagePalette } from '../../utils/imagePalette.ts';
 import { readImageAsOptimizedDataUrl } from '../../utils/imageUpload.ts';
 import { preserveFormattedText } from '../../utils/textFormatting.ts';
-import { POEM_THEME_PRESETS } from './StudioWorksTab.tsx';
 import {
   STUDIO_INPUT_CLASS,
   STUDIO_INPUT_SM_CLASS,
@@ -55,11 +55,7 @@ interface SubmissionDraft {
   content: string;
   note: string;
   moderationNote: string;
-  fontSize: 'sm' | 'base' | 'lg' | 'xl' | '2xl';
   textAlign: 'left' | 'center' | 'right';
-  lineSpacing: 'tight' | 'normal' | 'relaxed' | 'loose';
-  textColor: string;
-  backgroundColor: string;
   imageUrl: string;
   imagePalette: PoemImagePalette | null;
   soundcloudTracks: PoemSoundCloudTrack[];
@@ -74,11 +70,7 @@ function createDraftFromSubmission(sub: PoemSubmission): SubmissionDraft {
     content: sub.content,
     note: sub.note || '',
     moderationNote: sub.moderationNote || '',
-    fontSize: sub.fontSize || 'lg',
     textAlign: sub.textAlign || 'left',
-    lineSpacing: sub.lineSpacing || 'relaxed',
-    textColor: sub.textColor || '',
-    backgroundColor: sub.backgroundColor || '',
     imageUrl: sub.imageUrl || '',
     imagePalette: sub.imagePalette || null,
     soundcloudTracks:
@@ -117,7 +109,6 @@ export function StudioPoemSubmissionsPanel({
   // Media helpers inside edit draft
   const [photoUploading, setPhotoUploading] = useState(false);
   const [photoUrlDraft, setPhotoUrlDraft] = useState('');
-  const [paletteExtracting, setPaletteExtracting] = useState(false);
   const [scUrlDraft, setScUrlDraft] = useState('');
   const [scImporting, setScImporting] = useState(false);
 
@@ -145,32 +136,21 @@ export function StudioPoemSubmissionsPanel({
     setScUrlDraft('');
   };
 
-  const extractDraftPalette = async (imageUrl: string, resetManualOverrides: boolean) => {
+  const extractDraftPalette = async (imageUrl: string) => {
     const clean = imageUrl.trim();
     if (!clean) {
       setDraft((prev) => (prev ? { ...prev, imagePalette: null } : prev));
       return;
     }
-    setPaletteExtracting(true);
     try {
       const headers = await getAuthHeaders();
       const palette = await extractImagePalette(clean, {
         proxyUrl: `/api/author/image-proxy?url=${encodeURIComponent(clean)}`,
         proxyHeaders: headers || undefined,
       });
-      setDraft((prev) =>
-        prev
-          ? {
-              ...prev,
-              imagePalette: palette,
-              ...(resetManualOverrides && palette
-                ? { backgroundColor: '', textColor: '' }
-                : {}),
-            }
-          : prev
-      );
-    } finally {
-      setPaletteExtracting(false);
+      setDraft((prev) => (prev ? { ...prev, imagePalette: palette } : prev));
+    } catch {
+      setDraft((prev) => (prev ? { ...prev, imagePalette: null } : prev));
     }
   };
 
@@ -196,7 +176,7 @@ export function StudioPoemSubmissionsPanel({
       }
       setDraft((prev) => (prev ? { ...prev, imageUrl: data.url } : prev));
       setPhotoUrlDraft('');
-      await extractDraftPalette(data.url, true);
+      await extractDraftPalette(data.url);
     } catch {
       setFeedback('Помилка під час завантаження фото.');
     } finally {
@@ -213,7 +193,7 @@ export function StudioPoemSubmissionsPanel({
     }
     setDraft((prev) => (prev ? { ...prev, imageUrl: trimmed } : prev));
     setPhotoUrlDraft('');
-    await extractDraftPalette(trimmed, true);
+    await extractDraftPalette(trimmed);
   };
 
   const handleImportDraftSoundCloud = async () => {
@@ -275,11 +255,7 @@ export function StudioPoemSubmissionsPanel({
     content: preserveFormattedText(d.content),
     note: d.note.trim() || null,
     moderationNote: d.moderationNote.trim() || null,
-    fontSize: d.fontSize,
     textAlign: d.textAlign,
-    lineSpacing: d.lineSpacing,
-    textColor: d.textColor.trim() || null,
-    backgroundColor: d.backgroundColor.trim() || null,
     imageUrl: d.imageUrl.trim() || null,
     imagePalette: d.imageUrl.trim() && d.imagePalette ? d.imagePalette : null,
     soundcloudTracks: d.soundcloudTracks,
@@ -606,14 +582,54 @@ export function StudioPoemSubmissionsPanel({
                     </div>
 
                     <div>
-                      <label className={STUDIO_LABEL_CLASS}>
-                        Текст вірша * (пробіли, стовпчики й переноси рядків зберігаються)
-                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <label className="text-xs font-medium text-ink-muted dark:text-sandstone">
+                          Текст вірша * (пробіли, стовпчики й переноси рядків зберігаються)
+                        </label>
+                        <div
+                          role="group"
+                          aria-label="Вирівнювання тексту вірша"
+                          className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-paper dark:bg-night-card"
+                        >
+                          {(
+                            [
+                              { id: 'left', label: 'Вирівняти зліва', Icon: AlignLeft },
+                              { id: 'center', label: 'Вирівняти по центру', Icon: AlignCenter },
+                              { id: 'right', label: 'Вирівняти справа', Icon: AlignRight },
+                            ] as const
+                          ).map(({ id, label, Icon }) => {
+                            const active = draft.textAlign === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() => setDraft({ ...draft, textAlign: id })}
+                                aria-label={label}
+                                aria-pressed={active}
+                                title={label}
+                                className={`inline-flex items-center justify-center w-8 h-8 rounded-md transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-ink dark:bg-cream-soft text-white dark:text-night'
+                                    : 'text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-cream-soft'
+                                }`}
+                              >
+                                <Icon className="w-4 h-4" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                       <textarea
                         rows={7}
                         value={draft.content}
                         onChange={(e) => setDraft({ ...draft, content: e.target.value })}
-                        className={`${STUDIO_INPUT_CLASS} leading-relaxed text-xs whitespace-pre`}
+                        className={`${STUDIO_INPUT_CLASS} leading-relaxed text-xs whitespace-pre ${
+                          draft.textAlign === 'center'
+                            ? 'text-center'
+                            : draft.textAlign === 'right'
+                              ? 'text-right'
+                              : 'text-left'
+                        }`}
                       />
                     </div>
 
@@ -639,121 +655,6 @@ export function StudioPoemSubmissionsPanel({
                       </div>
                     </div>
 
-                    {/* Typesetting & Theme */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <div>
-                        <label className={STUDIO_LABEL_CLASS}>Кегль</label>
-                        <select
-                          value={draft.fontSize}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              fontSize: e.target.value as SubmissionDraft['fontSize'],
-                            })
-                          }
-                          className={STUDIO_INPUT_SM_CLASS}
-                        >
-                          <option value="sm">Маленький</option>
-                          <option value="base">Стандартний</option>
-                          <option value="lg">Великий</option>
-                          <option value="xl">Дуже великий</option>
-                          <option value="2xl">Максимальний</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className={STUDIO_LABEL_CLASS}>Вирівнювання</label>
-                        <select
-                          value={draft.textAlign}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              textAlign: e.target.value as SubmissionDraft['textAlign'],
-                            })
-                          }
-                          className={STUDIO_INPUT_SM_CLASS}
-                        >
-                          <option value="left">Зліва</option>
-                          <option value="center">По центру</option>
-                          <option value="right">Справа</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className={STUDIO_LABEL_CLASS}>Міжряддя</label>
-                        <select
-                          value={draft.lineSpacing}
-                          onChange={(e) =>
-                            setDraft({
-                              ...draft,
-                              lineSpacing: e.target.value as SubmissionDraft['lineSpacing'],
-                            })
-                          }
-                          className={STUDIO_INPUT_SM_CLASS}
-                        >
-                          <option value="tight">Щільний</option>
-                          <option value="normal">Нормальний</option>
-                          <option value="relaxed">Збільшений</option>
-                          <option value="loose">Вільний</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* Theme Presets */}
-                    <div className="space-y-1.5">
-                      <label className={STUDIO_LABEL_CLASS}>
-                        <span className="inline-flex items-center gap-1">
-                          <Palette className="w-3 h-3" />
-                          <span>Палітра картки</span>
-                        </span>
-                      </label>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {draft.imageUrl && draft.imagePalette && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDraft({ ...draft, backgroundColor: '', textColor: '' })
-                            }
-                            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-medium cursor-pointer ${
-                              !draft.backgroundColor && !draft.textColor
-                                ? 'bg-paper-sand dark:bg-night-elevated text-ink dark:text-cream-soft'
-                                : 'bg-paper dark:bg-night-card text-ink-muted dark:text-sandstone'
-                            }`}
-                          >
-                            <span
-                              className="w-3.5 h-3.5 rounded-full shrink-0 ring-1 ring-black/10 dark:ring-white/15"
-                              style={{ backgroundColor: draft.imagePalette.background }}
-                            />
-                            <span>З палітри фото</span>
-                          </button>
-                        )}
-                        {POEM_THEME_PRESETS.map((preset) => (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() =>
-                              setDraft({
-                                ...draft,
-                                backgroundColor: preset.bg,
-                                textColor: preset.text,
-                              })
-                            }
-                            className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-medium cursor-pointer ${
-                              draft.backgroundColor === preset.bg &&
-                              draft.textColor === preset.text &&
-                              !(preset.id === 'default' && draft.imageUrl && draft.imagePalette)
-                                ? 'bg-paper-sand dark:bg-night-elevated text-ink dark:text-cream-soft'
-                                : 'bg-paper dark:bg-night-card text-ink-muted dark:text-sandstone'
-                            }`}
-                          >
-                            <span
-                              className="w-3.5 h-3.5 rounded-full shrink-0 ring-1 ring-black/10 dark:ring-white/15"
-                              style={{ backgroundColor: preset.bg || '#F5F4EE' }}
-                            />
-                            <span>{preset.label}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
                     {/* Photo & SoundCloud Editing */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="p-3 rounded-xl bg-paper dark:bg-night-card space-y-2">
@@ -775,28 +676,15 @@ export function StudioPoemSubmissionsPanel({
                           )}
                         </div>
                         {draft.imageUrl ? (
-                          <div className="space-y-1.5">
-                            <img
-                              src={draft.imageUrl}
-                              alt={draft.title}
-                              width={400}
-                              height={112}
-                              loading="lazy"
-                              decoding="async"
-                              className="w-full h-28 object-cover rounded-lg"
-                            />
-                            <button
-                              type="button"
-                              disabled={paletteExtracting}
-                              onClick={() => void extractDraftPalette(draft.imageUrl, true)}
-                              className="btn-editorial-ghost min-h-[40px] px-3 text-xs"
-                            >
-                              <RefreshCw
-                                className={`w-3.5 h-3.5 ${paletteExtracting ? 'animate-spin' : ''}`}
-                              />
-                              <span>Перерахувати палітру фото</span>
-                            </button>
-                          </div>
+                          <img
+                            src={draft.imageUrl}
+                            alt={draft.title}
+                            width={400}
+                            height={112}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-28 object-cover rounded-lg"
+                          />
                         ) : (
                           <div className="space-y-1.5">
                             <label className="btn-editorial-secondary w-full justify-center min-h-[40px] text-xs cursor-pointer">

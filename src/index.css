@@ -362,20 +362,6 @@ html.dark .prose-quote-marker:hover {
   );
 }
 
-@keyframes heroPortraitFloat {
-  0%, 100% {
-    transform: translate3d(0, 0, 0);
-  }
-  50% {
-    transform: translate3d(0, -6px, 0);
-  }
-}
-
-.hero-portrait-float {
-  animation: heroPortraitFloat 6.4s ease-in-out infinite;
-  will-change: transform;
-}
-
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -384,29 +370,6 @@ html.dark .prose-quote-marker:hover {
   .touch-card:active {
     transform: none;
   }
-  .hero-portrait-float {
-    animation: none;
-  }
-}
-
-@keyframes soundWave1 {
-  0%, 100% { height: 25%; }
-  50% { height: 100%; }
-}
-@keyframes soundWave2 {
-  0%, 100% { height: 80%; }
-  30% { height: 30%; }
-  70% { height: 95%; }
-}
-@keyframes soundWave3 {
-  0%, 100% { height: 40%; }
-  40% { height: 90%; }
-  80% { height: 20%; }
-}
-@keyframes soundWave4 {
-  0%, 100% { height: 60%; }
-  25% { height: 100%; }
-  75% { height: 35%; }
 }
 
 .font-editorial-display {

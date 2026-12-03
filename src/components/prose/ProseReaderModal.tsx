@@ -830,10 +830,10 @@ export function ProseReaderModal({
                           aria-pressed={Boolean(currentPageBookmark)}
                           title={currentPageBookmark ? 'Прибрати закладку' : 'Додати закладку на цій сторінці'}
                           aria-label={currentPageBookmark ? 'Прибрати закладку' : 'Додати закладку'}
-                          className={`min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg bg-transparent text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                             currentPageBookmark
-                              ? 'bg-pine text-white dark:bg-silver dark:text-night font-semibold'
-                              : 'bg-paper-sand dark:bg-night-card text-ink dark:text-cream hover:bg-paper-warm dark:hover:bg-night-elevated'
+                              ? 'text-pine-deep dark:text-silver font-semibold'
+                              : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream'
                           }`}
                         >
                           {currentPageBookmark ? (
@@ -859,10 +859,10 @@ export function ProseReaderModal({
                           aria-pressed={highlighterMode}
                           title="Виділити цитату жовтим фломастером"
                           aria-label="Виділити цитату"
-                          className={`min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg bg-transparent text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                             highlighterMode || pendingSelection
-                              ? 'bg-[#FACC15] text-[#141413] font-semibold shadow-xs'
-                              : 'bg-paper-sand dark:bg-night-card text-ink dark:text-cream hover:bg-[#FEF08A]/60 dark:hover:bg-[#FACC15]/20'
+                              ? 'text-amber-700 dark:text-[#FACC15] font-semibold'
+                              : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream'
                           }`}
                         >
                           <Highlighter className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
@@ -875,10 +875,10 @@ export function ProseReaderModal({
                             onClick={() => setAnnotationsPanelOpen((prev) => !prev)}
                             aria-expanded={annotationsPanelOpen}
                             title="Закладки та виділені цитати"
-                            className={`min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            className={`min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg bg-transparent text-xs font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                               annotationsPanelOpen
-                                ? 'bg-ink text-paper dark:bg-cream dark:text-night font-semibold'
-                                : 'bg-paper-sand dark:bg-night-card text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream'
+                                ? 'text-ink dark:text-cream font-semibold underline underline-offset-4'
+                                : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream'
                             }`}
                           >
                             <span>{bookmarks.length + highlights.length}</span>
@@ -894,7 +894,7 @@ export function ProseReaderModal({
                         rel="noopener noreferrer"
                         title="Відкрити у новому вікні"
                         aria-label="Відкрити твір у новому вікні"
-                        className="min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg bg-paper-sand dark:bg-night-card text-ink dark:text-cream hover:bg-paper-warm dark:hover:bg-night-elevated text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                        className="min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg bg-transparent text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                       >
                         <ExternalLink className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
                         <span className="hidden sm:inline">Нове вікно</span>
@@ -905,7 +905,7 @@ export function ProseReaderModal({
                       <button
                         type="button"
                         onClick={() => setLargeText((prev) => !prev)}
-                        className="btn-editorial-secondary min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs"
+                        className="inline-flex items-center justify-center min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-transparent text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
                         aria-label="Змінити розмір шрифту"
                       >
                         {largeText ? 'А' : 'А+'}
@@ -914,7 +914,7 @@ export function ProseReaderModal({
                     <button
                       type="button"
                       onClick={closeWork}
-                      className="w-9 h-9 sm:w-10 sm:h-10 inline-flex items-center justify-center text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-paper-warm dark:hover:bg-night-elevated active:scale-[0.95] rounded-lg transition-all duration-150 cursor-pointer"
+                      className="w-9 h-9 sm:w-10 sm:h-10 inline-flex items-center justify-center bg-transparent text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream active:scale-[0.95] rounded-lg transition-all duration-150 cursor-pointer"
                       aria-label={standaloneReader ? 'Повернутися до розділу Проза' : 'Закрити вікно читання'}
                     >
                       <X className="w-5 h-5" />
@@ -1120,10 +1120,10 @@ export function ProseReaderModal({
                       role="tab"
                       aria-selected={activeChapterId === 'base'}
                       onClick={() => setActiveChapterId('base')}
-                      className={`min-h-[38px] px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg text-xs transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`min-h-[38px] px-2.5 py-1.5 inline-flex items-center gap-1.5 rounded-lg bg-transparent text-xs transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                         activeChapterId === 'base'
-                          ? 'bg-ink dark:bg-cream text-white dark:text-night font-semibold'
-                          : 'bg-paper-sand dark:bg-night-card text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream font-medium'
+                          ? 'text-ink dark:text-cream font-semibold underline underline-offset-4'
+                          : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream font-medium'
                       }`}
                     >
                       <span>Основний текст</span>
@@ -1138,10 +1138,10 @@ export function ProseReaderModal({
                           role="tab"
                           aria-selected={isActiveChapter}
                           onClick={() => setActiveChapterId(chapter.id)}
-                          className={`min-h-[38px] px-3 py-1.5 inline-flex items-center gap-1.5 rounded-lg text-xs transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`min-h-[38px] px-2.5 py-1.5 inline-flex items-center gap-1.5 rounded-lg bg-transparent text-xs transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                             isActiveChapter
-                              ? 'bg-ink dark:bg-cream text-white dark:text-night font-semibold'
-                              : 'bg-paper-sand dark:bg-night-card text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream font-medium'
+                              ? 'text-ink dark:text-cream font-semibold underline underline-offset-4'
+                              : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream font-medium'
                           }`}
                         >
                           {!activeWorkUnlocked && <Lock className="w-3 h-3 shrink-0 opacity-80" strokeWidth={2} />}
@@ -1353,7 +1353,7 @@ export function ProseReaderModal({
                       onClick={() =>
                         activeWork.hasPdf ? fetchUnlockedPdf(activeWork) : fetchUnlockedText(activeWork)
                       }
-                      className="btn-editorial-secondary min-h-[42px] px-4 py-2 text-xs"
+                      className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 bg-transparent text-xs font-medium text-ink dark:text-cream underline underline-offset-4 hover:opacity-75 cursor-pointer"
                     >
                       Спробувати ще раз
                     </button>
@@ -1388,7 +1388,7 @@ export function ProseReaderModal({
                           type="button"
                           disabled={safePageIndex === 0}
                           onClick={() => goToPage(safePageIndex - 1)}
-                          className="btn-editorial-secondary min-h-[40px] px-3.5 py-2 text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 py-2 bg-transparent text-xs font-medium text-ink dark:text-cream hover:opacity-75 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                         >
                           <ChevronLeft className="w-3.5 h-3.5" />
                           <span>Попередня</span>
@@ -1426,10 +1426,10 @@ export function ProseReaderModal({
                                 type="button"
                                 onClick={() => goToPage(idx)}
                                 aria-current={active ? 'page' : undefined}
-                                className={`min-w-[36px] min-h-[36px] px-2.5 rounded-lg text-xs font-mono tabular-nums transition-colors cursor-pointer ${
+                                className={`min-w-[36px] min-h-[36px] px-2 rounded-lg bg-transparent text-xs font-mono tabular-nums transition-colors cursor-pointer ${
                                   active
-                                    ? 'bg-ink dark:bg-cream text-white dark:text-night font-semibold'
-                                    : 'text-ink-muted dark:text-sandstone-light hover:bg-paper-sand dark:hover:bg-night-elevated hover:text-ink dark:hover:text-cream'
+                                    ? 'text-ink dark:text-cream font-bold underline underline-offset-4'
+                                    : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream'
                                 }`}
                               >
                                 {idx + 1}
@@ -1442,7 +1442,7 @@ export function ProseReaderModal({
                           type="button"
                           disabled={safePageIndex >= totalSectionPages - 1}
                           onClick={() => goToPage(safePageIndex + 1)}
-                          className="btn-editorial-secondary min-h-[40px] px-3.5 py-2 text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 py-2 bg-transparent text-xs font-medium text-ink dark:text-cream hover:opacity-75 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                         >
                           <span>Наступна</span>
                           <ChevronRight className="w-3.5 h-3.5" />
@@ -1458,7 +1458,7 @@ export function ProseReaderModal({
                             selectedChapterIndex <= 0 ? 'base' : activeChapters[selectedChapterIndex - 1].id
                           )
                         }
-                        className="btn-editorial-secondary min-h-[40px] px-3.5 py-2"
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 py-2 bg-transparent text-xs font-medium text-ink dark:text-cream hover:opacity-75 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <ArrowLeft className="w-3.5 h-3.5" />
                         <span>
@@ -1472,7 +1472,7 @@ export function ProseReaderModal({
                         <button
                           type="button"
                           onClick={() => setActiveChapterId(activeChapters[selectedChapterIndex + 1].id)}
-                          className="btn-editorial-secondary min-h-[40px] px-3.5 py-2"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 py-2 bg-transparent text-xs font-medium text-ink dark:text-cream hover:opacity-75 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
                         >
                           <span>{activeChapters[selectedChapterIndex + 1].title}</span>
                           <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1545,7 +1545,7 @@ export function ProseReaderModal({
                               type="button"
                               disabled={safePageIndex === 0}
                               onClick={() => goToPage(safePageIndex - 1)}
-                              className="btn-editorial-secondary min-h-[40px] px-3.5 py-2 text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 py-2 bg-transparent text-xs font-medium text-ink dark:text-cream hover:opacity-75 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                             >
                               <ChevronLeft className="w-3.5 h-3.5" />
                               <span>Попередня</span>
@@ -1583,10 +1583,10 @@ export function ProseReaderModal({
                                     type="button"
                                     onClick={() => goToPage(idx)}
                                     aria-current={active ? 'page' : undefined}
-                                    className={`min-w-[36px] min-h-[36px] px-2.5 rounded-lg text-xs font-mono tabular-nums transition-colors cursor-pointer ${
+                                    className={`min-w-[36px] min-h-[36px] px-2 rounded-lg bg-transparent text-xs font-mono tabular-nums transition-colors cursor-pointer ${
                                       active
-                                        ? 'bg-ink dark:bg-cream text-white dark:text-night font-semibold'
-                                        : 'text-ink-muted dark:text-sandstone-light hover:bg-paper-sand dark:hover:bg-night-elevated hover:text-ink dark:hover:text-cream'
+                                        ? 'text-ink dark:text-cream font-bold underline underline-offset-4'
+                                        : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream'
                                     }`}
                                   >
                                     {idx + 1}
@@ -1599,7 +1599,7 @@ export function ProseReaderModal({
                               type="button"
                               disabled={safePageIndex >= totalSectionPages - 1}
                               onClick={() => goToPage(safePageIndex + 1)}
-                              className="btn-editorial-secondary min-h-[40px] px-3.5 py-2 text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 py-2 bg-transparent text-xs font-medium text-ink dark:text-cream hover:opacity-75 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                             >
                               <span>Наступна</span>
                               <ChevronRight className="w-3.5 h-3.5" />
@@ -1614,7 +1614,7 @@ export function ProseReaderModal({
                         <button
                           type="button"
                           onClick={() => setActiveChapterId(activeChapters[0].id)}
-                          className="btn-editorial-secondary min-h-[40px] px-4 py-2 text-xs"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-transparent text-xs font-medium text-ink dark:text-cream hover:opacity-75 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
                         >
                           <span>Далі: {activeChapters[0].title}</span>
                           <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1709,6 +1709,7 @@ export function ProseReaderModal({
                         locked={ratingSubmittingId === activeWork.id}
                         size="sm"
                         showValue="active"
+                        transparent
                         ariaLabel={`Оцінити твір «${activeWork.title}» від 0.1 до 5.0`}
                       />
 
@@ -1743,7 +1744,7 @@ export function ProseReaderModal({
                               onClick={() => handleWithdrawRating(activeWork)}
                               title="Відкликати свою оцінку"
                               aria-label="Відкликати свою оцінку"
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-transparent text-[11px] font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
                             >
                               <Trash2 className="w-3 h-3" strokeWidth={1.8} />
                               <span>Прибрати</span>
@@ -1774,7 +1775,7 @@ export function ProseReaderModal({
                     aria-expanded={commentsOpen}
                     title="Відгуки"
                     aria-label="Відгуки"
-                    className="btn-editorial-icon"
+                    className="inline-flex items-center justify-center w-10 h-10 bg-transparent text-ink dark:text-cream hover:opacity-75 active:scale-[0.94] rounded-xl transition-all duration-150 shrink-0 cursor-pointer"
                   >
                     <MessageSquare className="w-4 h-4" strokeWidth={1.75} />
                   </button>
@@ -1791,7 +1792,7 @@ export function ProseReaderModal({
                         trackClick(`prose_rate_auth:${activeWork.id}`, 'Увійти для оцінки прози', 'action');
                         onOpenAuthModal();
                       }}
-                      className="btn-editorial-primary w-full max-w-xs min-h-[42px] px-6 py-2.5 text-xs font-semibold justify-center"
+                      className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-transparent text-xs font-semibold text-pine-deep dark:text-silver underline underline-offset-4 hover:opacity-75 transition-opacity cursor-pointer"
                     >
                       Увійти
                     </button>
@@ -1827,7 +1828,7 @@ export function ProseReaderModal({
                           type="button"
                           disabled={ratingSubmittingId === activeWork.id}
                           onClick={() => handleConfirmRating(activeWork, pendingRating)}
-                          className="touch-surface order-1 sm:order-3 w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold tracking-[0.01em] text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.97] rounded-xl shadow-[0_6px_16px_-8px_rgba(5,150,105,0.45)] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none"
+                          className="touch-surface order-1 sm:order-3 w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs font-semibold tracking-[0.01em] bg-transparent text-emerald-700 dark:text-emerald-400 hover:opacity-75 active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none"
                         >
                           <Check className="w-3.5 h-3.5" strokeWidth={2.2} />
                           <span>
@@ -1843,7 +1844,7 @@ export function ProseReaderModal({
                           <button
                             type="button"
                             onClick={() => setPendingRating(null)}
-                            className="touch-surface sm:order-1 inline-flex items-center justify-center min-h-[44px] sm:min-h-[40px] px-3.5 py-2 text-xs font-medium text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream hover:bg-paper-warm dark:hover:bg-night-elevated rounded-xl transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                            className="touch-surface sm:order-1 inline-flex items-center justify-center min-h-[44px] sm:min-h-[40px] px-2.5 py-2 text-xs font-medium bg-transparent text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Скасувати
                           </button>
@@ -1851,7 +1852,7 @@ export function ProseReaderModal({
                           <button
                             type="button"
                             onClick={() => setCommentsOpen(true)}
-                            className="touch-surface sm:order-2 sm:ml-auto flex-1 sm:flex-none inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 text-xs font-medium text-ink dark:text-cream bg-transparent hover:bg-paper-warm dark:hover:bg-night-elevated active:scale-[0.97] rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+                            className="touch-surface sm:order-2 sm:ml-auto flex-1 sm:flex-none inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-3 py-2 text-xs font-medium text-ink dark:text-cream bg-transparent hover:opacity-75 active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.75} />
                             <span>Додати коментар</span>
@@ -1877,12 +1878,12 @@ export function ProseReaderModal({
                       onOpenAuthModal={onOpenAuthModal}
                       compact
                       hideRatingSummary
+                      transparent
                       orderCode={activeOrderCode}
                       linkedRating={pendingRating}
                       onLinkedRatingChange={setPendingRating}
                       userHasRated={activeWork.userRating !== null}
                       userRatingValue={activeWork.userRating}
-                      onWithdrawRating={() => handleWithdrawRating(activeWork)}
                       withdrawingRating={ratingSubmittingId === activeWork.id}
                       onReviewSubmitted={({ prose }) => {
                         if (prose) onProseUpdated(prose);

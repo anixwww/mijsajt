@@ -1550,11 +1550,6 @@ function runQueuedCloudSyncNow(): void {
     });
 }
 
-export async function flushQueuedCloudSync(): Promise<void> {
-  runQueuedCloudSyncNow();
-  await pendingAdminSync;
-}
-
 export function queueDatabaseSyncToFirestore(
   db: SiteDatabase,
   adminToken: string,

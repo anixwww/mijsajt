@@ -7,7 +7,6 @@ import {
   Download,
   ExternalLink,
   FileText,
-  Lock,
   Package,
   RefreshCw,
   Search,

@@ -113,7 +113,7 @@ export const HeroGalleryCarousel = memo(function HeroGalleryCarousel({
     });
   }, [photos, prevPhotoIndex, nextPhotoIndex, safePhotoIndex]);
 
-  const [elapsed, setElapsed] = useState(0);
+  const [, setElapsed] = useState(0);
   useSharedInterval(() => {
     if (
       photos.length <= 1 ||

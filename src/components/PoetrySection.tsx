@@ -177,6 +177,9 @@ const REDUCED_IMMERSION_VARIANTS = {
   },
 };
 
+const POETRY_TRANSPARENT_ICON_BTN_CLASS =
+  'inline-flex items-center justify-center w-10 h-10 bg-transparent text-ink dark:text-cream hover:opacity-75 active:scale-[0.94] rounded-xl transition-all duration-150 shrink-0 cursor-pointer';
+
 export const PoetrySection = memo(function PoetrySection({
   poems,
   weeklyPoems = [],
@@ -353,9 +356,7 @@ export const PoetrySection = memo(function PoetrySection({
   const hasCustomSurface = Boolean(activeBgColor);
   const actionIconStyle = hasCustomSurface
     ? {
-        backgroundColor: isDarkSurface
-          ? 'rgba(255, 255, 255, 0.14)'
-          : 'rgba(0, 0, 0, 0.08)',
+        backgroundColor: 'transparent',
         color: activeTextColor || 'inherit',
       }
     : undefined;
@@ -876,6 +877,7 @@ export const PoetrySection = memo(function PoetrySection({
         onPoemUpdated(data.poem);
       }
       if (!result.ok) {
+        setPendingRating(null);
         setRatingFeedback({
           poemId: poem.id,
           text: extractSafeApiError(result, 'Не вдалося зберегти оцінку.'),
@@ -892,6 +894,7 @@ export const PoetrySection = memo(function PoetrySection({
             : `Оцінку ${rating.toFixed(1)} підтверджено.`,
       });
     } catch {
+      setPendingRating(null);
       setRatingFeedback({
         poemId: poem.id,
         text: 'Помилка з’єднання із сервером.',
@@ -1344,7 +1347,7 @@ export const PoetrySection = memo(function PoetrySection({
 
                                 {isAdmin && isFixedSnapshot && activeWeeklyWinner && (
                                   confirmDeleteWeeklyId === activeWeeklyWinner.id ? (
-                                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-500/15 text-rose-700 dark:text-rose-300 text-xs">
+                                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-transparent text-rose-700 dark:text-rose-300 text-xs">
                                       <button
                                         type="button"
                                         disabled={deletingWeeklyId === activeWeeklyWinner.id}
@@ -1611,7 +1614,7 @@ export const PoetrySection = memo(function PoetrySection({
                                 aria-label="Скопіювати вірш"
                                 className={`${WEEKLY_ICON_BTN_CLASS} w-10 h-10 ${
                                   copiedId === item.id
-                                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-silver'
+                                    ? 'text-emerald-700 dark:text-silver'
                                     : ''
                                 }`}
                               >
@@ -1628,6 +1631,7 @@ export const PoetrySection = memo(function PoetrySection({
                                 url={targetLinkId ? getPoemShareUrl(targetLinkId) : window.location.href}
                                 variant="icon"
                                 iconClassName={`${WEEKLY_ICON_BTN_CLASS} w-10 h-10`}
+                                transparentIcon
                               />
                             </div>
 
@@ -1652,12 +1656,12 @@ export const PoetrySection = memo(function PoetrySection({
                   aria-label="Навігація віршами тижня в режимі занурення"
                   className="sticky bottom-5 z-30 mt-auto pt-3 flex items-center justify-center pointer-events-none"
                 >
-                  <div className="pointer-events-auto inline-flex items-center gap-2 p-1 rounded-2xl bg-[#070B14]/45 backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.65)]">
+                  <div className="pointer-events-auto inline-flex items-center gap-2 p-1 rounded-2xl bg-transparent">
                     <button
                       type="button"
                       onClick={handlePrev}
                       aria-label="Попередній вірш тижня"
-                      className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.16] text-xs font-medium text-[#F4F1EA]/80 hover:text-[#F4F1EA] active:scale-[0.97] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-transparent text-xs font-medium text-[#F4F1EA]/80 hover:text-[#F4F1EA] active:scale-[0.97] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={1.9} />
                       <span>Попередній</span>
@@ -1666,7 +1670,7 @@ export const PoetrySection = memo(function PoetrySection({
                       type="button"
                       onClick={handleNext}
                       aria-label="Наступний вірш тижня"
-                      className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.16] text-xs font-medium text-[#F4F1EA]/80 hover:text-[#F4F1EA] active:scale-[0.97] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-transparent text-xs font-medium text-[#F4F1EA]/80 hover:text-[#F4F1EA] active:scale-[0.97] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <span>Наступний</span>
                       <ChevronRight className="w-4 h-4 shrink-0" strokeWidth={1.9} />
@@ -2026,13 +2030,22 @@ export const PoetrySection = memo(function PoetrySection({
                       <SwipeStarRating
                         value={pendingRating ?? currentPoem.userRating ?? currentPoem.ratingAverage}
                         onChange={(val) => {
+                          if (
+                            currentPoem.userRating !== null &&
+                            Math.abs(val - currentPoem.userRating) <= 0.001
+                          ) {
+                            return;
+                          }
                           setPendingRating(val);
                           setRatingFeedback(null);
+                          void handleConfirmRating(currentPoem, val);
                         }}
                         onDraggingChange={setIsRatingDragging}
                         locked={ratingSubmittingId === currentPoem.id}
                         size="sm"
                         showValue="active"
+                        transparent
+                        textColor={activeTextColor}
                         ariaLabel={`Оцінити вірш «${currentPoem.title}» від 0.1 до 5.0`}
                       />
 
@@ -2042,12 +2055,12 @@ export const PoetrySection = memo(function PoetrySection({
                           activeTextColor ? '' : 'text-ink-muted dark:text-sandstone-light'
                         }`}
                       >
-                        {hasPendingRatingChange ? (
+                        {ratingSubmittingId === currentPoem.id && hasPendingRatingChange && pendingRating !== null ? (
                           <span
                             style={activeTextColor ? { color: activeTextColor } : undefined}
                             className={`font-semibold ${activeTextColor ? '' : 'text-pine dark:text-silver'}`}
                           >
-                            Обрано · {pendingRating.toFixed(1)} / 5.0
+                            Збереження · {pendingRating.toFixed(1)}...
                           </span>
                         ) : currentPoem.ratingCount > 0 ? (
                           <span className="inline-flex items-center gap-1">
@@ -2080,10 +2093,10 @@ export const PoetrySection = memo(function PoetrySection({
                               title="Відкликати свою оцінку"
                               aria-label="Відкликати свою оцінку"
                               style={activeTextColor ? { color: activeTextColor } : undefined}
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-sans font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-sans font-medium bg-transparent transition-colors cursor-pointer disabled:opacity-50 ${
                                 activeTextColor
-                                  ? 'opacity-80 hover:opacity-100 hover:bg-white/10'
-                                  : 'text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-500/10'
+                                  ? 'opacity-80 hover:opacity-100'
+                                  : 'text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400'
                               }`}
                             >
                               <Trash2 className="w-3 h-3" strokeWidth={1.8} />
@@ -2172,14 +2185,16 @@ export const PoetrySection = memo(function PoetrySection({
                           aria-pressed={isCurrentLiked}
                           aria-label={label}
                           style={
-                            !isCurrentLiked && hasCustomSurface
-                              ? actionIconStyle
+                            hasCustomSurface
+                              ? isCurrentLiked
+                                ? { backgroundColor: 'transparent' }
+                                : actionIconStyle
                               : undefined
                           }
                           title={label}
-                          className={`btn-editorial-icon relative overflow-visible ${
+                          className={`${POETRY_TRANSPARENT_ICON_BTN_CLASS} relative overflow-visible ${
                             isCurrentLiked
-                              ? 'bg-rose-500/15 dark:bg-rose-400/20 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 dark:hover:bg-rose-400/30 hover:text-rose-700 dark:hover:text-rose-300'
+                              ? 'text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300'
                               : ''
                           }`}
                         >
@@ -2199,14 +2214,10 @@ export const PoetrySection = memo(function PoetrySection({
                       onClick={() => handleCopyPoem(currentPoem)}
                       title={copiedId === currentPoem.id ? 'Скопійовано' : 'Скопіювати вірш'}
                       aria-label="Скопіювати вірш"
-                      style={
-                        copiedId !== currentPoem.id && hasCustomSurface
-                          ? actionIconStyle
-                          : undefined
-                      }
-                      className={`btn-editorial-icon ${
-                        copiedId === currentPoem.id
-                          ? 'bg-emerald-50 dark:bg-night-elevated text-emerald-800 dark:text-silver hover:bg-emerald-100 dark:hover:bg-night-muted hover:text-emerald-900 dark:hover:text-[#FFFFFF]'
+                      style={hasCustomSurface ? actionIconStyle : undefined}
+                      className={`${POETRY_TRANSPARENT_ICON_BTN_CLASS} ${
+                        copiedId === currentPoem.id && !hasCustomSurface
+                          ? 'text-emerald-700 dark:text-silver'
                           : ''
                       }`}
                     >
@@ -2230,7 +2241,9 @@ export const PoetrySection = memo(function PoetrySection({
                       }`}
                       url={getPoemShareUrl(currentPoem.id)}
                       variant="icon"
+                      iconClassName={POETRY_TRANSPARENT_ICON_BTN_CLASS}
                       iconStyle={actionIconStyle}
+                      transparentIcon
                     />
 
                     <button
@@ -2240,8 +2253,8 @@ export const PoetrySection = memo(function PoetrySection({
                       title="Відгуки"
                       aria-label="Відгуки"
                       style={actionIconStyle}
-                      className={`btn-editorial-icon ${
-                        hasCustomSurface ? 'hover:opacity-95' : ''
+                      className={`${POETRY_TRANSPARENT_ICON_BTN_CLASS} ${
+                        commentsOpen ? 'opacity-100' : 'opacity-85 hover:opacity-100'
                       }`}
                     >
                       <MessageSquare className="w-4 h-4" strokeWidth={1.75} />
@@ -2258,10 +2271,10 @@ export const PoetrySection = memo(function PoetrySection({
                         onClick={handlePrev}
                         aria-label="Попередній вірш"
                         style={hasCustomSurface ? actionIconStyle : undefined}
-                        className={`touch-surface inline-flex items-center justify-center gap-1 min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`touch-surface inline-flex items-center justify-center gap-1 min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium bg-transparent hover:opacity-75 active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                           hasCustomSurface
-                            ? 'hover:opacity-90'
-                            : 'text-ink dark:text-cream bg-paper-warm dark:bg-night-surface hover:bg-paper-sand dark:hover:bg-night-soft'
+                            ? ''
+                            : 'text-ink dark:text-cream'
                         }`}
                       >
                         <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={1.9} />
@@ -2273,10 +2286,10 @@ export const PoetrySection = memo(function PoetrySection({
                         onClick={handleNext}
                         aria-label="Наступний вірш"
                         style={hasCustomSurface ? actionIconStyle : undefined}
-                        className={`touch-surface inline-flex items-center justify-center gap-1 min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`touch-surface inline-flex items-center justify-center gap-1 min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium bg-transparent hover:opacity-75 active:scale-[0.97] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
                           hasCustomSurface
-                            ? 'hover:opacity-90'
-                            : 'text-ink dark:text-cream bg-paper-warm dark:bg-night-surface hover:bg-paper-sand dark:hover:bg-night-soft'
+                            ? ''
+                            : 'text-ink dark:text-cream'
                         }`}
                       >
                         <span>Наступний</span>
@@ -2302,69 +2315,17 @@ export const PoetrySection = memo(function PoetrySection({
                         trackClick(`poem_rate_auth:${currentPoem.id}`, 'Увійти для оцінки вірша', 'action');
                         onOpenAuthModal();
                       }}
-                      className="btn-editorial-primary w-full max-w-xs min-h-[42px] px-6 py-2.5 text-xs font-semibold justify-center"
+                      style={activeTextColor ? { color: activeTextColor } : undefined}
+                      className={`inline-flex items-center justify-center min-h-[40px] px-4 py-2 text-xs font-semibold bg-transparent underline underline-offset-4 hover:opacity-75 transition-opacity cursor-pointer ${
+                        activeTextColor ? '' : 'text-pine-deep dark:text-silver'
+                      }`}
                     >
                       Увійти
                     </button>
                   </div>
                 )}
 
-                {/* Relocated Unboxed Rating Confirmation Dock (Natural Thumb Zone & Standard Action Hierarchy) */}
-                <AnimatePresence initial={false}>
-                  {pendingRating !== null &&
-                    (currentPoem.userRating === null ||
-                      Math.abs(pendingRating - currentPoem.userRating) > 0.001) &&
-                    !commentsOpen && (
-                    <m.div
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 4 }}
-                      transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                      className="pt-4"
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                        {/* Primary Confirmation CTA (Top Full-Width Thumb Target on Mobile, Rightmost on Desktop) */}
-                        <button
-                          type="button"
-                          disabled={ratingSubmittingId === currentPoem.id}
-                          onClick={() => handleConfirmRating(currentPoem, pendingRating)}
-                          className="touch-surface order-1 sm:order-3 w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold tracking-[0.01em] text-white bg-emerald-600 hover:bg-emerald-700 active:scale-[0.97] rounded-xl shadow-[0_6px_16px_-8px_rgba(5,150,105,0.45)] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none"
-                        >
-                          <Check className="w-3.5 h-3.5" strokeWidth={2.2} />
-                          <span>
-                            {ratingSubmittingId === currentPoem.id
-                              ? 'Збереження...'
-                              : currentPoem.userRating !== null
-                                ? 'Змінити оцінку'
-                                : 'Підтвердити оцінку'}
-                          </span>
-                        </button>
-
-                        {/* Secondary & Dismiss Actions (Balanced Row on Mobile, Split Left/Right on Desktop) */}
-                        <div className="order-2 sm:contents flex items-center justify-between gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => setPendingRating(null)}
-                            className="touch-surface sm:order-1 inline-flex items-center justify-center min-h-[44px] sm:min-h-[40px] px-3.5 py-2 text-xs font-medium text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream hover:bg-paper dark:hover:bg-night-elevated rounded-xl transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            Скасувати
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setCommentsOpen(true)}
-                            className="touch-surface sm:order-2 sm:ml-auto flex-1 sm:flex-none inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 text-xs font-medium text-ink dark:text-cream bg-transparent hover:bg-paper dark:hover:bg-night-elevated active:scale-[0.97] rounded-xl transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.75} />
-                            <span>Додати коментар</span>
-                          </button>
-                        </div>
-                      </div>
-                    </m.div>
-                  )}
-                </AnimatePresence>
-
-                {/* Inline Collapsible Comments (Linked Directly with Poem Rating) */}
+                {/* Inline Collapsible Comments */}
                 {commentsOpen && (
                   <div className="pt-2">
                     <ReviewsBlock
@@ -2380,11 +2341,10 @@ export const PoetrySection = memo(function PoetrySection({
                       onOpenAuthModal={onOpenAuthModal}
                       compact
                       hideRatingSummary
-                      linkedRating={pendingRating}
-                      onLinkedRatingChange={setPendingRating}
+                      transparent
+                      textColor={activeTextColor}
                       userHasRated={currentPoem.userRating !== null}
                       userRatingValue={currentPoem.userRating}
-                      onWithdrawRating={() => handleWithdrawRating(currentPoem)}
                       withdrawingRating={ratingSubmittingId === currentPoem.id}
                       onReviewSubmitted={({ poem }) => {
                         if (poem) onPoemUpdated(poem);
@@ -2405,12 +2365,12 @@ export const PoetrySection = memo(function PoetrySection({
             aria-label="Навігація віршами в режимі занурення"
             className="sticky bottom-5 z-30 mt-auto pt-3 flex items-center justify-center pointer-events-none"
           >
-            <div className="pointer-events-auto inline-flex items-center gap-2 p-1 rounded-2xl bg-[#070B14]/45 backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.65)]">
+            <div className="pointer-events-auto inline-flex items-center gap-2 p-1 rounded-2xl bg-transparent">
               <button
                 type="button"
                 onClick={handlePrev}
                 aria-label="Попередній вірш"
-                className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.16] text-xs font-medium text-[#F4F1EA]/80 hover:text-[#F4F1EA] active:scale-[0.97] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-transparent text-xs font-medium text-[#F4F1EA]/80 hover:text-[#F4F1EA] active:scale-[0.97] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={1.9} />
                 <span>Попередній</span>
@@ -2419,7 +2379,7 @@ export const PoetrySection = memo(function PoetrySection({
                 type="button"
                 onClick={handleNext}
                 aria-label="Наступний вірш"
-                className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.07] hover:bg-white/[0.16] text-xs font-medium text-[#F4F1EA]/80 hover:text-[#F4F1EA] active:scale-[0.97] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                className="touch-surface inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-transparent text-xs font-medium text-[#F4F1EA]/80 hover:text-[#F4F1EA] active:scale-[0.97] transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Наступний</span>
                 <ChevronRight className="w-4 h-4 shrink-0" strokeWidth={1.9} />

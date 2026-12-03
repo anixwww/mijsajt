@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
-  ArrowUpRight,
   Clock,
   CornerUpLeft,
   History,
@@ -10,7 +9,9 @@ import {
   Maximize2,
   MessagesSquare,
   Minimize2,
+  Pause,
   Pin,
+  Play,
   Search,
   Send,
   Shield,
@@ -49,10 +50,8 @@ import {
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
 import {
-  AttachmentBadgeIcon,
   ChatAvatar,
   formatMessageTime,
-  getAttachmentTypeLabel,
   renderHighlightedText,
   SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
@@ -71,6 +70,8 @@ interface GlobalChatModalProps {
   onOpenAuthModal: () => void;
   onGuestUserUpdated?: (user: GuestUser) => void;
   onOpenAttachment?: (attachment: ChatMessageAttachment) => void;
+  activePlayingSongId?: string | null;
+  isSongPlaying?: boolean;
 }
 
 type WsStatus = 'connecting' | 'connected' | 'reconnecting';
@@ -84,6 +85,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   getAdminToken,
   onOpenAuthModal,
   onOpenAttachment,
+  activePlayingSongId = null,
+  isSongPlaying = false,
 }: GlobalChatModalProps) {
   const initialCacheRef = useRef<ReturnType<typeof getCachedGlobalChatState> | null>(null);
   if (!initialCacheRef.current) {
@@ -2024,6 +2027,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       onReportMessage: (msg) => void handleReportMessage(msg),
       onLongPress: handleLongPressMessage,
       onOpenAttachment,
+      activePlayingSongId,
+      isSongPlaying,
     }),
     [
       visibleMessages,
@@ -2056,6 +2061,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       handleReportMessage,
       handleLongPressMessage,
       onOpenAttachment,
+      activePlayingSongId,
+      isSongPlaying,
     ]
   );
 
@@ -2301,18 +2308,12 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                     }
                   }}
                   className={`group/pin relative flex items-start gap-2.5 sm:gap-3 rounded-xl px-2.5 sm:px-3 py-2 transition-colors cursor-pointer ${
-                    isSystemMsg
-                      ? 'bg-white/[0.025] hover:bg-white/[0.045]'
-                      : isOwn && !isAdminMsg
-                        ? 'bg-white/[0.03] hover:bg-white/[0.055]'
-                        : 'hover:bg-white/[0.035]'
+                    isOwn && !isAdminMsg
+                      ? 'bg-white/[0.03] hover:bg-white/[0.055]'
+                      : 'hover:bg-white/[0.035]'
                   }`}
                 >
-                  <div
-                    className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
-                      isSystemMsg ? 'bg-white/[0.06]' : 'bg-night-elevated'
-                    }`}
-                  >
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-night-elevated">
                     {isSystemMsg ? (
                       <SystemNewsIcon kind={pinnedMsg.systemKind} className="w-4 h-4" />
                     ) : (
@@ -2325,14 +2326,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2 min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap leading-none min-w-0">
                         <span
-                          className={`text-[13px] font-semibold truncate max-w-full ${
-                            isSystemMsg
-                              ? 'text-amber-200'
-                              : isOwn
-                                ? 'text-paper'
-                                : 'text-cream'
+                          className={`inline-flex items-center text-[13px] leading-none font-semibold truncate max-w-full ${
+                            isOwn ? 'text-paper' : 'text-cream'
                           }`}
                         >
                           {pinnedMsg.authorName}
@@ -2343,18 +2340,18 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                               <UserRankBadges badges={pinnedMsg.authorBadges} size="xs" />
                             )}
                             {isAdminMsg && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-silver text-night font-semibold whitespace-nowrap shrink-0">
+                              <span className="inline-flex items-center text-[10px] leading-none px-1.5 py-0.5 rounded bg-silver text-night font-semibold whitespace-nowrap shrink-0">
                                 Адмін
                               </span>
                             )}
                           </>
                         )}
-                        <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300 font-medium whitespace-nowrap shrink-0">
+                        <span className="inline-flex items-center gap-0.5 text-[10px] leading-none text-amber-300 font-medium whitespace-nowrap shrink-0">
                           <Pin className="w-2.5 h-2.5" />
                           Закріплено
                         </span>
                         {pinnedMsg.createdAt && (
-                          <span className="text-[11px] text-parchment/60 tabular-nums whitespace-nowrap">
+                          <span className="inline-flex items-center text-[11px] leading-none text-parchment/60 tabular-nums whitespace-nowrap">
                             {formatMessageTime(pinnedMsg.createdAt)}
                             {pinnedMsg.editedAt ? ' · ред.' : ''}
                           </span>
@@ -2389,48 +2386,57 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                       </div>
                     )}
 
-                    <p
-                      className={`text-[13px] sm:text-sm text-cream/95 leading-relaxed break-words ${
-                        pinnedExpanded || liveMsg
-                          ? 'whitespace-pre-wrap'
-                          : 'line-clamp-3 whitespace-pre-wrap'
-                      }`}
-                    >
-                      {renderHighlightedText(pinnedMsg.text, searchQuery, guestUser?.displayName)}
-                    </p>
-
-                    {pinnedMsg.attachment &&
-                      (pinnedMsg.attachment.type as string) !== 'radio' && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenAttachment?.(pinnedMsg.attachment!);
-                          }}
-                          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 hover:border-white/25 hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
-                              <AttachmentBadgeIcon type={pinnedMsg.attachment.type} />
-                            </span>
-                            <div className="min-w-0">
-                              <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
-                                {getAttachmentTypeLabel(pinnedMsg.attachment.type)}
-                                {pinnedMsg.attachment.subtitle
-                                  ? ` · ${pinnedMsg.attachment.subtitle}`
-                                  : ''}
-                              </p>
-                              <p className="text-xs font-medium text-paper truncate">
-                                {pinnedMsg.attachment.title}
-                              </p>
-                            </div>
-                          </div>
-                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-silver shrink-0 whitespace-nowrap">
-                            <span>Відкрити</span>
-                            <ArrowUpRight className="w-3.5 h-3.5" />
+                    {isSystemMsg &&
+                    ((pinnedMsg.attachment && (pinnedMsg.attachment.type as string) !== 'radio') ||
+                      pinnedMsg.systemKind === 'donation') ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (pinnedMsg.attachment && (pinnedMsg.attachment.type as string) !== 'radio') {
+                            onOpenAttachment?.(pinnedMsg.attachment);
+                            return;
+                          }
+                          if (pinnedMsg.systemKind === 'donation') {
+                            const uiState = useUiStore.getState();
+                            uiState.setChatOpen(false);
+                            uiState.setLeaderboardOpen(true);
+                          }
+                        }}
+                        className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words transition-colors cursor-pointer ${
+                          pinnedExpanded || liveMsg
+                            ? 'whitespace-pre-wrap'
+                            : 'line-clamp-3 whitespace-pre-wrap'
+                        } ${
+                          pinnedMsg.attachment?.type === 'song' &&
+                          activePlayingSongId === pinnedMsg.attachment.id &&
+                          isSongPlaying
+                            ? 'text-amber-200'
+                            : 'text-cream/95 hover:text-amber-200 hover:underline decoration-amber-300/55 underline-offset-2'
+                        }`}
+                      >
+                        {pinnedMsg.attachment?.type === 'song' && (
+                          <span className="inline-flex items-center justify-center align-middle mr-1.5 -mt-0.5 text-amber-300">
+                            {activePlayingSongId === pinnedMsg.attachment.id && isSongPlaying ? (
+                              <Pause className="w-3.5 h-3.5 fill-current" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                            )}
                           </span>
-                        </button>
-                      )}
+                        )}
+                        {renderHighlightedText(pinnedMsg.text, searchQuery, guestUser?.displayName)}
+                      </button>
+                    ) : (
+                      <p
+                        className={`text-[13px] sm:text-sm text-cream/95 leading-relaxed break-words ${
+                          pinnedExpanded || liveMsg
+                            ? 'whitespace-pre-wrap'
+                            : 'line-clamp-3 whitespace-pre-wrap'
+                        }`}
+                      >
+                        {renderHighlightedText(pinnedMsg.text, searchQuery, guestUser?.displayName)}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2659,7 +2665,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                     placeholder={
                       replyingTo
                         ? `Відповісти ${replyingTo.authorName}...`
-                        : 'Напишіть повідомлення (або @імʼя)...'
+                        : 'Повідомлення...:'
                     }
                     rows={1}
                     className="flex-1 min-w-0 max-h-32 px-2 py-2.5 text-sm text-paper placeholder:text-ink-subtle bg-transparent focus:outline-none resize-none leading-snug"
