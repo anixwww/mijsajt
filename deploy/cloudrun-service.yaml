@@ -1,0 +1,54 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: dankiv-writer-site
+  labels:
+    cloud.googleapis.com/location: europe-central2
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        # Single instance keeps SQLite app.db + WebSocket chat state consistent; pair with GCS_BACKUP_BUCKET for durability across restarts
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/startup-cpu-boost: "true"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/sessionAffinity: "true"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 300
+      containers:
+        - image: europe-central2-docker.pkg.dev/PROJECT_ID/web/dankiv-writer-site:latest
+          ports:
+            - name: http1
+              containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: SITE_DATA_DIR
+              value: /app/data
+            # Set to a GCS bucket name (e.g. my-project-dankiv-backups) to restore/backup SQLite app.db on startup, periodically, and on SIGTERM
+            - name: GCS_BACKUP_BUCKET
+              value: ""
+            - name: GCS_BACKUP_PREFIX
+              value: dankiv-writer-site
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          startupProbe:
+            httpGet:
+              path: /api/home
+              port: 3000
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/home
+              port: 3000
+            periodSeconds: 30
+            timeoutSeconds: 5
