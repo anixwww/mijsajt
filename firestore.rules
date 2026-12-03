@@ -318,23 +318,6 @@ service cloud.firestore {
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
-    function isValidRadioTrack(data, trackId) {
-      return data.keys().hasAll(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'station', 'order', 'visibility', 'createdByUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'station', 'order', 'visibility', 'createdByUid', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == trackId && isValidId(data.id)
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 140
-        && isSafeHttpUrl(data.soundcloudUrl, 500)
-        && isSafeHttpUrl(data.embedTargetUrl, 500)
-        && isSafeMediaUrlOrEmpty(data.artworkUrl, 500)
-        && data.station is string && (data.station == 'indie' || data.station == 'electronic')
-        && data.order is number && data.order >= 0 && data.order <= 100000
-        && data.visibility is string && data.visibility == 'authenticated'
-        && data.createdByUid is string && isValidId(data.createdByUid)
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
     function isValidSiteConfig(data, configId) {
       return data.keys().hasAll([
           'id', 'heroLeadText', 'authorAboutText', 'authorPhotoUrl', 'authorPhotos',
@@ -667,15 +650,6 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    function isValidRadioLike(data, likeId) {
-      return data.keys().hasAll(['id', 'trackId', 'userId', 'createdAt'])
-        && data.keys().hasOnly(['id', 'trackId', 'userId', 'createdAt'])
-        && data.id is string && data.id == likeId && isValidCompositeId(data.id)
-        && data.trackId is string && isValidId(data.trackId)
-        && data.userId is string && isValidId(data.userId)
-        && data.createdAt is timestamp;
-    }
-
     function isValidSiteFeedback(data, feedbackId) {
       return data.keys().hasAll(['id', 'displayName', 'message', 'readByAdmin', 'readByUser', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
@@ -764,29 +738,6 @@ service cloud.firestore {
         && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 120))
         && data.ratingAverage is number && data.ratingAverage >= 0 && data.ratingAverage <= 5
         && data.ratingCount is number && data.ratingCount >= 0 && data.ratingCount <= 10000000
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidWeeklyMusicSelection(data, selectionId) {
-      return data.keys().hasAll([
-          'id', 'weekKey', 'periodStart', 'periodEnd', 'periodLabel',
-          'photos', 'tracks', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'id', 'weekKey', 'periodStart', 'periodEnd', 'periodLabel',
-          'text', 'photos', 'tracks', 'createdAt', 'updatedAt'
-        ])
-        && data.id is string && data.id == selectionId && isValidId(data.id)
-        && data.weekKey is string && data.weekKey.size() >= 7 && data.weekKey.size() <= 10 && data.weekKey.matches('^[0-9]{4}-W[0-9]{2}$')
-        && data.periodStart is string && data.periodStart.size() == 10 && data.periodStart.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && data.periodEnd is string && data.periodEnd.size() == 10 && data.periodEnd.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 120
-        && (!('text' in data) || (data.text is string && data.text.size() <= 5000))
-        && data.photos is list && data.photos.size() <= 12
-        && (data.photos.size() == 0 || isSafeMediaUrlOrEmpty(data.photos[0], 1000))
-        && data.tracks is list && data.tracks.size() <= 50
-        && (data.tracks.size() == 0 || isValidSoundCloudTrackMap(data.tracks[0]))
-        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -899,20 +850,6 @@ service cloud.firestore {
         && likeId == (incoming().poemId + '__' + request.auth.uid)
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/poems/$(incoming().poemId));
-      allow update: if false;
-      allow delete: if isSignedIn() && isValidCompositeId(likeId) && (isOwner(existing().userId) || isAdmin());
-    }
-
-    match /radioLikes/{likeId} {
-      allow get: if isValidCompositeId(likeId);
-      allow list: if true;
-      allow create: if isSignedIn()
-        && isValidCompositeId(likeId)
-        && isValidRadioLike(incoming(), likeId)
-        && incoming().userId == request.auth.uid
-        && likeId == (incoming().trackId + '__' + request.auth.uid)
-        && incoming().createdAt == request.time
-        && exists(/databases/$(database)/documents/radioTracks/$(incoming().trackId));
       allow update: if false;
       allow delete: if isSignedIn() && isValidCompositeId(likeId) && (isOwner(existing().userId) || isAdmin());
     }
@@ -1045,38 +982,6 @@ service cloud.firestore {
           'totalUah', 'payment', 'items', 'updatedAt'
         ]);
       allow delete: if isSignedIn() && isValidId(orderId) && isAdmin();
-    }
-
-    match /radioTracks/{trackId} {
-      allow get: if isSignedIn() && isValidId(trackId) && (isAdmin() || existing().visibility == 'authenticated');
-      allow list: if isSignedIn() && (isAdmin() || resource.data.visibility == 'authenticated');
-      allow create: if isSignedIn()
-        && isValidId(trackId)
-        && isValidRadioTrack(incoming(), trackId)
-        && isAdmin()
-        && incoming().createdByUid == request.auth.uid
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isSignedIn()
-        && isValidId(trackId)
-        && isValidRadioTrack(incoming(), trackId)
-        && isAdmin()
-        && incoming().id == existing().id
-        && incoming().createdByUid == existing().createdByUid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title',
-          'artist',
-          'soundcloudUrl',
-          'embedTargetUrl',
-          'artworkUrl',
-          'station',
-          'order',
-          'visibility',
-          'updatedAt'
-        ]);
-      allow delete: if isSignedIn() && isValidId(trackId) && isAdmin();
     }
 
     match /siteConfig/{configId} {
@@ -1471,28 +1376,6 @@ service cloud.firestore {
           'ratingAverage', 'ratingCount', 'updatedAt'
         ]);
       allow delete: if isSignedIn() && isValidId(highlightId) && isAdmin();
-    }
-
-    match /weeklyMusicSelections/{selectionId} {
-      allow get: if isValidId(selectionId);
-      allow list: if true;
-      allow create: if isSignedIn()
-        && isValidId(selectionId)
-        && isValidWeeklyMusicSelection(incoming(), selectionId)
-        && isAdmin()
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isSignedIn()
-        && isValidId(selectionId)
-        && isValidWeeklyMusicSelection(incoming(), selectionId)
-        && isAdmin()
-        && incoming().id == existing().id
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'weekKey', 'periodStart', 'periodEnd', 'periodLabel', 'text', 'photos', 'tracks', 'updatedAt'
-        ]);
-      allow delete: if isSignedIn() && isValidId(selectionId) && isAdmin();
     }
   }
 }

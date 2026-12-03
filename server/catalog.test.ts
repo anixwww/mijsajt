@@ -179,7 +179,6 @@ test('Public catalog, read endpoints, and cache headers work end-to-end', async 
       poems: Poem[];
       blog: BlogPost[];
       prose: Array<{ content: string }>;
-      radioTracks?: Array<{ id: string; embedTargetUrl?: string }>;
     };
     assert.strictEqual(catalogJson.poems[0].contentTruncated, true);
     assert.ok(catalogJson.poems[0].content.length < longPoemText.length);
@@ -187,9 +186,6 @@ test('Public catalog, read endpoints, and cache headers work end-to-end', async 
     assert.ok(catalogJson.blog[0].content.length < longBlogText.length);
     for (const work of catalogJson.prose) {
       assert.strictEqual(work.content, '');
-    }
-    for (const track of catalogJson.radioTracks || []) {
-      assert.strictEqual(track.embedTargetUrl, undefined);
     }
 
     const notModifiedRes = await fetch(`${baseUrl}/api/catalog`, {
@@ -207,12 +203,10 @@ test('Public catalog, read endpoints, and cache headers work end-to-end', async 
       authenticated: boolean;
       isAuthorized: boolean;
       likedPoemIds: string[];
-      likedRadioTrackIds: string[];
     };
     assert.strictEqual(anonMeJson.authenticated, false);
     assert.strictEqual(anonMeJson.isAuthorized, false);
     assert.deepStrictEqual(anonMeJson.likedPoemIds, []);
-    assert.deepStrictEqual(anonMeJson.likedRadioTrackIds, []);
 
     const poemReadRes = await fetch(`${baseUrl}/api/poems/unit-poem-long/read`);
     assert.strictEqual(poemReadRes.status, 200);
@@ -235,13 +229,12 @@ test('Public catalog, read endpoints, and cache headers work end-to-end', async 
   }
 });
 
-test('Authenticated /api/catalog/me returns user likes, ratings, and radio embed targets while /api/catalog remains public', async () => {
+test('Authenticated /api/catalog/me returns user likes and ratings while /api/catalog remains public', async () => {
   const { issueGuestSessionToken } = await import('./auth.ts');
   const db = ensureDatabase();
   const originalPoems = [...db.poems];
   const originalProse = [...db.prose];
   const originalProducts = [...db.products];
-  const originalRadio = [...db.radioTracks];
   const originalAccounts = [...db.guestAccounts];
   const originalPoemVotes = { ...db.poemVotes };
   const originalProseVotes = { ...db.proseVotes };
@@ -253,7 +246,6 @@ test('Authenticated /api/catalog/me returns user likes, ratings, and radio embed
     displayName: 'Ольга',
     email: 'olga@example.com',
     likedPoemIds: ['poem-me-1'],
-    likedRadioTrackIds: ['radio-me-1'],
     purchasesCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
@@ -293,16 +285,6 @@ test('Authenticated /api/catalog/me returns user likes, ratings, and radio embed
       sampleExcerpt: 'Уривок',
     },
   ];
-  db.radioTracks = [
-    {
-      id: 'radio-me-1',
-      title: 'Нічний трек',
-      artist: 'Гурт',
-      soundcloudUrl: 'https://soundcloud.com/artist/track',
-      embedTargetUrl: 'https://api.soundcloud.com/tracks/123456',
-      addedAt: '2026-01-01T00:00:00.000Z',
-    },
-  ];
   db.guestAccounts = [...originalAccounts, testAccount];
   db.poemVotes = { ...originalPoemVotes, 'poem-me-1': { 'u:fb_me_test_1': 4.7 } };
   db.proseVotes = { ...originalProseVotes, 'prose-me-auth-1': { 'u:fb_me_test_1': 5 } };
@@ -327,12 +309,10 @@ test('Authenticated /api/catalog/me returns user likes, ratings, and radio embed
     const publicJson = (await publicRes.json()) as {
       poems: Poem[];
       prose: Array<{ id: string; isLocked?: boolean; userRating: number | null }>;
-      radioTracks: Array<{ id: string; isLiked?: boolean; embedTargetUrl?: string }>;
     };
     assert.strictEqual(publicJson.poems[0].isLiked, false);
     assert.strictEqual(publicJson.poems[0].userRating, null);
     assert.strictEqual(publicJson.prose[0].isLocked, true);
-    assert.strictEqual(publicJson.radioTracks[0].embedTargetUrl, undefined);
 
     // /api/catalog/me returns user's personal overlay
     const meRes = await fetch(`${baseUrl}/api/catalog/me`, {
@@ -345,25 +325,20 @@ test('Authenticated /api/catalog/me returns user likes, ratings, and radio embed
       authenticated: boolean;
       isAuthorized: boolean;
       likedPoemIds: string[];
-      likedRadioTrackIds: string[];
       poemUserRatings: Record<string, number>;
       proseUserRatings: Record<string, number>;
       productUserRatings: Record<string, number>;
-      radioEmbedTargets: Record<string, string>;
     };
     assert.strictEqual(meJson.authenticated, true);
     assert.strictEqual(meJson.isAuthorized, true);
     assert.deepStrictEqual(meJson.likedPoemIds, ['poem-me-1']);
-    assert.deepStrictEqual(meJson.likedRadioTrackIds, ['radio-me-1']);
     assert.strictEqual(meJson.poemUserRatings['poem-me-1'], 4.7);
     assert.strictEqual(meJson.proseUserRatings['prose-me-auth-1'], 5);
     assert.strictEqual(meJson.productUserRatings['prod-me-1'], 4.5);
-    assert.strictEqual(meJson.radioEmbedTargets['radio-me-1'], 'https://api.soundcloud.com/tracks/123456');
   } finally {
     db.poems = originalPoems;
     db.prose = originalProse;
     db.products = originalProducts;
-    db.radioTracks = originalRadio;
     db.guestAccounts = originalAccounts;
     db.poemVotes = originalPoemVotes;
     db.proseVotes = originalProseVotes;
@@ -386,7 +361,6 @@ test('Authenticated /api/catalog/me duplicates purchased paid prose access with 
     displayName: 'Читач',
     email: 'reader-prose@example.com',
     likedPoemIds: [],
-    likedRadioTrackIds: [],
     purchasesCount: 1,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
@@ -1492,162 +1466,6 @@ test('Guest users and admins can withdraw ratings across poems, prose, and store
   }
 });
 
-test('Weekly music selection view counter requires auth, deduplicates per user, and persists across edits', async () => {
-  const { saveDatabase } = await import('./db.ts');
-  const { issueGuestSessionToken } = await import('./auth.ts');
-  const { registerAuthorRoutes } = await import('./author.ts');
-
-  const db = ensureDatabase();
-  const originalSelections = structuredClone(db.weeklyMusicSelections || []);
-  const originalViews = structuredClone(db.weeklyMusicViews || {});
-  const originalViewerIds = structuredClone(db.weeklyMusicViewerIds || {});
-  const originalAccounts = [...db.guestAccounts];
-
-  const prevDisableTestBypass = process.env.DISABLE_DEV_AUTH_BYPASS;
-  const userOne = {
-    uid: 'guest_wmusic_viewer_1',
-    googleUid: 'fb_wmusic_viewer_1',
-    displayName: 'Слухач 1',
-    email: 'wmusic1@example.com',
-    likedPoemIds: [],
-    purchasesCount: 0,
-    createdAt: '2026-12-01T08:00:00.000Z',
-  };
-  const userTwo = {
-    uid: 'guest_wmusic_viewer_2',
-    googleUid: 'fb_wmusic_viewer_2',
-    displayName: 'Слухач 2',
-    email: 'wmusic2@example.com',
-    likedPoemIds: [],
-    purchasesCount: 0,
-    createdAt: '2026-12-01T08:05:00.000Z',
-  };
-
-  const selectionId = 'wmusic_2026-W49';
-  db.guestAccounts = [...originalAccounts, userOne, userTwo];
-  db.weeklyMusicSelections = [
-    {
-      id: selectionId,
-      weekKey: '2026-W49',
-      periodStart: '2026-11-30',
-      periodEnd: '2026-12-06',
-      periodLabel: '30 листопада — 6 грудня',
-      text: 'Атмосферний треклист',
-      photos: [],
-      tracks: [
-        {
-          id: 'tr-1',
-          title: 'Нічний блюз',
-          artist: 'Виконавець',
-          soundcloudUrl: 'https://soundcloud.com/example/night-blues',
-          embedTargetUrl: 'https://soundcloud.com/example/night-blues',
-        },
-      ],
-      createdAt: '2026-12-01T08:00:00.000Z',
-      updatedAt: '2026-12-01T08:00:00.000Z',
-    },
-  ];
-  db.weeklyMusicViews = {};
-  db.weeklyMusicViewerIds = {};
-  saveDatabase(db, { flushDelayMs: 0, slices: ['radio', 'community'] });
-
-  const app = express();
-  app.use(express.json());
-  registerCatalogRoutes(app);
-  registerAuthorRoutes(app);
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    const baseUrl = `http://127.0.0.1:${address.port}`;
-    const token1 = issueGuestSessionToken(userOne, 'google');
-    const token2 = issueGuestSessionToken(userTwo, 'google');
-
-    // 1. Unauthenticated request must be rejected with 401
-    const unauthRes = await fetch(`${baseUrl}/api/weekly-music/${selectionId}/view`, {
-      method: 'POST',
-      headers: { Origin: baseUrl, 'X-Requested-With': 'XMLHttpRequest' },
-    });
-    assert.strictEqual(unauthRes.status, 401);
-
-    // 2. First user starts playing a track -> adds 1 view
-    const firstPlayRes = await fetch(`${baseUrl}/api/weekly-music/${selectionId}/view`, {
-      method: 'POST',
-      headers: {
-        Origin: baseUrl,
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${token1}`,
-      },
-    });
-    assert.strictEqual(firstPlayRes.status, 200);
-    const firstPlayJson = (await firstPlayRes.json()) as {
-      id: string;
-      viewsCount: number;
-      added: boolean;
-    };
-    assert.strictEqual(firstPlayJson.id, selectionId);
-    assert.strictEqual(firstPlayJson.viewsCount, 1);
-    assert.strictEqual(firstPlayJson.added, true);
-
-    // 3. Same user starts another track in the same selection -> deduplicated
-    const repeatPlayRes = await fetch(`${baseUrl}/api/weekly-music/${selectionId}/view`, {
-      method: 'POST',
-      headers: {
-        Origin: baseUrl,
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${token1}`,
-      },
-    });
-    assert.strictEqual(repeatPlayRes.status, 200);
-    const repeatPlayJson = (await repeatPlayRes.json()) as {
-      viewsCount: number;
-      added: boolean;
-    };
-    assert.strictEqual(repeatPlayJson.viewsCount, 1);
-    assert.strictEqual(repeatPlayJson.added, false);
-
-    // 4. Second user plays a track -> increments to 2
-    const secondUserRes = await fetch(`${baseUrl}/api/weekly-music/${selectionId}/view`, {
-      method: 'POST',
-      headers: {
-        Origin: baseUrl,
-        'X-Requested-With': 'XMLHttpRequest',
-        Authorization: `Bearer ${token2}`,
-      },
-    });
-    assert.strictEqual(secondUserRes.status, 200);
-    const secondUserJson = (await secondUserRes.json()) as {
-      viewsCount: number;
-      added: boolean;
-    };
-    assert.strictEqual(secondUserJson.viewsCount, 2);
-    assert.strictEqual(secondUserJson.added, true);
-
-    // 5. Public catalog serializes enriched viewsCount
-    const catRes = await fetch(`${baseUrl}/api/catalog`);
-    assert.strictEqual(catRes.status, 200);
-    const catJson = (await catRes.json()) as {
-      weeklyMusicSelections?: Array<{ id: string; viewsCount?: number }>;
-    };
-    const found = catJson.weeklyMusicSelections?.find((s) => s.id === selectionId);
-    assert.strictEqual(found?.viewsCount, 2);
-  } finally {
-    db.weeklyMusicSelections = originalSelections;
-    db.weeklyMusicViews = originalViews;
-    db.weeklyMusicViewerIds = originalViewerIds;
-    db.guestAccounts = originalAccounts;
-    saveDatabase(db, { flushDelayMs: 0, slices: ['radio', 'community'] });
-    if (prevDisableTestBypass === undefined) {
-      delete process.env.DISABLE_DEV_AUTH_BYPASS;
-    } else {
-      process.env.DISABLE_DEV_AUTH_BYPASS = prevDisableTestBypass;
-    }
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
-
 test('paid prose blocks rating and reviews until purchased (via orderCode or buyer account)', async () => {
   const { saveDatabase } = await import('./db.ts');
   const { issueGuestSessionToken } = await import('./auth.ts');
@@ -2285,151 +2103,4 @@ test('Notification bells: Admin colored indicators (yellow/red/white), auth guar
   }
 });
 
-test('Unified songs catalog and /api/radio serve full list without daily playlists or station tags and keep play stats admin-only', async () => {
-  const { saveDatabase } = await import('./db.ts');
-  const { issueGuestSessionToken } = await import('./auth.ts');
-  const { buildRadioTracks, resetCatalogResponseCaches } = await import('./catalog.ts');
-
-  const db = ensureDatabase();
-  const originalRadioTracks = structuredClone(db.radioTracks);
-  const originalRadioPlayCounts = structuredClone(db.radioPlayCounts || {});
-  const originalRadioLastPlayedAt = structuredClone(db.radioLastPlayedAt || {});
-  const originalAccounts = [...db.guestAccounts];
-  const prevDisableTestBypass = process.env.DISABLE_DEV_AUTH_BYPASS;
-  process.env.DISABLE_DEV_AUTH_BYPASS = '1';
-
-  const nowIso = new Date().toISOString();
-  const listener = {
-    uid: 'guest-radio-play-listener-1',
-    displayName: 'Слухач Пісень',
-    email: 'listener-radio@example.com',
-    passwordHash: 'hash',
-    createdAt: nowIso,
-    updatedAt: nowIso,
-    likedPoemIds: [] as string[],
-    likedRadioTrackIds: [] as string[],
-    provider: 'google' as const,
-  };
-
-  const testTracks = Array.from({ length: 12 }, (_, i) => ({
-    id: `rad-play-test-${String(i + 1).padStart(2, '0')}`,
-    title: `Track ${i + 1}`,
-    artist: 'Tester',
-    soundcloudUrl: `https://soundcloud.com/tester/radio-${i + 1}`,
-    order: i,
-    addedAt: nowIso,
-  }));
-
-  db.guestAccounts = [...originalAccounts, listener];
-  db.radioTracks = testTracks;
-  db.radioPlayCounts = { 'rad-play-test-02': 15 };
-  db.radioLastPlayedAt = { 'rad-play-test-02': nowIso };
-  resetCatalogResponseCaches();
-  saveDatabase(db, { flushDelayMs: 0, slices: ['radio', 'community'], bumpCatalogRevision: true });
-
-  const app = express();
-  app.use(express.json());
-  registerCatalogRoutes(app);
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address === 'object');
-    const baseUrl = `http://127.0.0.1:${address.port}`;
-    const listenerToken = issueGuestSessionToken(listener, 'google');
-
-    // 1. Public catalog serves unified radioTracks without radioDailyPlaylists, station, or admin play stats
-    const initialCatalogRes = await fetch(`${baseUrl}/api/catalog`);
-    assert.strictEqual(initialCatalogRes.status, 200);
-    const initialCatalogJson = (await initialCatalogRes.json()) as {
-      radioTracks: Array<Record<string, unknown>>;
-      radioDailyPlaylists?: unknown;
-    };
-    assert.strictEqual(initialCatalogJson.radioTracks.length, 12);
-    assert.strictEqual('radioDailyPlaylists' in initialCatalogJson, false);
-    assert.strictEqual(
-      initialCatalogJson.radioTracks.some(
-        (t) => 'playsCount' in t || 'lastPlayedAt' in t || 'station' in t || 'inRepertoire' in t
-      ),
-      false,
-      'Public /api/catalog must never expose playsCount, lastPlayedAt, station, or repertoire fields'
-    );
-
-    // 2. Unauthenticated / cross-origin / 404 play tracking rejected
-    const unauthPlay = await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
-      method: 'POST',
-      headers: { Origin: baseUrl },
-    });
-    assert.strictEqual(unauthPlay.status, 401);
-
-    const crossOriginPlay = await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
-      method: 'POST',
-      headers: {
-        Origin: 'https://evil.example',
-        Authorization: `Bearer ${listenerToken}`,
-      },
-    });
-    assert.strictEqual(crossOriginPlay.status, 403);
-
-    const missingPlay = await fetch(`${baseUrl}/api/radio/tracks/nonexistent-track-id/play`, {
-      method: 'POST',
-      headers: {
-        Origin: baseUrl,
-        Authorization: `Bearer ${listenerToken}`,
-      },
-    });
-    assert.strictEqual(missingPlay.status, 404);
-
-    // 3. Valid play increments count + lastPlayedAt silently while omitting private stats for non-admin
-    const playRes1 = await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
-      method: 'POST',
-      headers: {
-        Origin: baseUrl,
-        Authorization: `Bearer ${listenerToken}`,
-      },
-    });
-    assert.strictEqual(playRes1.status, 200);
-    const playJson1 = (await playRes1.json()) as Record<string, unknown>;
-    assert.strictEqual(playJson1.ok, true);
-    assert.strictEqual('playsCount' in playJson1, false);
-    assert.strictEqual(db.radioPlayCounts['rad-play-test-01'], 1);
-    assert.ok(db.radioLastPlayedAt?.['rad-play-test-01']);
-
-    // 4. Authenticated /api/radio returns all tracks without dailyPlaylists or private play stats for regular listeners
-    const guestRadioRes = await fetch(`${baseUrl}/api/radio`, {
-      headers: { Authorization: `Bearer ${listenerToken}` },
-    });
-    assert.strictEqual(guestRadioRes.status, 200);
-    const guestRadioJson = (await guestRadioRes.json()) as {
-      tracks: Array<Record<string, unknown>>;
-      dailyPlaylists?: unknown;
-    };
-    assert.strictEqual(guestRadioJson.tracks.length, 12);
-    assert.strictEqual('dailyPlaylists' in guestRadioJson, false);
-    assert.strictEqual(
-      guestRadioJson.tracks.some((t) => 'playsCount' in t || 'lastPlayedAt' in t || 'station' in t),
-      false,
-      'Authenticated regular users must never see playsCount, lastPlayedAt, or station'
-    );
-
-    // 5. Admin helper still gets accurate play statistics
-    const adminTracks = buildRadioTracks(db, true, listener, true);
-    assert.strictEqual(adminTracks.find((t) => t.id === 'rad-play-test-01')?.playsCount, 1);
-    assert.strictEqual(adminTracks.find((t) => t.id === 'rad-play-test-02')?.playsCount, 15);
-  } finally {
-    db.radioTracks = originalRadioTracks;
-    db.radioPlayCounts = originalRadioPlayCounts;
-    db.radioLastPlayedAt = originalRadioLastPlayedAt;
-    db.guestAccounts = originalAccounts;
-    resetCatalogResponseCaches();
-    saveDatabase(db, { flushDelayMs: 0, slices: ['radio', 'community'], bumpCatalogRevision: true });
-    if (prevDisableTestBypass === undefined) {
-      delete process.env.DISABLE_DEV_AUTH_BYPASS;
-    } else {
-      process.env.DISABLE_DEV_AUTH_BYPASS = prevDisableTestBypass;
-    }
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
 

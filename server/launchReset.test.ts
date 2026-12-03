@@ -8,8 +8,6 @@ import express from 'express';
 import {
   cloudPoemLikesByPoemId,
   cloudPoemLikesByUid,
-  cloudRadioLikesByTrackId,
-  cloudRadioLikesByUid,
   registerAuthRoutes,
 } from './auth.ts';
 import { registerAuthorMiddlewareAndRawRoutes, registerAuthorRoutes } from './author.ts';
@@ -241,23 +239,9 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
         formats: 'EPUB',
       },
     ];
-    db.radioTracks = [
-      {
-        id: 'radio-launch-1',
-        title: 'Нічний трек',
-        artist: 'Автор',
-        soundcloudUrl: 'https://soundcloud.com/test/track',
-        addedAt: '2026-01-01T00:00:00.000Z',
-      },
-    ];
-
     // Seed pre-launch test activity that MUST be cleared
     db.poemViews = { 'poem-launch-1': 42 };
     db.blogViews = { 'blog-launch-1': 17 };
-    db.radioPlayCounts = { 'radio-launch-1': 9 };
-    db.radioLastPlayedAt = { 'radio-launch-1': new Date().toISOString() };
-    db.weeklyMusicViews = { 'wmus-1': 12 };
-    db.weeklyMusicViewerIds = { 'wmus-1': ['v1', 'v2'] };
     db.visitorIpHashes = ['hash1', 'hash2'];
     db.analytics = {
       totalSessions: 5,
@@ -485,7 +469,6 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
         displayName: 'Site Admin',
         email: adminEmail,
         likedPoemIds: ['poem-launch-1'],
-        likedRadioTrackIds: ['radio-launch-1'],
         purchasesCount: 2,
         totalTimeSeconds: 900,
         donorChatText: 'Підтримка',
@@ -508,8 +491,6 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     visitorIpSet.add('hash1');
     cloudPoemLikesByPoemId.set('poem-launch-1', new Set(['admin-fb-uid-1']));
     cloudPoemLikesByUid.set('admin-fb-uid-1', new Set(['poem-launch-1']));
-    cloudRadioLikesByTrackId.set('radio-launch-1', new Set(['admin-fb-uid-1']));
-    cloudRadioLikesByUid.set('admin-fb-uid-1', new Set(['radio-launch-1']));
 
     saveDatabase(db, { flushDelayMs: 0, slices: [...ALL_DB_SLICES], ordersDirty: true });
 
@@ -564,13 +545,12 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     assert.strictEqual(okBody.ok, true);
     assert.ok(okBody.activityResetAt);
     assert.strictEqual(okBody.firestore?.ok, true);
-    assert.strictEqual(okBody.firestore?.deletedDocs, 13);
+    assert.strictEqual(okBody.firestore?.deletedDocs, 12);
     assert.deepStrictEqual(okBody.firestore?.failedCollections, []);
 
     // Verify Firestore purge hit activity collections only and never deleted content collections
     for (const col of [
       'poemLikes',
-      'radioLikes',
       'reviews',
       'workVotes',
       'chatMessages',
@@ -598,10 +578,6 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     const reloaded = loadSiteDatabaseFromSqlite();
     assert.deepStrictEqual(reloaded.poemViews, {});
     assert.deepStrictEqual(reloaded.blogViews, {});
-    assert.deepStrictEqual(reloaded.radioPlayCounts, {});
-    assert.deepStrictEqual(reloaded.radioLastPlayedAt, {});
-    assert.deepStrictEqual(reloaded.weeklyMusicViews, {});
-    assert.deepStrictEqual(reloaded.weeklyMusicViewerIds, {});
     assert.deepStrictEqual(reloaded.visitorIpHashes, []);
     assert.strictEqual(reloaded.analytics.totalSessions, 0);
     assert.strictEqual(reloaded.analytics.totalClicks, 0);
@@ -627,7 +603,6 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     assert.strictEqual(reloaded.guestAccounts.length, 1);
     assert.strictEqual(reloaded.guestAccounts[0].email, adminEmail);
     assert.deepStrictEqual(reloaded.guestAccounts[0].likedPoemIds, []);
-    assert.deepStrictEqual(reloaded.guestAccounts[0].likedRadioTrackIds, []);
     assert.strictEqual(reloaded.guestAccounts[0].purchasesCount, 0);
     assert.strictEqual(reloaded.guestAccounts[0].totalTimeSeconds, 0);
     assert.strictEqual(reloaded.guestAccounts[0].donorChatText, undefined);
@@ -637,8 +612,6 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     assert.strictEqual(visitorIpSet.size, 0);
     assert.strictEqual(cloudPoemLikesByPoemId.size, 0);
     assert.strictEqual(cloudPoemLikesByUid.size, 0);
-    assert.strictEqual(cloudRadioLikesByTrackId.size, 0);
-    assert.strictEqual(cloudRadioLikesByUid.size, 0);
 
     const orderCountRow = getSqliteDb()
       .prepare('SELECT COUNT(*) as cnt FROM orders_records')
@@ -655,7 +628,6 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     assert.strictEqual(reloaded.prose.length, 1);
     assert.strictEqual(reloaded.blog.length, 1);
     assert.strictEqual(reloaded.products.length, 1);
-    assert.strictEqual(reloaded.radioTracks.length, 1);
 
     // 5. Verify live systems work cleanly right after reset
     const catalogRes = await fetch(`${baseUrl}/api/catalog`);
@@ -699,8 +671,6 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     visitorIpSet.clear();
     cloudPoemLikesByPoemId.clear();
     cloudPoemLikesByUid.clear();
-    cloudRadioLikesByTrackId.clear();
-    cloudRadioLikesByUid.clear();
     saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 0, slices: [...ALL_DB_SLICES], ordersDirty: true });
 
     await new Promise<void>((resolve) => server.close(() => resolve()));

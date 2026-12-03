@@ -47,15 +47,6 @@ function createTestDb(): SiteDatabase {
       content: 'Текст прози',
     },
   ];
-  db.radioTracks = [
-    {
-      id: 'track-test-1',
-      title: 'Midnight Drift',
-      artist: 'Lunar Echo',
-      soundcloudUrl: 'https://soundcloud.com/test/midnight',
-      addedAt: new Date().toISOString(),
-    },
-  ];
   return db;
 }
 
@@ -68,7 +59,7 @@ function makeUser(uid: string, name: string, email = `${uid}@example.com`): Gues
   };
 }
 
-test('Chat attachments validate poems, prose, and radio tracks while ignoring unknown IDs', () => {
+test('Chat attachments validate poems and prose while ignoring unknown IDs and legacy radio type', () => {
   const db = createTestDb();
   const alice = makeUser('user_alice', 'Олена');
   db.guestAccounts.push(alice);
@@ -92,6 +83,14 @@ test('Chat attachments validate poems, prose, and radio tracks while ignoring un
   assert.strictEqual(invalidRes.ok, true);
   if (invalidRes.ok) {
     assert.strictEqual(invalidRes.message.attachment, undefined);
+  }
+
+  const radioIgnoredRes = appendChatMessage(db, alice, 'Спроба вкласти трек', undefined, {
+    attachment: { type: 'radio' as unknown as 'poem', id: 'track-test-1', title: 'Midnight Drift' },
+  });
+  assert.strictEqual(radioIgnoredRes.ok, true);
+  if (radioIgnoredRes.ok) {
+    assert.strictEqual(radioIgnoredRes.message.attachment, undefined);
   }
 });
 
@@ -334,21 +333,21 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
   const reader = makeUser('user_news_reader', 'Ірина');
   db.guestAccounts.push(reader);
 
-  const songNews = appendSystemNewsMessage(db, {
-    systemKind: 'new_song',
-    text: 'Додано нову пісню: Midnight Drift — Lunar Echo',
+  const poemNews = appendSystemNewsMessage(db, {
+    systemKind: 'new_poem',
+    text: 'Опубліковано новий вірш: «Ніч над містом»',
     attachment: {
-      type: 'radio',
-      id: 'track-test-1',
-      title: 'Midnight Drift',
-      subtitle: 'Lunar Echo',
+      type: 'poem',
+      id: 'poem-test-1',
+      title: 'Ніч над містом',
+      subtitle: 'Зоряний цикл',
     },
   });
-  assert.ok(songNews);
-  assert.strictEqual(songNews.isSystem, true);
-  assert.strictEqual(songNews.systemKind, 'new_song');
-  assert.strictEqual(songNews.authorUid, SYSTEM_NEWS_AUTHOR_UID);
-  assert.strictEqual(songNews.attachment?.type, 'radio');
+  assert.ok(poemNews);
+  assert.strictEqual(poemNews.isSystem, true);
+  assert.strictEqual(poemNews.systemKind, 'new_poem');
+  assert.strictEqual(poemNews.authorUid, SYSTEM_NEWS_AUTHOR_UID);
+  assert.strictEqual(poemNews.attachment?.type, 'poem');
 
   const likeFirst = appendSystemNewsMessage(db, {
     systemKind: 'user_like',
@@ -378,7 +377,7 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
     });
   }
 
-  const editSys = editChatMessage(db, songNews.id, 'Спроба правки', {
+  const editSys = editChatMessage(db, poemNews.id, 'Спроба правки', {
     uid: 'admin_1',
     isAdmin: true,
   });
@@ -386,7 +385,7 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
 
   const reportSys = createChatReport(
     db,
-    { messageId: songNews.id, reason: 'Спам' },
+    { messageId: poemNews.id, reason: 'Спам' },
     { uid: reader.uid, displayName: reader.displayName }
   );
   assert.strictEqual(reportSys.ok, false);

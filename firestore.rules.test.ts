@@ -1,5 +1,4 @@
 import test from 'node:test';
-import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import firebase from 'firebase/compat/app';
@@ -22,7 +21,6 @@ const BOB_UID = 'bob_uid_2';
 const BOB_EMAIL = 'bob@example.com';
 
 const serverTs = () => firebase.firestore.FieldValue.serverTimestamp();
-const deleteVal = () => firebase.firestore.FieldValue.delete();
 
 function dbFor(ctx: RulesTestContext) {
   return ctx.firestore();
@@ -283,119 +281,6 @@ test('siteFeedback: isolated reads, admin reply protection, owner readByUser syn
 
   await assertFails(alice.doc('siteFeedback/fb1').delete());
   await assertSucceeds(admin.doc('siteFeedback/fb1').delete());
-});
-
-test('radioTracks & weeklyMusicSelections: authenticated reads, admin writes, deleteField text', async () => {
-  const anon = dbFor(testEnv.unauthenticatedContext());
-  const alice = dbFor(verifiedUser(ALICE_UID, ALICE_EMAIL));
-  const admin = dbFor(bootstrapAdmin());
-
-  await assertFails(
-    alice.doc('radioTracks/tr1').set({
-      id: 'tr1',
-      title: 'Track',
-      artist: 'Artist',
-      soundcloudUrl: 'https://soundcloud.com/a/b',
-      embedTargetUrl: 'https://soundcloud.com/a/b',
-      artworkUrl: '',
-      station: 'indie',
-      order: 0,
-      visibility: 'authenticated',
-      createdByUid: ALICE_UID,
-      createdAt: serverTs(),
-      updatedAt: serverTs(),
-    })
-  );
-
-  await assertSucceeds(
-    admin.doc('radioTracks/tr1').set({
-      id: 'tr1',
-      title: 'Midnight',
-      artist: 'Artist',
-      soundcloudUrl: 'https://soundcloud.com/artist/midnight',
-      embedTargetUrl: 'https://soundcloud.com/artist/midnight',
-      artworkUrl: '',
-      station: 'indie',
-      order: 0,
-      visibility: 'authenticated',
-      createdByUid: ADMIN_UID,
-      createdAt: serverTs(),
-      updatedAt: serverTs(),
-    })
-  );
-
-  await assertFails(anon.doc('radioTracks/tr1').get());
-  await assertFails(anon.collection('radioTracks').where('visibility', '==', 'authenticated').get());
-  await assertSucceeds(alice.collection('radioTracks').where('visibility', '==', 'authenticated').get());
-
-  await assertSucceeds(
-    admin.doc('radioTracks/tr1').update({
-      order: 3,
-      station: 'electronic',
-      updatedAt: serverTs(),
-    })
-  );
-
-  // weeklyMusicSelections
-  await assertSucceeds(
-    admin.doc('weeklyMusicSelections/wms1').set({
-      id: 'wms1',
-      weekKey: '2026-W48',
-      periodStart: '2026-11-23',
-      periodEnd: '2026-11-29',
-      periodLabel: '23–29 лист. 2026',
-      text: 'Тепла добірка',
-      photos: ['/uploads/cozy.webp'],
-      tracks: [
-        {
-          id: 'sc1',
-          title: 'Song',
-          artist: 'Band',
-          soundcloudUrl: 'https://soundcloud.com/band/song',
-          embedTargetUrl: 'https://soundcloud.com/band/song',
-        },
-      ],
-      createdAt: serverTs(),
-      updatedAt: serverTs(),
-    })
-  );
-
-  await assertSucceeds(anon.collection('weeklyMusicSelections').get());
-  await assertSucceeds(
-    admin.doc('weeklyMusicSelections/wms1').update({
-      weekKey: '2026-W48',
-      periodStart: '2026-11-23',
-      periodEnd: '2026-11-29',
-      periodLabel: '23–29 лист. 2026',
-      text: deleteVal(),
-      photos: [],
-      tracks: [],
-      updatedAt: serverTs(),
-    })
-  );
-
-  // URL poisoning in weeklyMusicSelections tracks must fail
-  await assertFails(
-    admin.doc('weeklyMusicSelections/wms_bad').set({
-      id: 'wms_bad',
-      weekKey: '2026-W48',
-      periodStart: '2026-11-23',
-      periodEnd: '2026-11-29',
-      periodLabel: '23–29 лист. 2026',
-      photos: [],
-      tracks: [
-        {
-          id: 'sc_bad',
-          title: 'Bad',
-          artist: 'Bad',
-          soundcloudUrl: 'javascript:alert(1)',
-          embedTargetUrl: 'https://soundcloud.com/band/song',
-        },
-      ],
-      createdAt: serverTs(),
-      updatedAt: serverTs(),
-    })
-  );
 });
 
 test('orders: closes paid order self-forgery; allows owner read and admin write', async () => {
