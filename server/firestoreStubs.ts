@@ -1,5 +1,3 @@
-import type { SiteDatabase } from './seedData.ts';
-
 export type PendingMonobankStoreInvoice = any;
 export type PendingMonobankProseInvoice = any;
 
@@ -7,7 +5,6 @@ export const cloudSyncState = {
   publicHydrated: true,
   communityHydrated: true,
   cloudConfigExists: false,
-  radioHydrated: true,
   adminSecretsHydrated: true,
 };
 
@@ -46,20 +43,15 @@ export async function loadMediaAssetFromFirestore(..._args: any[]): Promise<any>
 export async function deletePoemSubmissionInFirestore(..._args: any[]): Promise<any> { return true; }
 export async function syncProseSubmissionToFirestore(..._args: any[]): Promise<any> { return true; }
 export async function deleteProseSubmissionInFirestore(..._args: any[]): Promise<any> { return true; }
-export async function deleteRadioTrackInFirestore(..._args: any[]): Promise<any> { return true; }
-export async function syncSingleWeeklyMusicSelectionInFirestore(..._args: any[]): Promise<any> { return true; }
-export async function deleteWeeklyMusicSelectionInFirestore(..._args: any[]): Promise<any> { return true; }
 export async function syncPublicUserProfileToFirestore(..._args: any[]): Promise<any> { return true; }
 export async function hydrateSingleAuthorizedProse(..._args: any[]): Promise<any> { return true; }
 export async function syncChatMessageToFirestore(..._args: any[]): Promise<any> { return true; }
 export async function deleteChatMessageInFirestore(..._args: any[]): Promise<any> { return true; }
 export async function syncAdminTelegramTokenToFirestore(..._args: any[]): Promise<any> { return true; }
-export async function hydrateAuthorizedProseAndRadio(..._args: any[]): Promise<any> { return true; }
 export async function hydratePublicCatalogFromFirestore(..._args: any[]): Promise<any> { return true; }
 export async function hydrateUserPoemSubmissionsFromFirestore(..._args: any[]): Promise<any> { return true; }
 export async function hydrateUserProseSubmissionsFromFirestore(..._args: any[]): Promise<any> { return true; }
 export async function syncGuestLikesToFirestore(..._args: any[]): Promise<any> { return true; }
-export async function syncRadioLikeEntryToFirestore(..._args: any[]): Promise<any> { return true; }
 export async function syncUserPoemLikeEntriesToFirestore(..._args: any[]): Promise<any> { return true; }
 export async function syncPoemLikeEntryToFirestore(..._args: any[]): Promise<any> { return true; }
 export async function syncOrderToFirestore(..._args: any[]): Promise<any> { return true; }
@@ -68,16 +60,12 @@ export async function hydratePoemLikesFromFirestore(..._args: any[]): Promise<an
   return { ok: true, likesByPoemId: new Map(), likesByUid: new Map() };
 }
 
-export async function hydrateRadioLikesFromFirestore(..._args: any[]): Promise<any> {
-  return { ok: true, likesByTrackId: new Map(), likesByUid: new Map() };
-}
-
 export async function hydrateCommunityStateFromFirestore(..._args: any[]): Promise<any> {
   return true;
 }
 
 export async function hydrateGuestLikesFromFirestore(..._args: any[]): Promise<any> {
-  return { ok: true, likedPoemIds: [], likedRadioTrackIds: [] };
+  return { ok: true, likedPoemIds: [] };
 }
 
 export async function hydrateAdminSecretsFromFirestore(..._args: any[]): Promise<any> {

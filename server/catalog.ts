@@ -36,7 +36,6 @@ import {
   type PoemSoundCloudTrack,
   type ProseStatus,
   type ProseWork,
-  type RadioTrack,
   type ReviewItem,
   type StoreProduct,
   type TopRankNumber,
@@ -45,7 +44,6 @@ import {
   type UserNotificationItem,
   type UserNotificationsResponse,
   type UserTopBadges,
-  type WeeklyMusicSelection,
 } from '../src/types.ts';
 import { computeProseWorkPages, countProseWords } from '../src/utils/prosePagination.ts';
 import {
@@ -58,19 +56,15 @@ import {
   recordSiteVisit,
 } from '../src/api/visitAnalytics.ts';
 import {
-  ensureWeeklyWinnersUpToDate,
   getWeekPeriodForDate,
   recordWeeklyVoteLog,
   removeWeeklyVoteLog,
 } from './weeklyHighlights.ts';
 import {
-  cloudSyncState,
   deletePoemSubmissionInFirestore,
   deleteProseSubmissionInFirestore,
   deleteWorkVoteFromFirestore,
   hydrateAdminSiteFeedbackFromFirestore,
-  hydrateAuthorizedProseAndRadio,
-  hydratePublicCatalogFromFirestore,
   hydrateUserPoemSubmissionsFromFirestore,
   hydrateUserProseSubmissionsFromFirestore,
   hydrateUserSiteFeedbackFromFirestore,
@@ -81,7 +75,6 @@ import {
   syncPoemLikeEntryToFirestore,
   syncPoemSubmissionToFirestore,
   syncProseSubmissionToFirestore,
-  syncRadioLikeEntryToFirestore,
   syncReviewToFirestore,
   syncSiteFeedbackToFirestore,
   syncWorkVoteToFirestore,
@@ -117,14 +110,12 @@ import {
   authenticateGuestRequest,
   cloudPoemLikesByPoemId,
   cloudPoemLikesByUid,
-  cloudRadioLikesByTrackId,
   ensureAllPublicStateHydrated,
   extractBearerToken,
   getCachedAdminToken,
   hydratedGuestLikesUids,
   isAdminEmailAddress,
   recordCloudPoemLikeState,
-  recordCloudRadioLikeState,
   tryAuthenticateOptionalGuest,
   type UserBadgesLookup,
 } from './auth.ts';
@@ -171,40 +162,7 @@ export function computePoemLikesCount(poemId: string, db: SiteDatabase): number 
   return likerKeys.size;
 }
 
-export function computeRadioTrackLikesCount(trackId: string, db: SiteDatabase): number {
-  const likerKeys = new Set<string>();
-  const cloudUids = cloudRadioLikesByTrackId.get(trackId);
-  if (cloudUids) {
-    for (const uid of cloudUids) {
-      likerKeys.add(`g:${uid}`);
-    }
-  }
-  for (const acc of db.guestAccounts) {
-    const hasLiked = Array.isArray(acc.likedRadioTrackIds) && acc.likedRadioTrackIds.includes(trackId);
-    if (acc.googleUid) {
-      if (hydratedGuestLikesUids.has(acc.googleUid) || acc.likedUpdatedAt) {
-        if (hasLiked) {
-          likerKeys.add(`g:${acc.googleUid}`);
-        } else {
-          likerKeys.delete(`g:${acc.googleUid}`);
-        }
-      } else if (hasLiked) {
-        likerKeys.add(`g:${acc.googleUid}`);
-      }
-    } else if (hasLiked) {
-      likerKeys.add(`a:${acc.uid}`);
-    }
-  }
-  return likerKeys.size;
-}
-
-export function getRadioTrackPlaysCount(trackId: string, db: SiteDatabase): number {
-  const raw = Number(db.radioPlayCounts?.[trackId] ?? 0);
-  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
-}
-
 export function computeLeaderboardRankings(db: SiteDatabase) {
-  const accountByUid = new Map(db.guestAccounts.map((acc) => [acc.uid, acc]));
   const existingPoemIds = new Set(db.poems.map((p) => p.id));
   const resetTime = db.activityResetAt ? Date.parse(db.activityResetAt) || 0 : 0;
 
@@ -704,24 +662,6 @@ export function enrichBlogPost(post: RawBlogPost, db: SiteDatabase): BlogPost {
   return {
     ...post,
     viewsCount: db.blogViews[post.id] || 0,
-  };
-}
-
-export function getWeeklyMusicSelectionViewsCount(selectionId: string, db: SiteDatabase): number {
-  const countFromMap = db.weeklyMusicViews?.[selectionId] || 0;
-  const countFromViewers = Array.isArray(db.weeklyMusicViewerIds?.[selectionId])
-    ? db.weeklyMusicViewerIds[selectionId].length
-    : 0;
-  return Math.max(countFromMap, countFromViewers);
-}
-
-export function enrichWeeklyMusicSelection(
-  selection: WeeklyMusicSelection,
-  db: SiteDatabase
-): WeeklyMusicSelection {
-  return {
-    ...selection,
-    viewsCount: getWeeklyMusicSelectionViewsCount(selection.id, db),
   };
 }
 
@@ -1247,9 +1187,19 @@ export function deriveSoundCloudFallbackMeta(canonicalUrl: string): { title: str
   }
 }
 
+export interface ResolvedSoundCloudTrackMeta {
+  id: string;
+  title: string;
+  artist: string;
+  soundcloudUrl: string;
+  embedTargetUrl?: string;
+  artworkUrl?: string;
+  addedAt: string;
+}
+
 export async function resolveSoundCloudTrackMetadata(
   rawUrl: string
-): Promise<{ ok: true; track: RadioTrack } | { ok: false; error: string }> {
+): Promise<{ ok: true; track: ResolvedSoundCloudTrackMeta } | { ok: false; error: string }> {
   const normalized = normalizeSoundCloudInputUrl(rawUrl);
   if (!normalized) {
     return {
@@ -1334,7 +1284,7 @@ export async function resolveSoundCloudTrackMetadata(
   return {
     ok: true,
     track: {
-      id: `radio_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      id: `sc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       title,
       artist,
       soundcloudUrl: canonicalUrl,
@@ -1605,9 +1555,9 @@ interface SoundCloudApiTrackShape {
   publisher_metadata?: { artist?: unknown } | null;
 }
 
-function buildRadioTrackFromApiTrack(
+function buildSoundCloudTrackFromApiTrack(
   raw: SoundCloudApiTrackShape
-): RadioTrack | null {
+): ResolvedSoundCloudTrackMeta | null {
   const numericId =
     typeof raw.id === 'number' && Number.isInteger(raw.id) && raw.id > 0 ? raw.id : null;
   const permalink =
@@ -1644,7 +1594,7 @@ function buildRadioTrackFromApiTrack(
     upgradeSoundCloudArtworkUrl(raw.artwork_url) || upgradeSoundCloudArtworkUrl(raw.user?.avatar_url);
 
   return {
-    id: `radio_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    id: `sc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     title: rawTitle.slice(0, 200),
     artist: rawArtist.slice(0, 140),
     soundcloudUrl,
@@ -1662,7 +1612,7 @@ export async function resolveSoundCloudPlaylistTracks(
       ok: true;
       playlistTitle: string;
       soundcloudUrl: string;
-      tracks: RadioTrack[];
+      tracks: ResolvedSoundCloudTrackMeta[];
       totalFound: number;
     }
   | { ok: false; error: string }
@@ -1799,7 +1749,7 @@ export async function resolveSoundCloudPlaylistTracks(
     }
   }
 
-  const tracks: RadioTrack[] = [];
+  const tracks: ResolvedSoundCloudTrackMeta[] = [];
   const seenUrls = new Set<string>();
 
   for (const entry of rawEntries) {
@@ -1809,7 +1759,7 @@ export async function resolveSoundCloudPlaylistTracks(
         ? { ...entry, ...hydratedById.get(idNum) }
         : entry;
 
-    let built = buildRadioTrackFromApiTrack(merged);
+    let built = buildSoundCloudTrackFromApiTrack(merged);
 
     if (!built && idNum) {
       const apiTrackUrl = `https://api.soundcloud.com/tracks/${idNum}`;
@@ -1836,7 +1786,7 @@ export async function resolveSoundCloudPlaylistTracks(
           if (title) {
             const artworkUrl = upgradeSoundCloudArtworkUrl(oe.thumbnail_url);
             built = {
-              id: `radio_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+              id: `sc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
               title: title.slice(0, 200),
               artist,
               soundcloudUrl: apiTrackUrl,
@@ -1972,57 +1922,6 @@ export async function resolvePoemSoundCloudTracksInput(body: {
   return { ok: true, tracks };
 }
 
-export function enrichRadioTrackForPublic(
-  track: RadioTrack,
-  isAuthorized: boolean,
-  db?: SiteDatabase,
-  guestAccount?: GuestAccountRecord | null,
-  includeAdminStats = false
-): RadioTrack {
-  const likesCount = db ? computeRadioTrackLikesCount(track.id, db) : (track.likesCount ?? 0);
-  const playsCount = db ? getRadioTrackPlaysCount(track.id, db) : (track.playsCount ?? 0);
-  const lastPlayedAt = db ? db.radioLastPlayedAt?.[track.id] : track.lastPlayedAt;
-  const isLiked = Boolean(
-    isAuthorized &&
-      guestAccount &&
-      Array.isArray(guestAccount.likedRadioTrackIds) &&
-      guestAccount.likedRadioTrackIds.includes(track.id)
-  );
-
-  const {
-    playsCount: _omitPlays,
-    lastPlayedAt: _omitLastPlayed,
-    embedTargetUrl: _omitEmbed,
-    ...cleanTrack
-  } = track;
-  if (isAuthorized) {
-    return {
-      ...cleanTrack,
-      embedTargetUrl: track.embedTargetUrl || track.soundcloudUrl,
-      likesCount,
-      ...(includeAdminStats ? { playsCount, ...(lastPlayedAt ? { lastPlayedAt } : {}) } : {}),
-      isLiked,
-    };
-  }
-  return {
-    ...cleanTrack,
-    likesCount,
-    ...(includeAdminStats ? { playsCount, ...(lastPlayedAt ? { lastPlayedAt } : {}) } : {}),
-    isLiked: false,
-  };
-}
-
-export function buildRadioTracks(
-  db: SiteDatabase,
-  isAuthorized: boolean,
-  guestAccount?: GuestAccountRecord | null,
-  includeAdminStats = false
-): RadioTrack[] {
-  return db.radioTracks.map((track) =>
-    enrichRadioTrackForPublic(track, isAuthorized, db, guestAccount, includeAdminStats)
-  );
-}
-
 async function isUploadUrlAvailable(url: string): Promise<boolean> {
   if (!url.startsWith('/uploads/')) return true;
   const rawName = url.slice('/uploads/'.length).split('?')[0];
@@ -2133,8 +2032,6 @@ interface SerializedPublicCatalogCacheEntry {
   blogLen: number;
   productsRef: RawStoreProduct[];
   productsLen: number;
-  radioTracksRef: RadioTrack[];
-  radioTracksLen: number;
   reviewsRef: ReviewItem[];
   reviewsLen: number;
   recentRatingsRef: ReviewItem[] | undefined;
@@ -2255,8 +2152,6 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     cachedPublicCatalogResponse.blogLen === db.blog.length &&
     cachedPublicCatalogResponse.productsRef === db.products &&
     cachedPublicCatalogResponse.productsLen === db.products.length &&
-    cachedPublicCatalogResponse.radioTracksRef === db.radioTracks &&
-    cachedPublicCatalogResponse.radioTracksLen === db.radioTracks.length &&
     cachedPublicCatalogResponse.reviewsRef === db.reviews &&
     cachedPublicCatalogResponse.reviewsLen === db.reviews.length &&
     cachedPublicCatalogResponse.recentRatingsRef === db.recentRatings &&
@@ -2311,17 +2206,6 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     products: db.products.map((product) =>
       enrichProductForPublic(product, db, '', badgeLookup, photoLookup, null)
     ),
-    radioTracks: buildRadioTracks(db, false, null, false),
-    monthlySelections: [...(db.monthlySelections || [])].sort((a, b) =>
-      a.monthKey !== b.monthKey ? b.monthKey.localeCompare(a.monthKey) : a.order - b.order
-    ),
-    weeklyMusicSelections: [...(db.weeklyMusicSelections || [])]
-      .sort((a, b) =>
-        b.periodStart !== a.periodStart
-          ? b.periodStart.localeCompare(a.periodStart)
-          : b.createdAt.localeCompare(a.createdAt)
-      )
-      .map((sel) => enrichWeeklyMusicSelection(sel, db)),
     weeklyPoems: [...(db.weeklyPoems || [])].sort((a, b) => b.periodStart.localeCompare(a.periodStart)),
     weeklyProse: [...(db.weeklyProse || [])].sort((a, b) => b.periodStart.localeCompare(a.periodStart)),
     weeklyCurrentPeriod: weekPeriod,
@@ -2341,8 +2225,6 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     blogLen: db.blog.length,
     productsRef: db.products,
     productsLen: db.products.length,
-    radioTracksRef: db.radioTracks,
-    radioTracksLen: db.radioTracks.length,
     reviewsRef: db.reviews,
     reviewsLen: db.reviews.length,
     recentRatingsRef: db.recentRatings,
@@ -2411,7 +2293,7 @@ export function registerCatalogRoutes(app: express.Express): void {
     res.type('application/json').send(cached.json);
   });
 
-  // Per-user personal catalog overlay (likes, ratings, radio playback targets, authorized-prose unlock)
+  // Per-user personal catalog overlay (likes, ratings, authorized-prose unlock)
   app.get('/api/catalog/me', async (req: Request, res: Response) => {
     res.setHeader('Vary', 'Authorization, Cookie');
     res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
@@ -2424,25 +2306,11 @@ export function registerCatalogRoutes(app: express.Express): void {
         authenticated: false,
         isAuthorized: false,
         likedPoemIds: [],
-        likedRadioTrackIds: [],
         poemUserRatings: {},
         proseUserRatings: {},
         productUserRatings: {},
-        radioEmbedTargets: {},
       });
       return;
-    }
-
-    let radioHydratedChanged = false;
-    if (optionalAuth.provider === 'google' && !cloudSyncState.radioHydrated) {
-      const bearerToken = extractBearerToken(req);
-      if (bearerToken) {
-        const radioChanged = await hydrateAuthorizedProseAndRadio(db, bearerToken);
-        if (radioChanged) {
-          saveDatabase(db, { slices: ['prose', 'radio'] });
-          radioHydratedChanged = true;
-        }
-      }
     }
 
     const effectiveIpHash = getClientIpHash(req);
@@ -2475,14 +2343,6 @@ export function registerCatalogRoutes(app: express.Express): void {
       const rating = findUserRatingInVotes(votesMap, lookupKeys);
       if (rating !== null) {
         productUserRatings[product.id] = rating;
-      }
-    }
-
-    const radioEmbedTargets: Record<string, string> = {};
-    for (const track of db.radioTracks) {
-      const target = track.embedTargetUrl || track.soundcloudUrl;
-      if (target) {
-        radioEmbedTargets[track.id] = target;
       }
     }
 
@@ -2537,15 +2397,10 @@ export function registerCatalogRoutes(app: express.Express): void {
       likedPoemIds: Array.isArray(optionalAuth.account.likedPoemIds)
         ? [...optionalAuth.account.likedPoemIds]
         : [],
-      likedRadioTrackIds: Array.isArray(optionalAuth.account.likedRadioTrackIds)
-        ? [...optionalAuth.account.likedRadioTrackIds]
-        : [],
       poemUserRatings,
       proseUserRatings,
       productUserRatings,
-      radioEmbedTargets,
       purchasedAccess: Array.from(purchasedMap.values()),
-      ...(radioHydratedChanged ? { radioHydratedChanged: true } : {}),
     });
   });
 
@@ -2587,297 +2442,6 @@ export function registerCatalogRoutes(app: express.Express): void {
       return;
     }
     res.json({ id: post.id, content: post.content });
-  });
-
-  // Public monthly SoundCloud music selections endpoint
-  app.get('/api/selections', async (req: Request, res: Response) => {
-    const db = ensureDatabase();
-    await ensureAllPublicStateHydrated(db);
-    const etag = `W/"sel-${getCatalogRevision()}"`;
-    res.setHeader('ETag', etag);
-    res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
-    if (req.headers['if-none-match'] === etag) {
-      res.status(304).end();
-      return;
-    }
-    const sorted = [...(db.monthlySelections || [])].sort((a, b) =>
-      a.monthKey !== b.monthKey ? b.monthKey.localeCompare(a.monthKey) : a.order - b.order
-    );
-    res.json({ monthlySelections: sorted });
-  });
-
-  // Radio playlist endpoint: public metadata cacheable without auth; full playback URLs only for signed-in users
-  app.get('/api/radio', async (req: Request, res: Response) => {
-    const db = ensureDatabase();
-    if (!cloudSyncState.publicHydrated) {
-      const hydrated = await hydratePublicCatalogFromFirestore(db);
-      if (hydrated) {
-        saveDatabase(db, { slices: ['meta', 'poems', 'prose', 'blog', 'products', 'radio'] });
-      }
-    }
-    res.setHeader('Vary', 'Authorization, Cookie');
-    const bearer = extractBearerToken(req);
-    if (!bearer) {
-      const etag = `W/"radio-pub-${getCatalogRevision()}"`;
-      res.setHeader('ETag', etag);
-      res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
-      if (req.headers['if-none-match'] === etag) {
-        res.status(304).end();
-        return;
-      }
-      res.json({
-        tracks: buildRadioTracks(db, false, null, false),
-      });
-      return;
-    }
-
-    const authResult = await authenticateGuestRequest(req, db);
-    if (!authResult.ok) {
-      res.status(authResult.status).json({ error: authResult.error });
-      return;
-    }
-    if (authResult.provider === 'google' && !cloudSyncState.radioHydrated) {
-      const changed = await hydrateAuthorizedProseAndRadio(db, bearer);
-      if (changed) saveDatabase(db, { slices: ['prose', 'radio'] });
-    }
-    const isStrictAdmin = authResult.provider === 'google' && authResult.isAdmin;
-    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    res.json({
-      tracks: buildRadioTracks(db, true, authResult.account, isStrictAdmin),
-    });
-  });
-
-  const radioWaveformServerCache = new Map<string, number[]>();
-
-  // Authorized-only SoundCloud track waveform samples for live frequency equalizer
-  app.get('/api/radio/waveform/:trackId', async (req: Request, res: Response) => {
-    const db = ensureDatabase();
-    const authResult = await authenticateGuestRequest(req, db);
-    if (!authResult.ok) {
-      res.status(authResult.status).json({ error: authResult.error });
-      return;
-    }
-
-    const trackId = String(req.params.trackId || '').trim();
-    if (!trackId) {
-      res.status(400).json({ error: 'Не вказано трек.' });
-      return;
-    }
-
-    const cached = radioWaveformServerCache.get(trackId);
-    if (cached) {
-      res.json({ samples: cached });
-      return;
-    }
-
-    const track = db.radioTracks.find((t) => t.id === trackId);
-    if (!track?.soundcloudUrl) {
-      res.status(404).json({ error: 'Трек не знайдено.' });
-      return;
-    }
-
-    const normalizedUrl = normalizeSoundCloudInputUrl(track.soundcloudUrl);
-    if (!normalizedUrl) {
-      res.status(400).json({ error: 'Недійсне посилання SoundCloud.' });
-      return;
-    }
-
-    try {
-      const pageRes = await fetch(normalizedUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; RadioEqualizer/1.0)',
-          Accept: 'text/html',
-        },
-        signal: AbortSignal.timeout(7000),
-      });
-      if (!pageRes.ok) {
-        res.status(200).json({ samples: [] });
-        return;
-      }
-      const html = await pageRes.text();
-      const waveMatch = html.match(/https:\/\/wave\.sndcdn\.com\/[a-zA-Z0-9_-]+\.(?:json|png)/i);
-      if (!waveMatch?.[0]) {
-        res.status(200).json({ samples: [] });
-        return;
-      }
-      const waveJsonUrl = waveMatch[0].replace(/\.png$/i, '.json');
-      const waveRes = await fetch(waveJsonUrl, { signal: AbortSignal.timeout(6000) });
-      if (!waveRes.ok) {
-        res.status(200).json({ samples: [] });
-        return;
-      }
-      const waveData = (await waveRes.json()) as { height?: number; samples?: unknown };
-      if (!Array.isArray(waveData.samples) || waveData.samples.length === 0) {
-        res.status(200).json({ samples: [] });
-        return;
-      }
-      const maxHeight = typeof waveData.height === 'number' && waveData.height > 0 ? waveData.height : 140;
-      const samples = waveData.samples.map((v) => {
-        const n = Number(v);
-        if (!Number.isFinite(n) || n <= 0) return 0;
-        return Math.min(1, Math.max(0, Number((n / maxHeight).toFixed(4))));
-      });
-      radioWaveformServerCache.set(trackId, samples);
-      res.json({ samples });
-    } catch {
-      res.status(200).json({ samples: [] });
-    }
-  });
-
-  // Toggle like on a radio track for authenticated users
-  app.post('/api/radio/tracks/:id/like', async (req: Request, res: Response) => {
-    if (!verifySameOrigin(req)) {
-      res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
-      return;
-    }
-    const ipHash = getClientIpHash(req);
-    const rate = checkRateLimit(`radio-like:${ipHash}`, 80, 5 * 60 * 1000);
-    if (!rate.allowed) {
-      res.setHeader('Retry-After', String(rate.retryAfterSec));
-      res.status(429).json({ error: 'Забагато дій за короткий час. Зачекайте трохи.' });
-      return;
-    }
-
-    const db = ensureDatabase();
-    const auth = await authenticateGuestRequest(req, db);
-    if (!auth.ok) {
-      res.status(auth.status).json({ error: auth.error });
-      return;
-    }
-
-    const trackId = String(req.params.id || '').trim().slice(0, 128);
-    if (!trackId) {
-      res.status(400).json({ error: 'Не вказано трек.' });
-      return;
-    }
-
-    const currentLikes = Array.isArray(auth.account.likedRadioTrackIds)
-      ? auth.account.likedRadioTrackIds
-      : [];
-    const alreadyLiked = currentLikes.includes(trackId);
-    const nextLikes = alreadyLiked
-      ? currentLikes.filter((tid) => tid !== trackId)
-      : [trackId, ...currentLikes];
-
-    auth.account.likedRadioTrackIds = nextLikes;
-    auth.account.likedUpdatedAt = new Date().toISOString();
-    auth.account.updatedAt = auth.account.likedUpdatedAt;
-    saveDatabase(db, { flushDelayMs: 1500, slices: ['community'] });
-
-    if (auth.firebaseClaims && auth.firebaseIdToken) {
-      recordCloudRadioLikeState(trackId, auth.firebaseClaims.uid, !alreadyLiked);
-      void syncGuestLikesToFirestore(
-        {
-          firebaseUid: auth.firebaseClaims.uid,
-          email: auth.account.email,
-          displayName: auth.account.displayName,
-          likedPoemIds: Array.isArray(auth.account.likedPoemIds) ? auth.account.likedPoemIds : [],
-          likedRadioTrackIds: nextLikes,
-          photoUrl: auth.account.photoUrl,
-          guestUid: auth.account.uid,
-          totalTimeSeconds: auth.account.totalTimeSeconds,
-          purchasesCount: auth.account.purchasesCount,
-          donorChatText: auth.account.donorChatText,
-        },
-        auth.firebaseIdToken
-      );
-      void syncRadioLikeEntryToFirestore(
-        {
-          trackId,
-          firebaseUid: auth.firebaseClaims.uid,
-          liked: !alreadyLiked,
-        },
-        auth.firebaseIdToken
-      );
-    }
-
-    const existingTrack = db.radioTracks.find((t) => t.id === trackId);
-    if (!alreadyLiked && existingTrack) {
-      const actorName = auth.account.displayName || 'Слухач';
-      appendSystemNewsMessage(db, {
-        systemKind: 'user_like',
-        dedupeKey: `like:${auth.account.uid}:radio:${existingTrack.id}`,
-        dedupeWindowMs: 10 * 60 * 1000,
-        text: `${actorName} вподобав(ла) пісню «${existingTrack.title}»`,
-          attachment: {
-          type: 'radio',
-          id: existingTrack.id,
-          title: existingTrack.title.slice(0, 160),
-          subtitle: (existingTrack.artist || 'Пісні').slice(0, 100),
-        },
-      });
-    }
-    const likesCount = computeRadioTrackLikesCount(trackId, db);
-    const isStrictAdmin = auth.provider === 'google' && auth.isAdmin;
-    res.json({
-      liked: !alreadyLiked,
-      likedRadioTrackIds: nextLikes,
-      likesCount,
-      track: existingTrack
-        ? enrichRadioTrackForPublic(existingTrack, true, db, auth.account, isStrictAdmin)
-        : null,
-    });
-  });
-
-  // Track confirmed playback listen for a radio track (play counts stay strictly hidden from non-admins)
-  app.post('/api/radio/tracks/:id/play', async (req: Request, res: Response) => {
-    if (!verifySameOrigin(req)) {
-      res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
-      return;
-    }
-    const ipHash = getClientIpHash(req);
-    const rate = checkRateLimit(`radio-play:${ipHash}`, 120, 5 * 60 * 1000);
-    if (!rate.allowed) {
-      res.setHeader('Retry-After', String(rate.retryAfterSec));
-      res.status(429).json({ error: 'Забагато запитів за короткий час.' });
-      return;
-    }
-
-    const db = ensureDatabase();
-    const auth = await authenticateGuestRequest(req, db);
-    if (!auth.ok) {
-      res.status(auth.status).json({ error: auth.error });
-      return;
-    }
-
-    const trackId = String(req.params.id || '').trim().slice(0, 128);
-    if (!trackId || !/^[a-zA-Z0-9_-]{1,128}$/.test(trackId)) {
-      res.status(400).json({ error: 'Невірний ідентифікатор треку.' });
-      return;
-    }
-
-    const track = db.radioTracks.find((t) => t.id === trackId);
-    if (!track) {
-      res.status(404).json({ error: 'Трек не знайдено.' });
-      return;
-    }
-
-    const isStrictAdmin = auth.provider === 'google' && auth.isAdmin;
-    const perTrackRate = checkRateLimit(`radio-play-track:${auth.account.uid}:${trackId}`, 2, 60 * 1000);
-    if (!perTrackRate.allowed) {
-      res.json(isStrictAdmin ? { ok: true, playsCount: getRadioTrackPlaysCount(trackId, db) } : { ok: true });
-      return;
-    }
-
-    if (!db.radioPlayCounts || typeof db.radioPlayCounts !== 'object') {
-      db.radioPlayCounts = {};
-    }
-    if (!db.radioLastPlayedAt || typeof db.radioLastPlayedAt !== 'object') {
-      db.radioLastPlayedAt = {};
-    }
-
-    const nextCount = getRadioTrackPlaysCount(trackId, db) + 1;
-    db.radioPlayCounts[trackId] = nextCount;
-    db.radioLastPlayedAt[trackId] = new Date().toISOString();
-
-    // Counters only affect tomorrow's generated playlist, never today's persisted playlist
-    saveDatabase(db, {
-      bumpCatalogRevision: false,
-      flushDelayMs: 3000,
-      slices: ['radio'],
-    });
-
-    res.json(isStrictAdmin ? { ok: true, playsCount: nextCount } : { ok: true });
   });
 
   // Track/refresh unique visitor count and detailed session visit
@@ -2954,49 +2518,6 @@ export function registerCatalogRoutes(app: express.Express): void {
     db.blogViews[id] = (db.blogViews[id] || 0) + 1;
     saveDatabase(db, { bumpCatalogRevision: true, flushDelayMs: 2500, slices: ['blog'] });
     res.json({ id, viewsCount: db.blogViews[id] });
-  });
-
-  app.post('/api/weekly-music/:id/view', async (req: Request, res: Response) => {
-    const db = ensureDatabase();
-    const optionalAuth = await tryAuthenticateOptionalGuest(req, db);
-    if (!optionalAuth) {
-      res.status(401).json({ error: 'Потрібна авторизація.' });
-      return;
-    }
-
-    const { id } = req.params;
-    const selection = (db.weeklyMusicSelections || []).find((s) => s.id === id);
-    if (!selection) {
-      res.status(404).json({ error: 'Підбірку не знайдено.' });
-      return;
-    }
-
-    if (!db.weeklyMusicViews || typeof db.weeklyMusicViews !== 'object') {
-      db.weeklyMusicViews = {};
-    }
-    if (!db.weeklyMusicViewerIds || typeof db.weeklyMusicViewerIds !== 'object') {
-      db.weeklyMusicViewerIds = {};
-    }
-
-    const viewerKey = `u:${optionalAuth.account.uid}`;
-    const viewers = Array.isArray(db.weeklyMusicViewerIds[id])
-      ? db.weeklyMusicViewerIds[id]
-      : [];
-    let added = false;
-
-    if (!viewers.includes(viewerKey)) {
-      viewers.push(viewerKey);
-      db.weeklyMusicViewerIds[id] = viewers;
-      db.weeklyMusicViews[id] = Math.max((db.weeklyMusicViews[id] || 0) + 1, viewers.length);
-      added = true;
-      saveDatabase(db, { bumpCatalogRevision: true, flushDelayMs: 2500, slices: ['radio'] });
-    }
-
-    res.json({
-      id,
-      viewsCount: getWeeklyMusicSelectionViewsCount(id, db),
-      added,
-    });
   });
 
   // Track user behavior telemetry (clicks, dwell duration, exit moments)
@@ -3321,7 +2842,6 @@ export function registerCatalogRoutes(app: express.Express): void {
             email: auth.account.email,
             displayName: auth.account.displayName,
             likedPoemIds: nextLikes,
-            likedRadioTrackIds: auth.account.likedRadioTrackIds,
             photoUrl: auth.account.photoUrl,
             guestUid: auth.account.uid,
             totalTimeSeconds: auth.account.totalTimeSeconds,

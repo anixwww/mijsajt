@@ -15,19 +15,15 @@ import {
   type ProseSubmissionStatus,
   type ProseTag,
   type ProseTagColor,
-  type RadioTrack,
   type ReviewItem,
   type SocialLinkItem,
   type SocialPlatform,
-  type WeeklyMusicSelection,
-  type WeeklyMusicTrack,
   type WeeklyPoemWinner,
   type WeeklyProseWinner,
 } from '../src/types.ts';
 import type {
   DonorRecord,
   FeedbackRecord,
-  GuestAccountRecord,
   PoemSubmissionRecord,
   ProseSubmissionRecord,
   RawBlogPost,
@@ -424,45 +420,6 @@ async function commitWrites(writes: CommitWrite[], authToken: string): Promise<b
   return res.ok;
 }
 
-async function fetchFsAuthenticatedRadioTracks(authToken: string): Promise<{ ok: boolean; docs: FsDocument[] }> {
-  const urls = getBaseUrls();
-  if (!urls || !authToken) return { ok: false, docs: [] };
-  try {
-    const queryUrl = `https://firestore.googleapis.com/v1/${urls.docRoot}:runQuery`;
-    const res = await fetch(queryUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'radioTracks' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: 'visibility' },
-              op: 'EQUAL',
-              value: { stringValue: 'authenticated' },
-            },
-          },
-          limit: 300,
-        },
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) {
-      return { ok: false, docs: [] };
-    }
-    const rows = (await res.json()) as Array<{ document?: FsDocument }>;
-    const docs = Array.isArray(rows)
-      ? rows.map((r) => r.document).filter((d): d is FsDocument => Boolean(d && d.name))
-      : [];
-    return { ok: true, docs };
-  } catch {
-    return { ok: false, docs: [] };
-  }
-}
-
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 function sanitizeId(raw: string): string | null {
@@ -506,7 +463,6 @@ export interface CloudSyncState {
   publicHydrated: boolean;
   communityHydrated: boolean;
   cloudConfigExists: boolean;
-  radioHydrated: boolean;
   adminSecretsHydrated: boolean;
 }
 
@@ -514,7 +470,6 @@ export const cloudSyncState: CloudSyncState = {
   publicHydrated: false,
   communityHydrated: false,
   cloudConfigExists: false,
-  radioHydrated: false,
   adminSecretsHydrated: false,
 };
 
@@ -524,7 +479,6 @@ export type FirestoreSyncSlice =
   | 'prose'
   | 'blog'
   | 'products'
-  | 'radio'
   | 'community';
 
 const FIRESTORE_SYNC_DEBOUNCE_MS = process.env.NODE_TEST_CONTEXT ? 25 : 3000;
@@ -754,15 +708,6 @@ function mergeCommunityDocsIntoDb(
             )
           ).slice(0, 500)
         : undefined;
-      const fsRadioLikes = Array.isArray(data.likedRadioTrackIds)
-        ? Array.from(
-            new Set(
-              (data.likedRadioTrackIds as unknown[])
-                .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-                .map((v) => v.trim())
-            )
-          ).slice(0, 500)
-        : undefined;
       const fsTotalTime =
         typeof data.totalTimeSeconds === 'number' && Number.isFinite(data.totalTimeSeconds)
           ? Math.max(0, Math.round(data.totalTimeSeconds))
@@ -820,16 +765,6 @@ function mergeCommunityDocsIntoDb(
           existing.likedPoemIds = fsLikes;
           existing.likedUpdatedAt = fsUpdatedAt;
         }
-        const localRadio = Array.isArray(existing.likedRadioTrackIds)
-          ? existing.likedRadioTrackIds
-          : [];
-        if (
-          fsRadioLikes &&
-          (fsRadioLikes.length > 0 || localRadio.length === 0) &&
-          ((localRadio.length === 0 && fsRadioLikes.length > 0) || fsUpdatedMs > localLikedMs)
-        ) {
-          existing.likedRadioTrackIds = fsRadioLikes;
-        }
       } else {
         db.guestAccounts.push({
           uid: guestUid || fbUid,
@@ -838,7 +773,6 @@ function mergeCommunityDocsIntoDb(
           email: '',
           ...(photoUrl ? { photoUrl } : {}),
           likedPoemIds: fsLikes || [],
-          likedRadioTrackIds: fsRadioLikes || [],
           ...(fsDonorText ? { donorChatText: fsDonorText } : {}),
           likedUpdatedAt: fsUpdatedAt,
           purchasesCount: fsPurchases,
@@ -1097,13 +1031,12 @@ export async function hydratePublicCatalogFromFirestore(db: SiteDatabase): Promi
           .filter((t) => t.id && t.label) as ProseTag[];
       }
 
-      const [poemsRes, proseRes, blogRes, productsRes, weeklyRes, weeklyMusicRes] = await Promise.all([
+      const [poemsRes, proseRes, blogRes, productsRes, weeklyRes] = await Promise.all([
         fetchFsList('poems'),
         fetchFsList('prose'),
         fetchFsList('blogPosts'),
         fetchFsList('products'),
         fetchFsList('weeklyHighlights'),
-        fetchFsList('weeklyMusicSelections'),
       ]);
 
       if (poemsRes.ok) {
@@ -1442,65 +1375,6 @@ export async function hydratePublicCatalogFromFirestore(db: SiteDatabase): Promi
         );
       }
 
-      if (weeklyMusicRes.ok) {
-        const loadedWeeklyMusic: WeeklyMusicSelection[] = [];
-        for (const doc of weeklyMusicRes.docs) {
-          const { id, data } = fromFsDocument(doc);
-          const selId = typeof data.id === 'string' && data.id ? data.id : id;
-          const weekKey = typeof data.weekKey === 'string' ? data.weekKey.trim() : '';
-          const periodStart = typeof data.periodStart === 'string' ? data.periodStart.trim() : '';
-          const periodEnd = typeof data.periodEnd === 'string' ? data.periodEnd.trim() : '';
-          const periodLabel = typeof data.periodLabel === 'string' ? data.periodLabel.trim() : '';
-          if (
-            !selId ||
-            !/^\d{4}-W\d{2}$/.test(weekKey) ||
-            !/^\d{4}-\d{2}-\d{2}$/.test(periodStart) ||
-            !/^\d{4}-\d{2}-\d{2}$/.test(periodEnd) ||
-            !periodLabel
-          ) {
-            continue;
-          }
-          const rawText = typeof data.text === 'string' ? data.text.trim().slice(0, 5000) : '';
-          const photos = Array.isArray(data.photos)
-            ? data.photos
-                .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-                .map((u) => u.trim().slice(0, 1000))
-                .slice(0, 12)
-            : [];
-          const tracks: WeeklyMusicTrack[] = Array.isArray(data.tracks)
-            ? data.tracks
-                .map((raw) => parsePoemSoundCloudTrack(raw))
-                .filter((t): t is WeeklyMusicTrack => Boolean(t))
-                .slice(0, 50)
-            : [];
-          const createdAt =
-            typeof data.createdAt === 'string' && data.createdAt
-              ? data.createdAt
-              : new Date().toISOString();
-          const updatedAt =
-            typeof data.updatedAt === 'string' && data.updatedAt
-              ? data.updatedAt
-              : createdAt;
-          loadedWeeklyMusic.push({
-            id: selId,
-            weekKey,
-            periodStart,
-            periodEnd,
-            periodLabel,
-            ...(rawText ? { text: rawText } : {}),
-            photos,
-            tracks,
-            createdAt,
-            updatedAt,
-          });
-        }
-        db.weeklyMusicSelections = loadedWeeklyMusic.sort((a, b) =>
-          b.periodStart !== a.periodStart
-            ? b.periodStart.localeCompare(a.periodStart)
-            : b.createdAt.localeCompare(a.createdAt)
-        );
-      }
-
       const allOk = poemsRes.ok && proseRes.ok && blogRes.ok && productsRes.ok;
       if (allOk) {
         cloudSyncState.publicHydrated = true;
@@ -1515,57 +1389,6 @@ export async function hydratePublicCatalogFromFirestore(db: SiteDatabase): Promi
   })();
 
   return pendingPublicHydration;
-}
-
-export async function hydrateAuthorizedProseAndRadio(
-  db: SiteDatabase,
-  idToken: string
-): Promise<boolean> {
-  if (!idToken) return false;
-  let updated = false;
-
-  if (!cloudSyncState.radioHydrated) {
-    const radioRes = await fetchFsAuthenticatedRadioTracks(idToken);
-    if (radioRes.ok) {
-      cloudSyncState.radioHydrated = true;
-      if (radioRes.docs.length > 0 || cloudSyncState.cloudConfigExists) {
-        const tracks = radioRes.docs
-          .map((doc) => {
-            const { id, data } = fromFsDocument(doc);
-            const trackId = typeof data.id === 'string' && data.id ? data.id : id;
-            const soundcloudUrl = typeof data.soundcloudUrl === 'string' ? data.soundcloudUrl : '';
-            const title = typeof data.title === 'string' ? data.title : '';
-            if (!trackId || !soundcloudUrl || !title) return null;
-            const artworkUrl =
-              typeof data.artworkUrl === 'string' && data.artworkUrl ? data.artworkUrl : undefined;
-            const createdAtStr =
-              typeof data.createdAt === 'string' && data.createdAt
-                ? data.createdAt
-                : new Date().toISOString();
-            const track: RadioTrack = {
-              id: trackId,
-              title,
-              artist: typeof data.artist === 'string' && data.artist ? data.artist : 'SoundCloud',
-              soundcloudUrl,
-              embedTargetUrl:
-                typeof data.embedTargetUrl === 'string' && data.embedTargetUrl
-                  ? data.embedTargetUrl
-                  : soundcloudUrl,
-              ...(artworkUrl ? { artworkUrl } : {}),
-              order: typeof data.order === 'number' ? data.order : 0,
-              addedAt: createdAtStr,
-            };
-            return track;
-          })
-          .filter((t): t is RadioTrack => Boolean(t))
-          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-        db.radioTracks = tracks;
-        updated = true;
-      }
-    }
-  }
-
-  return updated;
 }
 
 export async function hydrateSingleAuthorizedProse(
@@ -1615,9 +1438,6 @@ export async function hydrateAdminSecretsFromFirestore(
   if (cloudSyncState.adminSecretsHydrated) return false;
 
   let changed = false;
-
-  const radioChanged = await hydrateAuthorizedProseAndRadio(db, adminToken);
-  if (radioChanged) changed = true;
 
   const [privateRes, secretsRes, tgSecretRes] = await Promise.all([
     fetchFsList('prosePrivate', adminToken),
@@ -1785,7 +1605,6 @@ export async function syncDatabaseToFirestore(
   const syncProse = isFullSync || sliceSet.has('prose');
   const syncBlog = isFullSync || sliceSet.has('blog');
   const syncProducts = isFullSync || sliceSet.has('products');
-  const syncRadio = isFullSync || sliceSet.has('radio');
   const syncCommunity = isFullSync || sliceSet.has('community');
   const syncWeeklyHighlights = isFullSync || sliceSet.has('poems') || sliceSet.has('prose');
 
@@ -2052,86 +1871,6 @@ export async function syncDatabaseToFirestore(
   });
   }
 
-  // 6. Radio Tracks (preserve createdByUid & createdAt on existing docs!)
-  const existingRadioRes = syncRadio
-    ? await fetchFsList('radioTracks', adminToken)
-    : { ok: false, docs: [] as FsDocument[] };
-  const existingRadioIds = new Set<string>();
-  if (existingRadioRes.ok) {
-    for (const doc of existingRadioRes.docs) {
-      const { id } = fromFsDocument(doc);
-      if (id) existingRadioIds.add(id);
-    }
-  }
-
-  const radioIds = new Set<string>();
-  if (syncRadio) {
-  db.radioTracks.forEach((track, idx) => {
-    const id = sanitizeId(track.id);
-    if (!id) return;
-    const scUrl = /^https?:\/\/.+/.test(track.soundcloudUrl || '') ? track.soundcloudUrl.slice(0, 500) : '';
-    if (!scUrl) return;
-    radioIds.add(id);
-    const targetUrl =
-      track.embedTargetUrl && /^https?:\/\/.+/.test(track.embedTargetUrl)
-        ? track.embedTargetUrl.slice(0, 500)
-        : scUrl;
-
-    if (existingRadioIds.has(id)) {
-      writes.push({
-        update: {
-          name: docName('radioTracks', id),
-          fields: toFsFields({
-            title: String(track.title || 'Трек').slice(0, 200),
-            artist: String(track.artist || 'SoundCloud').slice(0, 140),
-            soundcloudUrl: scUrl,
-            embedTargetUrl: targetUrl,
-            artworkUrl: String(track.artworkUrl || '').slice(0, 500),
-            station: 'indie',
-            order: Math.min(100000, idx),
-            visibility: 'authenticated',
-          }),
-        },
-        updateMask: {
-          fieldPaths: [
-            'title',
-            'artist',
-            'soundcloudUrl',
-            'embedTargetUrl',
-            'artworkUrl',
-            'station',
-            'order',
-            'visibility',
-          ],
-        },
-        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-      });
-    } else {
-      writes.push({
-        update: {
-          name: docName('radioTracks', id),
-          fields: toFsFields({
-            id,
-            title: String(track.title || 'Трек').slice(0, 200),
-            artist: String(track.artist || 'SoundCloud').slice(0, 140),
-            soundcloudUrl: scUrl,
-            embedTargetUrl: targetUrl,
-            artworkUrl: String(track.artworkUrl || '').slice(0, 500),
-            station: 'indie',
-            order: Math.min(100000, idx),
-            visibility: 'authenticated',
-            createdByUid: adminUid,
-          }),
-        },
-        updateTransforms: [
-          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-        ],
-      });
-    }
-  });
-  }
-
   // 8. Weekly Highlights (immutable weekly snapshots for community poem & prose)
   const weeklyHighlightIds = new Set<string>();
   if (syncWeeklyHighlights) {
@@ -2240,93 +1979,6 @@ export async function syncDatabaseToFirestore(
   }
   }
 
-  // 9. Weekly Music Selections beside Radio
-  const existingWeeklyMusicRes = syncRadio
-    ? await fetchFsList('weeklyMusicSelections', adminToken)
-    : { ok: false, docs: [] as FsDocument[] };
-  const existingWeeklyMusicIds = new Set<string>();
-  if (existingWeeklyMusicRes.ok) {
-    for (const doc of existingWeeklyMusicRes.docs) {
-      const { id } = fromFsDocument(doc);
-      if (id) existingWeeklyMusicIds.add(id);
-    }
-  }
-
-  const weeklyMusicIds = new Set<string>();
-  if (syncRadio) {
-  for (const sel of db.weeklyMusicSelections || []) {
-    const id = sanitizeId(sel.id);
-    if (!id) continue;
-    if (
-      !/^\d{4}-W\d{2}$/.test(sel.weekKey || '') ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(sel.periodStart || '') ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(sel.periodEnd || '') ||
-      !sel.periodLabel
-    ) {
-      continue;
-    }
-    weeklyMusicIds.add(id);
-    const cleanText = typeof sel.text === 'string' ? sel.text.trim().slice(0, 5000) : '';
-    const cleanPhotos = (sel.photos || [])
-      .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-      .map((u) => u.trim().slice(0, 1000))
-      .slice(0, 12);
-    const cleanTracks = (sel.tracks || [])
-      .map((t) => parsePoemSoundCloudTrack(t))
-      .filter((t): t is WeeklyMusicTrack => Boolean(t))
-      .slice(0, 50)
-      .map((t) => ({
-        id: t.id,
-        title: t.title,
-        artist: t.artist,
-        soundcloudUrl: t.soundcloudUrl,
-        embedTargetUrl: t.embedTargetUrl,
-        ...(t.artworkUrl ? { artworkUrl: t.artworkUrl } : {}),
-      }));
-
-    if (existingWeeklyMusicIds.has(id)) {
-      writes.push({
-        update: {
-          name: docName('weeklyMusicSelections', id),
-          fields: toFsFields({
-            weekKey: sel.weekKey,
-            periodStart: sel.periodStart,
-            periodEnd: sel.periodEnd,
-            periodLabel: String(sel.periodLabel).slice(0, 120),
-            ...(cleanText ? { text: cleanText } : {}),
-            photos: cleanPhotos,
-            tracks: cleanTracks,
-          }),
-        },
-        updateMask: {
-          fieldPaths: ['weekKey', 'periodStart', 'periodEnd', 'periodLabel', 'text', 'photos', 'tracks'],
-        },
-        updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-      });
-    } else {
-      writes.push({
-        update: {
-          name: docName('weeklyMusicSelections', id),
-          fields: toFsFields({
-            id,
-            weekKey: sel.weekKey,
-            periodStart: sel.periodStart,
-            periodEnd: sel.periodEnd,
-            periodLabel: String(sel.periodLabel).slice(0, 120),
-            ...(cleanText ? { text: cleanText } : {}),
-            photos: cleanPhotos,
-            tracks: cleanTracks,
-          }),
-        },
-        updateTransforms: [
-          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-        ],
-      });
-    }
-  }
-  }
-
   // Delete orphaned documents in Firestore that were removed by admin
   const emptyListRes = (): Promise<{ ok: boolean; docs: FsDocument[] }> =>
     Promise.resolve({ ok: false, docs: [] });
@@ -2393,10 +2045,6 @@ export async function syncDatabaseToFirestore(
     queueDeletes(exProducts, 'products', productIds);
     queueDeletes(exProdSec, 'productSecrets', productSecretIds);
   }
-  if (syncRadio) {
-    queueDeletes(existingRadioRes, 'radioTracks', radioIds);
-    queueDeletes(existingWeeklyMusicRes, 'weeklyMusicSelections', weeklyMusicIds);
-  }
   if (syncWeeklyHighlights) {
     queueDeletes(exWeeklyHighlights, 'weeklyHighlights', weeklyHighlightIds);
   }
@@ -2436,132 +2084,9 @@ export async function syncDatabaseToFirestore(
   if (commitRes.ok) {
     cloudSyncState.cloudConfigExists = true;
     cloudSyncState.publicHydrated = true;
-    cloudSyncState.radioHydrated = true;
     cloudSyncState.adminSecretsHydrated = true;
   }
   return commitRes.ok;
-}
-
-export async function deleteRadioTrackInFirestore(
-  trackId: string,
-  adminToken: string
-): Promise<boolean> {
-  const urls = getBaseUrls();
-  const trimmedId = trackId.trim();
-  if (!urls || !adminToken || !trimmedId) return false;
-
-  const deleteTargets = new Set<string>();
-  const safeId = sanitizeId(trimmedId);
-  if (safeId) {
-    deleteTargets.add(`${urls.docRoot}/radioTracks/${safeId}`);
-  }
-
-  const listRes = await fetchFsList('radioTracks', adminToken);
-  if (listRes.ok) {
-    for (const doc of listRes.docs) {
-      const { id: docId, data } = fromFsDocument(doc);
-      const fieldId = typeof data.id === 'string' ? data.id.trim() : '';
-      if (docId === trimmedId || fieldId === trimmedId) {
-        deleteTargets.add(doc.name);
-      }
-    }
-  }
-
-  if (deleteTargets.size === 0) return false;
-  const writes: CommitWrite[] = Array.from(deleteTargets).map((name) => ({ delete: name }));
-  return commitWrites(writes, adminToken);
-}
-
-export async function syncSingleWeeklyMusicSelectionInFirestore(
-  selection: WeeklyMusicSelection,
-  adminToken: string
-): Promise<boolean> {
-  const urls = getBaseUrls();
-  const safeId = sanitizeId(selection.id);
-  if (!urls || !adminToken || !safeId) return false;
-
-  const docPath = `weeklyMusicSelections/${safeId}`;
-  const fullName = `${urls.docRoot}/${docPath}`;
-  const existing = await fetchFsGet(docPath, adminToken);
-
-  const cleanText = typeof selection.text === 'string' ? selection.text.trim().slice(0, 5000) : '';
-  const cleanPhotos = (selection.photos || [])
-    .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
-    .map((u) => u.trim().slice(0, 1000))
-    .slice(0, 12);
-  const cleanTracks = (selection.tracks || [])
-    .map((t) => parsePoemSoundCloudTrack(t))
-    .filter((t): t is WeeklyMusicTrack => Boolean(t))
-    .slice(0, 50)
-    .map((t) => ({
-      id: t.id,
-      title: t.title,
-      artist: t.artist,
-      soundcloudUrl: t.soundcloudUrl,
-      embedTargetUrl: t.embedTargetUrl,
-      ...(t.artworkUrl ? { artworkUrl: t.artworkUrl } : {}),
-    }));
-
-  if (existing.doc) {
-    return commitWrites(
-      [
-        {
-          update: {
-            name: fullName,
-            fields: toFsFields({
-              weekKey: selection.weekKey,
-              periodStart: selection.periodStart,
-              periodEnd: selection.periodEnd,
-              periodLabel: String(selection.periodLabel).slice(0, 120),
-              ...(cleanText ? { text: cleanText } : {}),
-              photos: cleanPhotos,
-              tracks: cleanTracks,
-            }),
-          },
-          updateMask: {
-            fieldPaths: ['weekKey', 'periodStart', 'periodEnd', 'periodLabel', 'text', 'photos', 'tracks'],
-          },
-          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-      ],
-      adminToken
-    );
-  }
-
-  return commitWrites(
-    [
-      {
-        update: {
-          name: fullName,
-          fields: toFsFields({
-            id: safeId,
-            weekKey: selection.weekKey,
-            periodStart: selection.periodStart,
-            periodEnd: selection.periodEnd,
-            periodLabel: String(selection.periodLabel).slice(0, 120),
-            ...(cleanText ? { text: cleanText } : {}),
-            photos: cleanPhotos,
-            tracks: cleanTracks,
-          }),
-        },
-        updateTransforms: [
-          { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
-          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-        ],
-      },
-    ],
-    adminToken
-  );
-}
-
-export async function deleteWeeklyMusicSelectionInFirestore(
-  selectionId: string,
-  adminToken: string
-): Promise<boolean> {
-  const urls = getBaseUrls();
-  const safeId = sanitizeId(selectionId.trim());
-  if (!urls || !adminToken || !safeId) return false;
-  return commitWrites([{ delete: `${urls.docRoot}/weeklyMusicSelections/${safeId}` }], adminToken);
 }
 
 function toMediaAssetId(filename: string): string | null {
@@ -2648,8 +2173,6 @@ export async function hydrateGuestLikesFromFirestore(
   found: boolean;
   hasLikedField: boolean;
   likedPoemIds: string[];
-  hasRadioLikedField: boolean;
-  likedRadioTrackIds: string[];
   totalTimeSeconds?: number;
   purchasesCount?: number;
   donorChatText?: string;
@@ -2661,8 +2184,6 @@ export async function hydrateGuestLikesFromFirestore(
       found: false,
       hasLikedField: false,
       likedPoemIds: [],
-      hasRadioLikedField: false,
-      likedRadioTrackIds: [],
     };
   }
   try {
@@ -2675,8 +2196,6 @@ export async function hydrateGuestLikesFromFirestore(
         found: false,
         hasLikedField: false,
         likedPoemIds: [],
-        hasRadioLikedField: false,
-        likedRadioTrackIds: [],
       };
     }
     const userData = userResp.doc ? fromFsDocument(userResp.doc).data : {};
@@ -2707,30 +2226,21 @@ export async function hydrateGuestLikesFromFirestore(
           ? parseStrList(userData.likedPoemIds)
           : parseStrList(profileData.likedPoemIds);
 
-    const userHasRadio = Array.isArray(userData.likedRadioTrackIds);
-    const profHasRadio = Array.isArray(profileData.likedRadioTrackIds);
-    const likedRadioTrackIds =
-      profHasRadio && (!userHasRadio || profUpdatedMs > userUpdatedMs)
-        ? parseStrList(profileData.likedRadioTrackIds)
-        : userHasRadio
-          ? parseStrList(userData.likedRadioTrackIds)
-          : parseStrList(profileData.likedRadioTrackIds);
-
     const updatedAt =
-      profUpdatedMs >= userUpdatedMs && typeof profileData.updatedAt === 'string'
-        ? profileData.updatedAt
+      profUpdatedMs >= userUpdatedMs
+        ? typeof profileData.updatedAt === 'string'
+          ? profileData.updatedAt
+          : typeof userData.updatedAt === 'string'
+            ? userData.updatedAt
+            : undefined
         : typeof userData.updatedAt === 'string'
           ? userData.updatedAt
-          : typeof profileData.updatedAt === 'string'
-            ? profileData.updatedAt
-            : undefined;
+          : undefined;
 
     return {
       found: true,
       hasLikedField: userHasLiked || profHasLiked,
       likedPoemIds,
-      hasRadioLikedField: userHasRadio || profHasRadio,
-      likedRadioTrackIds,
       ...(typeof profileData.totalTimeSeconds === 'number'
         ? { totalTimeSeconds: Math.max(0, Math.round(profileData.totalTimeSeconds)) }
         : {}),
@@ -2747,8 +2257,6 @@ export async function hydrateGuestLikesFromFirestore(
       found: false,
       hasLikedField: false,
       likedPoemIds: [],
-      hasRadioLikedField: false,
-      likedRadioTrackIds: [],
     };
   }
 }
@@ -2762,7 +2270,6 @@ export async function syncPublicUserProfileToFirestore(
     displayName: string;
     photoUrl?: string;
     likedPoemIds?: string[];
-    likedRadioTrackIds?: string[];
     totalTimeSeconds?: number;
     purchasesCount?: number;
     donorChatText?: string;
@@ -2783,15 +2290,6 @@ export async function syncPublicUserProfileToFirestore(
     ? Array.from(
         new Set(
           params.likedPoemIds
-            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-            .map((id) => id.trim())
-        )
-      ).slice(0, 500)
-    : undefined;
-  const cleanRadioLikes = Array.isArray(params.likedRadioTrackIds)
-    ? Array.from(
-        new Set(
-          params.likedRadioTrackIds
             .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
             .map((id) => id.trim())
         )
@@ -2839,11 +2337,6 @@ export async function syncPublicUserProfileToFirestore(
       displayName: cleanName,
       ...(cleanPhoto ? { photoUrl: cleanPhoto } : {}),
       ...(cleanLikes ? { likedPoemIds: cleanLikes } : existingData?.likedPoemIds ? { likedPoemIds: existingData.likedPoemIds } : {}),
-      ...(cleanRadioLikes
-        ? { likedRadioTrackIds: cleanRadioLikes }
-        : existingData?.likedRadioTrackIds
-          ? { likedRadioTrackIds: existingData.likedRadioTrackIds }
-          : {}),
       totalTimeSeconds: mergedTime,
       purchasesCount: mergedPurchases,
       ...(typeof params.donorChatText === 'string' && params.donorChatText.trim()
@@ -2892,7 +2385,6 @@ export async function syncGuestLikesToFirestore(
     email: string;
     displayName: string;
     likedPoemIds: string[];
-    likedRadioTrackIds?: string[];
     photoUrl?: string;
     guestUid?: string;
     totalTimeSeconds?: number;
@@ -2916,15 +2408,6 @@ export async function syncGuestLikesToFirestore(
         .map((id) => id.trim())
     )
   ).slice(0, 500);
-  const cleanRadioLikes = Array.isArray(params.likedRadioTrackIds)
-    ? Array.from(
-        new Set(
-          params.likedRadioTrackIds
-            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-            .map((id) => id.trim())
-        )
-      ).slice(0, 500)
-    : undefined;
 
   let userOk = false;
   if (cleanEmail.length >= 3) {
@@ -2932,8 +2415,7 @@ export async function syncGuestLikesToFirestore(
       const existingResp = await fetchFsGet(`users/${safeUid}`, idToken);
       if (existingResp.status === 200 || existingResp.status === 404) {
         const docPath = `${urls.docRoot}/users/${safeUid}`;
-        const buildUserWrite = (includeRadio: boolean): CommitWrite => {
-          const extraRadio = includeRadio && cleanRadioLikes ? { likedRadioTrackIds: cleanRadioLikes } : {};
+        const buildUserWrite = (): CommitWrite => {
           if (existingResp.doc) {
             const rawFields = existingResp.doc.fields || {};
             const hasValidUid = Boolean(
@@ -2948,7 +2430,7 @@ export async function syncGuestLikesToFirestore(
               'email',
               'displayName',
               'likedPoemIds',
-              ...(includeRadio ? ['likedRadioTrackIds'] : []),
+              'likedRadioTrackIds',
               'createdAt',
               'updatedAt',
             ]);
@@ -2959,7 +2441,6 @@ export async function syncGuestLikesToFirestore(
                 'displayName',
                 'email',
                 'likedPoemIds',
-                ...(includeRadio && cleanRadioLikes ? ['likedRadioTrackIds'] : []),
               ];
               return {
                 update: {
@@ -2968,7 +2449,6 @@ export async function syncGuestLikesToFirestore(
                     displayName: cleanName,
                     email: cleanEmail,
                     likedPoemIds: cleanLikes,
-                    ...extraRadio,
                   }),
                 },
                 updateMask: {
@@ -2989,7 +2469,6 @@ export async function syncGuestLikesToFirestore(
                   email: cleanEmail,
                   displayName: cleanName,
                   likedPoemIds: cleanLikes,
-                  ...extraRadio,
                   ...(preserveCreatedAt && parsedCreatedAt ? { createdAt: parsedCreatedAt } : {}),
                 }),
               },
@@ -3009,7 +2488,6 @@ export async function syncGuestLikesToFirestore(
                 email: cleanEmail,
                 displayName: cleanName,
                 likedPoemIds: cleanLikes,
-                ...extraRadio,
               }),
             },
             updateTransforms: [
@@ -3019,10 +2497,7 @@ export async function syncGuestLikesToFirestore(
           };
         };
 
-        let res = await commitWritesDetailed([buildUserWrite(Boolean(cleanRadioLikes))], idToken);
-        if (!res.ok && res.status === 403 && cleanRadioLikes) {
-          res = await commitWritesDetailed([buildUserWrite(false)], idToken);
-        }
+        const res = await commitWritesDetailed([buildUserWrite()], idToken);
         if (!res.ok && res.status === 403 && !loggedUsersRulePermissionHint) {
           loggedUsersRulePermissionHint = true;
           console.warn(
@@ -3045,7 +2520,6 @@ export async function syncGuestLikesToFirestore(
         displayName: cleanName,
         photoUrl: params.photoUrl,
         likedPoemIds: cleanLikes,
-        likedRadioTrackIds: cleanRadioLikes,
         totalTimeSeconds: params.totalTimeSeconds,
         purchasesCount: params.purchasesCount,
         donorChatText: params.donorChatText,
@@ -4325,96 +3799,6 @@ export async function hydrateUserProseSubmissionsFromFirestore(
   }
 }
 
-export async function hydrateRadioLikesFromFirestore(): Promise<{
-  ok: boolean;
-  likesByTrackId: Map<string, Set<string>>;
-  likesByUid: Map<string, Set<string>>;
-}> {
-  const likesByTrackId = new Map<string, Set<string>>();
-  const likesByUid = new Map<string, Set<string>>();
-  try {
-    const res = await fetchFsList('radioLikes');
-    if (!res.ok) {
-      return { ok: false, likesByTrackId, likesByUid };
-    }
-    for (const doc of res.docs) {
-      const { data } = fromFsDocument(doc);
-      const trackId = typeof data.trackId === 'string' ? sanitizeId(data.trackId) : null;
-      const userId = typeof data.userId === 'string' ? sanitizeId(data.userId) : null;
-      if (!trackId || !userId) continue;
-
-      let trackSet = likesByTrackId.get(trackId);
-      if (!trackSet) {
-        trackSet = new Set<string>();
-        likesByTrackId.set(trackId, trackSet);
-      }
-      trackSet.add(userId);
-
-      let uidSet = likesByUid.get(userId);
-      if (!uidSet) {
-        uidSet = new Set<string>();
-        likesByUid.set(userId, uidSet);
-      }
-      uidSet.add(trackId);
-    }
-    return { ok: true, likesByTrackId, likesByUid };
-  } catch {
-    return { ok: false, likesByTrackId, likesByUid };
-  }
-}
-
-export async function syncRadioLikeEntryToFirestore(
-  params: {
-    trackId: string;
-    firebaseUid: string;
-    liked: boolean;
-  },
-  idToken: string
-): Promise<boolean> {
-  const urls = getBaseUrls();
-  const safeTrackId = sanitizeId(params.trackId);
-  const safeUid = sanitizeId(params.firebaseUid);
-  if (!urls || !safeTrackId || !safeUid || !idToken) return false;
-
-  const likeId = `${safeTrackId}__${safeUid}`;
-  if (!VALID_COMPOSITE_ID_RE.test(likeId)) return false;
-
-  try {
-    const existingResp = await fetchFsGet(`radioLikes/${likeId}`, idToken);
-    if (existingResp.status !== 200 && existingResp.status !== 404) {
-      return false;
-    }
-
-    const docPath = `${urls.docRoot}/radioLikes/${likeId}`;
-    if (params.liked) {
-      if (existingResp.doc) return true;
-      const res = await commitWritesDetailed(
-        [
-          {
-            update: {
-              name: docPath,
-              fields: toFsFields({
-                id: likeId,
-                trackId: safeTrackId,
-                userId: safeUid,
-              }),
-            },
-            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-          },
-        ],
-        idToken
-      );
-      return res.ok;
-    }
-
-    if (!existingResp.doc) return true;
-    const res = await commitWritesDetailed([{ delete: docPath }], idToken);
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 export async function syncOrderToFirestore(
   order: OrderRecord,
   firebaseUid: string | undefined,
@@ -5041,7 +4425,6 @@ export async function hydrateUserSiteFeedbackFromFirestore(
 
 const LAUNCH_RESET_ACTIVITY_COLLECTIONS = [
   'poemLikes',
-  'radioLikes',
   'reviews',
   'workVotes',
   'chatMessages',

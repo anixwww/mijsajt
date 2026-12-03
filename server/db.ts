@@ -111,7 +111,6 @@ const ALL_CLOUD_SYNC_SLICES: CloudSyncSlice[] = [
   'prose',
   'blog',
   'products',
-  'radio',
   'community',
 ];
 

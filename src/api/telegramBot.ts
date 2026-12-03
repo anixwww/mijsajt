@@ -12,7 +12,7 @@ export interface TelegramBotRouteDeps {
     options?: {
       bumpCatalogRevision?: boolean;
       flushDelayMs?: number;
-      slices?: Array<'meta' | 'poems' | 'prose' | 'blog' | 'products' | 'radio' | 'community' | 'analytics'>;
+      slices?: Array<'meta' | 'poems' | 'prose' | 'blog' | 'products' | 'community' | 'analytics'>;
     }
   ) => void;
   dataDir?: string;

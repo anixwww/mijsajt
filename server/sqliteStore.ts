@@ -24,7 +24,6 @@ export type DbSliceKey =
   | 'prose'
   | 'blog'
   | 'products'
-  | 'radio'
   | 'community'
   | 'analytics';
 
@@ -34,7 +33,6 @@ export const ALL_DB_SLICES: readonly DbSliceKey[] = [
   'prose',
   'blog',
   'products',
-  'radio',
   'community',
   'analytics',
 ];
@@ -279,11 +277,6 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       chatMessages: rawStore?.chatMessages ?? [],
       chatMeta: rawStore?.chatMeta ?? seeded.chatMeta,
       chatReports: rawStore?.chatReports ?? [],
-      radioTracks: rawStore?.radioTracks ?? seeded.radioTracks,
-      radioPlayCounts: rawStore?.radioPlayCounts ?? {},
-      radioLastPlayedAt: rawStore?.radioLastPlayedAt ?? {},
-      monthlySelections: rawStore?.monthlySelections ?? [],
-      weeklyMusicSelections: rawStore?.weeklyMusicSelections ?? [],
       weeklyVoteLog: rawStore?.weeklyVoteLog ?? [],
       weeklyPoems: rawStore?.weeklyPoems ?? [],
       weeklyProse: rawStore?.weeklyProse ?? [],
@@ -304,10 +297,6 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
         visitRecords: [],
       },
     };
-
-    const sliceKeys = [
-      'meta', 'poems', 'prose', 'blog', 'products', 'radio', 'community', 'analytics'
-    ];
 
     const getSlicePayload = (key: string, dbObj: SiteDatabase): unknown => {
       switch (key) {
@@ -366,16 +355,6 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
           return { blog: dbObj.blog, blogViews: dbObj.blogViews };
         case 'products':
           return { products: dbObj.products, productVotes: dbObj.productVotes, reviews: dbObj.reviews, recentRatings: dbObj.recentRatings, deletedReviewIds: dbObj.deletedReviewIds ?? [] };
-        case 'radio':
-          return {
-            radioTracks: dbObj.radioTracks,
-            radioPlayCounts: dbObj.radioPlayCounts ?? {},
-            radioLastPlayedAt: dbObj.radioLastPlayedAt ?? {},
-            monthlySelections: dbObj.monthlySelections,
-            weeklyMusicSelections: dbObj.weeklyMusicSelections,
-            weeklyMusicViews: dbObj.weeklyMusicViews ?? {},
-            weeklyMusicViewerIds: dbObj.weeklyMusicViewerIds ?? {},
-          };
         case 'community':
           return {
             guestAccounts: dbObj.guestAccounts,
@@ -505,6 +484,9 @@ export function loadSiteDatabaseFromSqlite(): SiteDatabase {
   const merged: Record<string, unknown> = {};
   lastSavedSliceHashes.clear();
   for (const row of rows) {
+    if (row.slice_key === 'radio') {
+      continue;
+    }
     if (ALL_DB_SLICES.includes(row.slice_key as DbSliceKey) && row.content_hash) {
       lastSavedSliceHashes.set(row.slice_key as DbSliceKey, row.content_hash);
     }
@@ -610,16 +592,6 @@ function getSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown {
         reviews: dbObj.reviews,
         recentRatings: dbObj.recentRatings,
         deletedReviewIds: dbObj.deletedReviewIds ?? [],
-      };
-    case 'radio':
-      return {
-        radioTracks: dbObj.radioTracks,
-        radioPlayCounts: dbObj.radioPlayCounts ?? {},
-        radioLastPlayedAt: dbObj.radioLastPlayedAt ?? {},
-        monthlySelections: dbObj.monthlySelections,
-        weeklyMusicSelections: dbObj.weeklyMusicSelections,
-        weeklyMusicViews: dbObj.weeklyMusicViews ?? {},
-        weeklyMusicViewerIds: dbObj.weeklyMusicViewerIds ?? {},
       };
     case 'community':
       return {

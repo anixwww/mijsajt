@@ -72,7 +72,7 @@ async function startServer() {
     .then((hydrated) => {
       if (hydrated) {
         saveDatabase(initialDb, {
-          slices: ['meta', 'poems', 'prose', 'blog', 'products', 'radio'],
+          slices: ['meta', 'poems', 'prose', 'blog', 'products'],
         });
       }
     })

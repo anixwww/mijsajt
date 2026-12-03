@@ -1,4 +1,4 @@
-export type SectionId = 'home' | 'poetry' | 'prose' | 'blog' | 'store' | 'radio';
+export type SectionId = 'home' | 'poetry' | 'prose' | 'blog' | 'store';
 
 export type TopRankNumber = 1 | 2 | 3 | 4 | 5;
 
@@ -15,7 +15,6 @@ export interface GuestUser {
   photoUrl?: string;
   provider: 'google';
   likedPoemIds?: string[];
-  likedRadioTrackIds?: string[];
   createdAt?: string;
   sessionToken?: string;
   badges?: UserTopBadges;
@@ -525,23 +524,6 @@ export interface TelegramSubscriptionState {
   checkedAt?: string;
 }
 
-export interface RadioTrack {
-  id: string;
-  title: string;
-  artist: string;
-  soundcloudUrl: string;
-  embedTargetUrl?: string;
-  artworkUrl?: string;
-  order?: number;
-  addedAt: string;
-  likesCount?: number;
-  playsCount?: number;
-  lastPlayedAt?: string;
-  isLiked?: boolean;
-  sourceLabel?: string;
-}
-
-
 export interface WeeklyPeriodInfo {
   weekKey: string;
   periodStart: string;
@@ -604,59 +586,12 @@ export interface WeeklyProseWinner {
   ratingCount: number;
 }
 
-export interface WeeklyMusicTrack {
-  id: string;
-  title: string;
-  artist: string;
-  soundcloudUrl: string;
-  embedTargetUrl: string;
-  artworkUrl?: string;
-}
-
-export interface WeeklyMusicSelection {
-  id: string;
-  weekKey: string;
-  periodStart: string;
-  periodEnd: string;
-  periodLabel: string;
-  text?: string;
-  photos: string[];
-  tracks: WeeklyMusicTrack[];
-  viewsCount?: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface MonthlySelectionTrack {
-  id: string;
-  title: string;
-  artist: string;
-  soundcloudUrl: string;
-  embedTargetUrl: string;
-  artworkUrl?: string;
-  note?: string;
-  addedAt: string;
-}
-
-export interface MonthlySelection {
-  id: string;
-  monthKey: string;
-  title: string;
-  description?: string;
-  tracks: MonthlySelectionTrack[];
-  order: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface CatalogResponse extends HomePayload {
   poems: Poem[];
   prose: ProseWork[];
   proseTags?: ProseTag[];
   blog: BlogPost[];
   products: StoreProduct[];
-  radioTracks?: RadioTrack[];
-  weeklyMusicSelections?: WeeklyMusicSelection[];
   weeklyPoems?: WeeklyPoemWinner[];
   weeklyProse?: WeeklyProseWinner[];
   weeklyCurrentPeriod?: WeeklyPeriodInfo;
@@ -667,12 +602,9 @@ export interface CatalogMeResponse {
   authenticated: boolean;
   isAuthorized: boolean;
   likedPoemIds: string[];
-  likedRadioTrackIds: string[];
   poemUserRatings: Record<string, number>;
   proseUserRatings: Record<string, number>;
   productUserRatings: Record<string, number>;
-  radioEmbedTargets: Record<string, string>;
-  radioHydratedChanged?: boolean;
   purchasedAccess?: PurchasedAccess[];
 }
 
@@ -1072,7 +1004,7 @@ export interface FeedbackRecord {
   readByUser?: boolean;
 }
 
-export type ChatAttachmentType = 'poem' | 'prose' | 'radio' | 'product';
+export type ChatAttachmentType = 'poem' | 'prose' | 'product';
 
 export interface ChatMessageAttachment {
   type: ChatAttachmentType;
@@ -1082,7 +1014,6 @@ export interface ChatMessageAttachment {
 }
 
 export type ChatSystemNewsKind =
-  | 'new_song'
   | 'new_poem'
   | 'donation'
   | 'new_product'

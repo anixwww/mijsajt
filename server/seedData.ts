@@ -6,7 +6,6 @@ import {
   type GlobalChatMessage,
   type HomeRepeatersConfig,
   type InterviewLinkItem,
-  type MonthlySelection,
   type OrderRecord,
   type PoemSubmissionStatus,
   type ProductType,
@@ -15,11 +14,9 @@ import {
   type ProseStatus,
   type ProseSubmissionStatus,
   type ProseTag,
-  type RadioTrack,
   type ReviewItem,
   type SiteAnalyticsData,
   type SocialLinkItem,
-  type WeeklyMusicSelection,
   type WeeklyPoemWinner,
   type WeeklyProseWinner,
 } from '../src/types.ts';
@@ -226,7 +223,6 @@ export interface GuestAccountRecord {
   pinLockedUntil?: string;
   pinUpdatedAt?: string;
   likedPoemIds?: string[];
-  likedRadioTrackIds?: string[];
   donorChatText?: string;
   likedUpdatedAt?: string;
   purchasesCount?: number;
@@ -343,13 +339,6 @@ export interface SiteDatabase {
   chatMessages: GlobalChatMessage[];
   chatMeta?: ChatMetaState;
   chatReports?: ChatReportRecord[];
-  radioTracks: RadioTrack[];
-  radioPlayCounts?: Record<string, number>;
-  radioLastPlayedAt?: Record<string, string>;
-  weeklyMusicSelections: WeeklyMusicSelection[];
-  weeklyMusicViews?: Record<string, number>;
-  weeklyMusicViewerIds?: Record<string, string[]>;
-  monthlySelections?: MonthlySelection[];
   adminNotificationState?: {
     readIds: string[];
     readAllBefore?: string;
@@ -457,12 +446,6 @@ export const INITIAL_DATABASE: SiteDatabase = {
     mutedUsers: {},
   },
   chatReports: [],
-  radioTracks: [],
-  radioPlayCounts: {},
-  radioLastPlayedAt: {},
-  weeklyMusicSelections: [],
-  weeklyMusicViews: {},
-  weeklyMusicViewerIds: {},
   adminNotificationState: { readIds: [], deletedIds: [] },
   userReadNotificationIds: {},
   userDeletedNotificationIds: {},

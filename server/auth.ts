@@ -28,7 +28,6 @@ import {
   hydrateGuestLikesFromFirestore,
   hydratePoemLikesFromFirestore,
   hydratePublicCatalogFromFirestore,
-  hydrateRadioLikesFromFirestore,
   queueDatabaseSyncToFirestore,
   saveMediaAssetToFirestore,
   syncGuestLikesToFirestore,
@@ -547,9 +546,6 @@ export function sanitizeGuestUser(
   badgeLookup?: UserBadgesLookup
 ): GuestUser {
   const likedPoemIds = Array.isArray(account.likedPoemIds) ? account.likedPoemIds : [];
-  const likedRadioTrackIds = Array.isArray(account.likedRadioTrackIds)
-    ? account.likedRadioTrackIds
-    : [];
   const donorChatText =
     typeof account.donorChatText === 'string' && account.donorChatText.trim()
       ? account.donorChatText.trim().slice(0, 80)
@@ -569,7 +565,6 @@ export function sanitizeGuestUser(
     photoUrl: account.photoUrl,
     provider,
     likedPoemIds,
-    likedRadioTrackIds,
     totalTimeSeconds: Math.max(0, Math.round(Number(account.totalTimeSeconds) || 0)),
     createdAt: account.createdAt,
     hasPin: Boolean(account.pinHash && account.pinSalt),
@@ -588,11 +583,6 @@ let cloudPoemLikesHydrated = false;
 let pendingPoemLikesHydration: Promise<boolean> | null = null;
 export const cloudPoemLikesByPoemId = new Map<string, Set<string>>();
 export const cloudPoemLikesByUid = new Map<string, Set<string>>();
-
-let cloudRadioLikesHydrated = false;
-let pendingRadioLikesHydration: Promise<boolean> | null = null;
-export const cloudRadioLikesByTrackId = new Map<string, Set<string>>();
-export const cloudRadioLikesByUid = new Map<string, Set<string>>();
 
 export async function ensureCloudPoemLikesHydrated(): Promise<boolean> {
   if (cloudPoemLikesHydrated) return true;
@@ -621,84 +611,29 @@ export async function ensureCloudPoemLikesHydrated(): Promise<boolean> {
   return pendingPoemLikesHydration;
 }
 
-export async function ensureCloudRadioLikesHydrated(): Promise<boolean> {
-  if (cloudRadioLikesHydrated) return true;
-  if (pendingRadioLikesHydration) return pendingRadioLikesHydration;
-  pendingRadioLikesHydration = (async () => {
-    try {
-      const res = await hydrateRadioLikesFromFirestore();
-      if (!res.ok) return false;
-      cloudRadioLikesByTrackId.clear();
-      cloudRadioLikesByUid.clear();
-      for (const [trackId, uids] of res.likesByTrackId.entries()) {
-        cloudRadioLikesByTrackId.set(trackId, new Set(uids));
-      }
-      for (const [uid, trackIds] of res.likesByUid.entries()) {
-        cloudRadioLikesByUid.set(uid, new Set(trackIds));
-      }
-      cloudRadioLikesHydrated = true;
-      bumpCatalogRevision();
-      return true;
-    } catch {
-      return false;
-    } finally {
-      pendingRadioLikesHydration = null;
-    }
-  })();
-  return pendingRadioLikesHydration;
-}
-
-export function recordCloudRadioLikeState(trackId: string, firebaseUid: string, liked: boolean): void {
-  if (!trackId || !firebaseUid) return;
-  let trackSet = cloudRadioLikesByTrackId.get(trackId);
-  let uidSet = cloudRadioLikesByUid.get(firebaseUid);
-  if (liked) {
-    if (!trackSet) {
-      trackSet = new Set<string>();
-      cloudRadioLikesByTrackId.set(trackId, trackSet);
-    }
-    trackSet.add(firebaseUid);
-    if (!uidSet) {
-      uidSet = new Set<string>();
-      cloudRadioLikesByUid.set(firebaseUid, uidSet);
-    }
-    uidSet.add(trackId);
-  } else {
-    trackSet?.delete(firebaseUid);
-    if (trackSet && trackSet.size === 0) cloudRadioLikesByTrackId.delete(trackId);
-    uidSet?.delete(trackId);
-    if (uidSet && uidSet.size === 0) cloudRadioLikesByUid.delete(firebaseUid);
-  }
-}
-
 export function resetLikesRuntimeCache(options?: { markHydrated?: boolean }): void {
   cloudPoemLikesByPoemId.clear();
   cloudPoemLikesByUid.clear();
-  cloudRadioLikesByTrackId.clear();
-  cloudRadioLikesByUid.clear();
   hydratedGuestLikesUids.clear();
   const hydrated = options?.markHydrated !== false;
   cloudPoemLikesHydrated = hydrated;
-  cloudRadioLikesHydrated = hydrated;
 }
 
 export async function ensureAllPublicStateHydrated(db: SiteDatabase): Promise<boolean> {
   const needPublic = !cloudSyncState.publicHydrated;
   const needCommunity = !cloudSyncState.communityHydrated;
   const needLikes = !cloudPoemLikesHydrated;
-  const needRadioLikes = !cloudRadioLikesHydrated;
-  if (!needPublic && !needCommunity && !needLikes && !needRadioLikes) return false;
+  if (!needPublic && !needCommunity && !needLikes) return false;
 
-  const [publicRes, communityRes, likesRes, radioLikesRes] = await Promise.all([
+  const [publicRes, communityRes, likesRes] = await Promise.all([
     needPublic ? hydratePublicCatalogFromFirestore(db) : Promise.resolve(false),
     needCommunity ? hydrateCommunityStateFromFirestore(db) : Promise.resolve(false),
     needLikes ? ensureCloudPoemLikesHydrated() : Promise.resolve(false),
-    needRadioLikes ? ensureCloudRadioLikesHydrated() : Promise.resolve(false),
   ]);
 
   const weeklyRollover = ensureWeeklyWinnersUpToDate(db);
 
-  if (publicRes || communityRes || likesRes || radioLikesRes || weeklyRollover.changed) {
+  if (publicRes || communityRes || likesRes || weeklyRollover.changed) {
     const dirtySlices = new Set<DbSliceKey>();
     if (publicRes) {
       dirtySlices.add('meta');
@@ -706,9 +641,8 @@ export async function ensureAllPublicStateHydrated(db: SiteDatabase): Promise<bo
       dirtySlices.add('prose');
       dirtySlices.add('blog');
       dirtySlices.add('products');
-      dirtySlices.add('radio');
     }
-    if (communityRes || likesRes || radioLikesRes) {
+    if (communityRes || likesRes) {
       dirtySlices.add('community');
     }
     if (weeklyRollover.changed) {
@@ -853,9 +787,6 @@ export async function hydrateAccountLikesFromFirestoreIfNeeded(
   const fsLikes = await hydrateGuestLikesFromFirestore(firebaseUid, idToken);
   const cloudEntryLikes = Array.from(cloudPoemLikesByUid.get(firebaseUid) || []);
   const localLikes = Array.isArray(account.likedPoemIds) ? account.likedPoemIds : [];
-  const localRadioLikes = Array.isArray(account.likedRadioTrackIds)
-    ? account.likedRadioTrackIds
-    : [];
 
   let profileChanged = false;
   if (typeof fsLikes.totalTimeSeconds === 'number' && fsLikes.totalTimeSeconds > (account.totalTimeSeconds || 0)) {
@@ -869,17 +800,6 @@ export async function hydrateAccountLikesFromFirestoreIfNeeded(
   if (fsLikes.donorChatText && !account.donorChatText) {
     account.donorChatText = fsLikes.donorChatText;
     profileChanged = true;
-  }
-  if (fsLikes.hasRadioLikedField) {
-    const fsUpdatedMs = fsLikes.updatedAt ? Date.parse(fsLikes.updatedAt) : 0;
-    const localUpdatedMs = account.likedUpdatedAt ? Date.parse(account.likedUpdatedAt) : 0;
-    const shouldTakeRadio =
-      (localRadioLikes.length === 0 && fsLikes.likedRadioTrackIds.length > 0) ||
-      (fsLikes.likedRadioTrackIds.length > 0 && fsUpdatedMs > localUpdatedMs);
-    if (shouldTakeRadio) {
-      account.likedRadioTrackIds = fsLikes.likedRadioTrackIds;
-      profileChanged = true;
-    }
   }
   if (profileChanged) {
     saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 2000, slices: ['community'] });
@@ -928,8 +848,7 @@ export async function hydrateAccountLikesFromFirestoreIfNeeded(
     syncCloudPoemLikesForUid(firebaseUid, account.likedPoemIds || []);
 
     const needsSyncBackToCloud =
-      (account.likedPoemIds?.length || 0) > fsLikes.likedPoemIds.length ||
-      (localRadioLikes.length > 0 && !fsLikes.hasRadioLikedField);
+      (account.likedPoemIds?.length || 0) > fsLikes.likedPoemIds.length;
 
     if (needsSyncBackToCloud) {
       const synced = await syncGuestLikesToFirestore(
@@ -938,7 +857,6 @@ export async function hydrateAccountLikesFromFirestoreIfNeeded(
           email: account.email,
           displayName: account.displayName,
           likedPoemIds: account.likedPoemIds || [],
-          likedRadioTrackIds: account.likedRadioTrackIds,
           photoUrl: account.photoUrl,
           guestUid: account.uid,
           totalTimeSeconds: account.totalTimeSeconds,
@@ -968,7 +886,7 @@ export async function hydrateAccountLikesFromFirestoreIfNeeded(
   }
 
   const mergedLikes = Array.from(new Set([...localLikes, ...cloudEntryLikes])).slice(0, 500);
-  if (mergedLikes.length > 0 || localRadioLikes.length > 0) {
+  if (mergedLikes.length > 0) {
     const sameLength = localLikes.length === mergedLikes.length;
     const sameValues = sameLength && localLikes.every((id, idx) => mergedLikes[idx] === id);
     if (!sameValues) {
@@ -984,7 +902,6 @@ export async function hydrateAccountLikesFromFirestoreIfNeeded(
         email: account.email,
         displayName: account.displayName,
         likedPoemIds: mergedLikes,
-        likedRadioTrackIds: account.likedRadioTrackIds,
         photoUrl: account.photoUrl,
         guestUid: account.uid,
         totalTimeSeconds: account.totalTimeSeconds,
@@ -1272,7 +1189,7 @@ export function registerAuthRoutes(
         if (hadPublic || hadSecrets) {
           saveDatabase(db, {
             slices: hadPublic
-              ? ['meta', 'poems', 'prose', 'blog', 'products', 'radio']
+              ? ['meta', 'poems', 'prose', 'blog', 'products']
               : ['meta'],
           });
         }
@@ -1400,7 +1317,6 @@ export function registerAuthRoutes(
                 displayName: account.displayName,
                 photoUrl: account.photoUrl,
                 likedPoemIds: account.likedPoemIds,
-                likedRadioTrackIds: account.likedRadioTrackIds,
                 totalTimeSeconds: account.totalTimeSeconds,
                 purchasesCount: account.purchasesCount,
                 donorChatText: account.donorChatText,
@@ -1444,7 +1360,7 @@ export function registerAuthRoutes(
       if (!cloudSyncState.publicHydrated) {
         const hadPublic = await hydratePublicCatalogFromFirestore(db);
         if (hadPublic) {
-          saveDatabase(db, { slices: ['meta', 'poems', 'prose', 'blog', 'products', 'radio'] });
+          saveDatabase(db, { slices: ['meta', 'poems', 'prose', 'blog', 'products'] });
         }
       }
       const { account } = findOrCreateGoogleGuestAccount(db, claims);
@@ -1490,7 +1406,6 @@ export function registerAuthRoutes(
               email: account.email,
               displayName: account.displayName,
               likedPoemIds: restoredLikes,
-              likedRadioTrackIds: account.likedRadioTrackIds,
               photoUrl: account.photoUrl,
               guestUid: account.uid,
               totalTimeSeconds: account.totalTimeSeconds,
@@ -1514,7 +1429,6 @@ export function registerAuthRoutes(
             displayName: account.displayName,
             photoUrl: account.photoUrl,
             likedPoemIds: account.likedPoemIds,
-            likedRadioTrackIds: account.likedRadioTrackIds,
             totalTimeSeconds: account.totalTimeSeconds,
             purchasesCount: account.purchasesCount,
             donorChatText: account.donorChatText,
@@ -2017,7 +1931,6 @@ export function registerAuthRoutes(
           likedPoemIds: Array.isArray(authResult.account.likedPoemIds)
             ? authResult.account.likedPoemIds
             : [],
-          likedRadioTrackIds: authResult.account.likedRadioTrackIds,
           photoUrl: authResult.account.photoUrl,
           guestUid: authResult.account.uid,
           totalTimeSeconds: authResult.account.totalTimeSeconds,
@@ -2108,7 +2021,6 @@ export function registerAuthRoutes(
           likedPoemIds: Array.isArray(authResult.account.likedPoemIds)
             ? authResult.account.likedPoemIds
             : [],
-          likedRadioTrackIds: authResult.account.likedRadioTrackIds,
           photoUrl: authResult.account.photoUrl,
           guestUid: authResult.account.uid,
           totalTimeSeconds: authResult.account.totalTimeSeconds,

@@ -51,7 +51,7 @@ export const MAX_STORED_CHAT_MESSAGES = 1000;
 export const DEFAULT_CHAT_PAGE_LIMIT = 100;
 export const SYSTEM_NEWS_AUTHOR_UID = 'system_news';
 export const SYSTEM_NEWS_AUTHOR_NAME = 'Новини сайту';
-const VALID_ATTACHMENT_TYPES = new Set<ChatAttachmentType>(['poem', 'prose', 'radio', 'product']);
+const VALID_ATTACHMENT_TYPES = new Set<ChatAttachmentType>(['poem', 'prose', 'product']);
 const VALID_REACTION_SET = new Set<string>(CHAT_REACTION_EMOJIS);
 
 interface ChatClientMeta {
@@ -338,26 +338,6 @@ export function resolveChatAttachment(
     };
   }
 
-  const track = (db.radioTracks || []).find((t) => t.id === id);
-  if (track) {
-    return {
-      type: 'radio',
-      id: track.id,
-      title: track.title.slice(0, 160),
-      subtitle: (track.artist || 'Пісні').slice(0, 100),
-    };
-  }
-  // Allow client-supplied title/subtitle for Firestore-only synced radio tracks
-  if (typeof candidate.title === 'string' && candidate.title.trim()) {
-    return {
-      type: 'radio',
-      id,
-      title: candidate.title.trim().slice(0, 160),
-      ...(typeof candidate.subtitle === 'string' && candidate.subtitle.trim()
-        ? { subtitle: candidate.subtitle.trim().slice(0, 100) }
-        : { subtitle: 'Пісні' }),
-    };
-  }
   return undefined;
 }
 
@@ -1279,7 +1259,6 @@ export function registerChatRoutes(app: express.Express): void {
           displayName: auth.account.displayName,
           photoUrl: auth.account.photoUrl,
           likedPoemIds: auth.account.likedPoemIds,
-          likedRadioTrackIds: auth.account.likedRadioTrackIds,
           totalTimeSeconds: auth.account.totalTimeSeconds,
           purchasesCount: auth.account.purchasesCount,
           donorChatText: auth.account.donorChatText,
