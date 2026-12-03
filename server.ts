@@ -52,10 +52,6 @@ import {
   broadcastGlobalChatRefresh,
   registerChatRoutes,
 } from './server/chat.ts';
-import {
-  attachRadioWebSocket,
-  registerRadioPresenceRoutes,
-} from './server/radioPresence.ts';
 import { createSecurityMiddleware } from './server/security.ts';
 import { emitProductionAlert, reportProductionError } from './server/monitoring.ts';
 
@@ -164,11 +160,9 @@ async function startServer() {
   registerPaymentRoutes(app);
   registerAuthorRoutes(app);
   registerChatRoutes(app);
-  registerRadioPresenceRoutes(app);
 
   const httpServer = http.createServer(app);
   attachChatWebSocket(httpServer);
-  attachRadioWebSocket(httpServer);
 
   if (process.env.NODE_ENV !== 'production') {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';

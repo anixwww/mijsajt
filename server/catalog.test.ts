@@ -300,7 +300,6 @@ test('Authenticated /api/catalog/me returns user likes, ratings, and radio embed
       artist: 'Гурт',
       soundcloudUrl: 'https://soundcloud.com/artist/track',
       embedTargetUrl: 'https://api.soundcloud.com/tracks/123456',
-      station: 'indie',
       addedAt: '2026-01-01T00:00:00.000Z',
     },
   ];
@@ -887,141 +886,6 @@ test('ensureWeeklyWinnersUpToDate skips weekKeys in dismissedWeeklyPoemKeys and 
   assert.strictEqual(result.addedProse.some((w) => w.weekKey === prevWeek.weekKey), false);
   assert.strictEqual(db.weeklyPoems.some((w) => w.weekKey === prevWeek.weekKey), false);
   assert.strictEqual(db.weeklyProse.some((w) => w.weekKey === prevWeek.weekKey), false);
-});
-
-test('selectRadioStationRepertoire uses server daily playlist for everyone (including admin) and weighted seeded random only as fallback', async () => {
-  const { selectRadioStationRepertoire, computeWeightedDailyRepertoire } = await import(
-    '../src/utils/radioRepertoire.ts'
-  );
-  const { buildAllRadioTracks } = await import('../src/utils/radioSelectors.ts');
-  const nowMs = Date.UTC(2026, 11, 2, 12, 0, 0);
-  const baseTracks = Array.from({ length: 25 }, (_, i) => ({
-    id: `tr-${String(i + 1).padStart(2, '0')}`,
-    title: `Track ${i + 1}`,
-    artist: 'Artist',
-    soundcloudUrl: `https://soundcloud.com/a/t-${i + 1}`,
-    station: 'indie' as const,
-    order: i,
-    addedAt: new Date(Date.UTC(2026, 0, i + 1)).toISOString(),
-    likesCount: 0,
-    playsCount: 0,
-  }));
-
-  // 1. Fallback weighted selection returns 20 tracks and is deterministic for a dateKey regardless of input order
-  const dayOneA = selectRadioStationRepertoire(baseTracks, 'indie', '2026-12-01', null, nowMs);
-  const dayOneB = selectRadioStationRepertoire(
-    [...baseTracks].reverse(),
-    'indie',
-    '2026-12-01',
-    null,
-    nowMs
-  );
-  assert.strictEqual(dayOneA.repertoireTracks.length, 20);
-  assert.deepStrictEqual(
-    dayOneA.repertoireTracks.map((t) => t.id),
-    dayOneB.repertoireTracks.map((t) => t.id)
-  );
-
-  // Across multiple days, different dateKeys rotate all tracks and vary order instead of staying frozen
-  const seenAcrossDays = new Set<string>();
-  const distinctOrders = new Set<string>();
-  for (let d = 1; d <= 14; d += 1) {
-    const dateKey = `2026-12-${String(d).padStart(2, '0')}`;
-    const rep = selectRadioStationRepertoire(baseTracks, 'indie', dateKey, null, nowMs);
-    for (const t of rep.repertoireTracks) seenAcrossDays.add(t.id);
-    distinctOrders.add(rep.repertoireTracks.map((t) => t.id).join(','));
-  }
-  assert.ok(seenAcrossDays.size > 20, 'Expected weighted random fallback to rotate across all 25 tracks');
-  assert.ok(distinctOrders.size > 5, 'Expected daily seeded selection order to vary across days');
-
-  // 2. Weighted scoring favors high likes, fewer plays, and higher days_since_last_play while letting unplayed tracks move
-  const recentIso = new Date(nowMs).toISOString();
-  const staleIso = new Date(nowMs - 30 * 86_400_000).toISOString();
-  const biasedTracks = baseTracks.map((t, i) => ({
-    ...t,
-    likesCount: i < 3 ? 20 : 0,
-    playsCount: i < 3 ? 2 : i < 8 ? 0 : 120,
-    lastPlayedAt: i < 8 ? staleIso : recentIso,
-  }));
-  let hotAndFreshHits = 0;
-  let staleHeavyPlayHits = 0;
-  for (let d = 1; d <= 30; d += 1) {
-    const rep = computeWeightedDailyRepertoire(
-      biasedTracks,
-      'indie',
-      `2026-12-${String(d).padStart(2, '0')}`,
-      nowMs
-    );
-    for (const id of ['tr-01', 'tr-04']) {
-      if (rep.bucketById.has(id)) hotAndFreshHits += 1;
-    }
-    for (const id of ['tr-24', 'tr-25']) {
-      if (rep.bucketById.has(id)) staleHeavyPlayHits += 1;
-    }
-  }
-  assert.ok(
-    hotAndFreshHits > staleHeavyPlayHits,
-    `Expected liked/fresh tracks (${hotAndFreshHits}) to appear more often than overplayed recent tracks (${staleHeavyPlayHits})`
-  );
-
-  // 3. Server daily playlist & server annotations are NEVER overridden by client recomputation (even for admin with playsCount)
-  const serverPlaylist = {
-    dateKey: '2026-12-01',
-    station: 'indie' as const,
-    trackIds: ['tr-25', 'tr-24', 'tr-01'],
-  };
-  const adminWithServerPlaylist = selectRadioStationRepertoire(
-    biasedTracks,
-    'indie',
-    '2026-12-01',
-    serverPlaylist,
-    nowMs
-  );
-  assert.deepStrictEqual(
-    adminWithServerPlaylist.repertoireTracks.map((t) => t.id),
-    ['tr-25', 'tr-24', 'tr-01']
-  );
-
-  // buildAllRadioTracks preserves server playlist & server inRepertoire even when playsCount is present (admin)
-  const serverAnnotatedWithPlays = biasedTracks.map((t) => ({
-    ...t,
-    inRepertoire: t.id === 'tr-25' || t.id === 'tr-01',
-    repertoireBucket: (t.id === 'tr-25' ? 'random' : t.id === 'tr-01' ? 'top_liked' : null) as
-      | 'random'
-      | 'top_liked'
-      | null,
-  }));
-  const firestoreStripped = biasedTracks.map(({ playsCount: _omit, lastPlayedAt: _omitLp, ...rest }) => rest);
-  const adminMerged = buildAllRadioTracks(
-    firestoreStripped,
-    true,
-    serverAnnotatedWithPlays,
-    null,
-    '2026-12-01',
-    { indie: serverPlaylist }
-  );
-  assert.strictEqual(adminMerged.find((t) => t.id === 'tr-25')?.inRepertoire, true);
-  assert.strictEqual(adminMerged.find((t) => t.id === 'tr-24')?.inRepertoire, true);
-  assert.strictEqual(adminMerged.find((t) => t.id === 'tr-02')?.inRepertoire, false);
-  assert.strictEqual(adminMerged.find((t) => t.id === 'tr-25')?.playsCount, 120);
-
-  // Regular client without playsCount gets server repertoire and never sees playsCount or lastPlayedAt
-  const publicServerTracks = serverAnnotatedWithPlays.map(({ playsCount: _omit, lastPlayedAt: _omitLp, ...rest }) => rest);
-  const guestMerged = buildAllRadioTracks(
-    firestoreStripped,
-    true,
-    publicServerTracks,
-    null,
-    '2026-12-01',
-    { indie: serverPlaylist }
-  );
-  assert.strictEqual(
-    guestMerged.some((t) => typeof t.playsCount === 'number' || Boolean(t.lastPlayedAt)),
-    false,
-    'Non-admin client merged tracks must never contain playsCount or lastPlayedAt'
-  );
-  assert.strictEqual(guestMerged.find((t) => t.id === 'tr-25')?.inRepertoire, true);
-  assert.strictEqual(guestMerged.find((t) => t.id === 'tr-02')?.inRepertoire, false);
 });
 
 test('Readers and admins can update existing ratings for poems and prose without duplicate votes or weekly logs', async () => {
@@ -1945,12 +1809,65 @@ test('Notification bells: Admin colored indicators (yellow/red/white), auth guar
   const originalProseSubs = structuredClone(db.proseSubmissions || []);
   const originalFeedback = structuredClone(db.feedback || []);
   const originalAccounts = [...db.guestAccounts];
+  const { default: crypto } = await import('node:crypto');
+  const { default: fs } = await import('node:fs');
+  const { default: path } = await import('node:path');
+  const { ROOT_DIR } = await import('./db.ts');
+  const cfgPath = path.join(ROOT_DIR, 'firebase-applet-config.json');
+  const projectId = (JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId: string }).projectId;
+
   const originalAdminNotifState = structuredClone(db.adminNotificationState);
   const originalUserReadIds = structuredClone(db.userReadNotificationIds);
+  const originalUserDeletedIds = structuredClone(db.userDeletedNotificationIds);
   const prevDisableTestBypass = process.env.DISABLE_DEV_AUTH_BYPASS;
+  const prevAdminEmails = process.env.ADMIN_EMAILS;
   process.env.DISABLE_DEV_AUTH_BYPASS = '1';
+  process.env.ADMIN_EMAILS = 'admin-notif-test@example.com';
+
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const kid = `notif-test-kid-${Date.now()}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const hdrB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid })).toString('base64url');
+  const payB64 = Buffer.from(
+    JSON.stringify({
+      aud: projectId,
+      iss: `https://securetoken.google.com/${projectId}`,
+      sub: 'fb_notif_admin',
+      email: 'admin-notif-test@example.com',
+      email_verified: true,
+      name: 'Адмін Тест',
+      iat: nowSec - 10,
+      auth_time: nowSec - 10,
+      exp: nowSec + 3600,
+    })
+  ).toString('base64url');
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${hdrB64}.${payB64}`);
+  signer.end();
+  const adminToken = `${hdrB64}.${payB64}.${signer.sign(privateKey).toString('base64url')}`;
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('https://www.googleapis.com/robot/v1/metadata/x509/')) {
+      return new Response(JSON.stringify({ [kid]: publicKeyPem }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'cache-control': 'max-age=3600' },
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
 
   const nowIso = new Date().toISOString();
+  const adminAccount = {
+    uid: 'guest_notif_admin',
+    googleUid: 'fb_notif_admin',
+    displayName: 'Адмін Тест',
+    email: 'admin-notif-test@example.com',
+    createdAt: nowIso,
+    lastSeenAt: nowIso,
+  };
   const userOne = {
     uid: 'guest_notif_user_1',
     googleUid: 'fb_notif_user_1',
@@ -1968,9 +1885,10 @@ test('Notification bells: Admin colored indicators (yellow/red/white), auth guar
     lastSeenAt: nowIso,
   };
 
-  db.guestAccounts = [...originalAccounts, userOne, userTwo];
-  db.adminNotificationState = { readIds: [] };
+  db.guestAccounts = [...originalAccounts, adminAccount, userOne, userTwo];
+  db.adminNotificationState = { readIds: [], deletedIds: [] };
   db.userReadNotificationIds = {};
+  db.userDeletedNotificationIds = {};
   db.orders = [
     ...originalOrders,
     {
@@ -2194,8 +2112,12 @@ test('Notification bells: Admin colored indicators (yellow/red/white), auth guar
     const afterReadRes = await fetch(`${baseUrl}/api/user/notifications`, {
       headers: { Authorization: `Bearer ${token1}` },
     });
-    const afterReadJson = (await afterReadRes.json()) as { unreadCount: number };
+    const afterReadJson = (await afterReadRes.json()) as {
+      unreadCount: number;
+      notifications: Array<{ id: string }>;
+    };
     assert.strictEqual(afterReadJson.unreadCount, 0);
+    assert.strictEqual(afterReadJson.notifications.length, 3);
     assert.strictEqual(
       db.poemSubmissions.find((s) => s.id === 'sub-poem-approved-1')?.readByAuthorUser,
       true
@@ -2205,6 +2127,135 @@ test('Notification bells: Admin colored indicators (yellow/red/white), auth guar
       true
     );
     assert.strictEqual(db.feedback.find((f) => f.id === 'fb-notif-1')?.readByUser, true);
+
+    // 7. Cross-origin POST /api/user/notifications/delete is blocked with 403
+    const crossOriginUserDelete = await fetch(`${baseUrl}/api/user/notifications/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+        Authorization: `Bearer ${token1}`,
+      },
+      body: JSON.stringify({ deleteAll: true }),
+    });
+    assert.strictEqual(crossOriginUserDelete.status, 403);
+
+    // 8. Delete single user notification, then delete all remaining user notifications
+    const targetUserNotifId = afterReadJson.notifications[0].id;
+    const singleUserDelete = await fetch(`${baseUrl}/api/user/notifications/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Authorization: `Bearer ${token1}`,
+      },
+      body: JSON.stringify({ ids: [targetUserNotifId] }),
+    });
+    assert.strictEqual(singleUserDelete.status, 200);
+
+    const afterSingleUserDelRes = await fetch(`${baseUrl}/api/user/notifications`, {
+      headers: { Authorization: `Bearer ${token1}` },
+    });
+    const afterSingleUserDelJson = (await afterSingleUserDelRes.json()) as {
+      notifications: Array<{ id: string }>;
+    };
+    assert.strictEqual(afterSingleUserDelJson.notifications.length, 2);
+    assert.strictEqual(
+      afterSingleUserDelJson.notifications.some((n) => n.id === targetUserNotifId),
+      false
+    );
+
+    const bulkUserDelete = await fetch(`${baseUrl}/api/user/notifications/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Authorization: `Bearer ${token1}`,
+      },
+      body: JSON.stringify({ deleteAll: true }),
+    });
+    assert.strictEqual(bulkUserDelete.status, 200);
+
+    const afterBulkUserDelRes = await fetch(`${baseUrl}/api/user/notifications`, {
+      headers: { Authorization: `Bearer ${token1}` },
+    });
+    const afterBulkUserDelJson = (await afterBulkUserDelRes.json()) as {
+      notifications: unknown[];
+      unreadCount: number;
+    };
+    assert.strictEqual(afterBulkUserDelJson.notifications.length, 0);
+    assert.strictEqual(afterBulkUserDelJson.unreadCount, 0);
+
+    // 9. Admin notification deletion auth, CSRF guard, single & bulk delete (underlying records remain intact)
+    const nonAdminDelete = await fetch(`${baseUrl}/api/author/notifications/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Authorization: `Bearer ${token1}`,
+      },
+      body: JSON.stringify({ ids: ['order-prose:NP-101'] }),
+    });
+    assert.strictEqual(nonAdminDelete.status, 401);
+
+    const crossOriginAdminDelete = await fetch(`${baseUrl}/api/author/notifications/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ ids: ['order-prose:NP-101'] }),
+    });
+    assert.strictEqual(crossOriginAdminDelete.status, 403);
+
+    const singleAdminDelete = await fetch(`${baseUrl}/api/author/notifications/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ ids: ['order-prose:NP-101'] }),
+    });
+    assert.strictEqual(singleAdminDelete.status, 200);
+
+    const afterSingleAdminRes = await fetch(`${baseUrl}/api/author/notifications`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const afterSingleAdminJson = (await afterSingleAdminRes.json()) as {
+      notifications: Array<{ id: string }>;
+    };
+    assert.strictEqual(
+      afterSingleAdminJson.notifications.some((n) => n.id === 'order-prose:NP-101'),
+      false
+    );
+    assert.strictEqual(
+      afterSingleAdminJson.notifications.some((n) => n.id === 'order-store:NS-102'),
+      true
+    );
+
+    const bulkAdminDelete = await fetch(`${baseUrl}/api/author/notifications/delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: baseUrl,
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ deleteAll: true, upToIso: nowIso }),
+    });
+    assert.strictEqual(bulkAdminDelete.status, 200);
+
+    const afterBulkAdminRes = await fetch(`${baseUrl}/api/author/notifications`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const afterBulkAdminJson = (await afterBulkAdminRes.json()) as {
+      notifications: unknown[];
+      unreadCount: number;
+    };
+    assert.strictEqual(afterBulkAdminJson.notifications.length, 0);
+    assert.strictEqual(afterBulkAdminJson.unreadCount, 0);
+    assert.ok(db.orders.some((o) => o.orderCode === 'NP-101'));
   } finally {
     db.orders = originalOrders;
     db.poemSubmissions = originalPoemSubs;
@@ -2213,6 +2264,7 @@ test('Notification bells: Admin colored indicators (yellow/red/white), auth guar
     db.guestAccounts = originalAccounts;
     db.adminNotificationState = originalAdminNotifState;
     db.userReadNotificationIds = originalUserReadIds;
+    db.userDeletedNotificationIds = originalUserDeletedIds;
     saveDatabase(db, {
       flushDelayMs: 0,
       slices: ['meta', 'poems', 'prose', 'community'],
@@ -2223,26 +2275,25 @@ test('Notification bells: Admin colored indicators (yellow/red/white), auth guar
     } else {
       process.env.DISABLE_DEV_AUTH_BYPASS = prevDisableTestBypass;
     }
+    if (prevAdminEmails === undefined) {
+      delete process.env.ADMIN_EMAILS;
+    } else {
+      process.env.ADMIN_EMAILS = prevAdminEmails;
+    }
+    globalThis.fetch = originalFetch;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
 
-test('Radio daily playlist persists once per Europe/Kyiv dateKey, keeps same-day lineup frozen for all clients on counter updates, and updates next day', async () => {
+test('Unified songs catalog and /api/radio serve full list without daily playlists or station tags and keep play stats admin-only', async () => {
   const { saveDatabase } = await import('./db.ts');
   const { issueGuestSessionToken } = await import('./auth.ts');
-  const {
-    buildRadioDailyPlaylistsMap,
-    buildRadioTracksWithRepertoire,
-    resetCatalogResponseCaches,
-  } = await import('./catalog.ts');
-  const { loadSiteDatabaseFromSqlite } = await import('./sqliteStore.ts');
-  const { getRadioDailyDateKey } = await import('../src/utils/radioRepertoire.ts');
+  const { buildRadioTracks, resetCatalogResponseCaches } = await import('./catalog.ts');
 
   const db = ensureDatabase();
   const originalRadioTracks = structuredClone(db.radioTracks);
   const originalRadioPlayCounts = structuredClone(db.radioPlayCounts || {});
   const originalRadioLastPlayedAt = structuredClone(db.radioLastPlayedAt || {});
-  const originalRadioDailyPlaylists = structuredClone(db.radioDailyPlaylists || {});
   const originalAccounts = [...db.guestAccounts];
   const prevDisableTestBypass = process.env.DISABLE_DEV_AUTH_BYPASS;
   process.env.DISABLE_DEV_AUTH_BYPASS = '1';
@@ -2250,7 +2301,7 @@ test('Radio daily playlist persists once per Europe/Kyiv dateKey, keeps same-day
   const nowIso = new Date().toISOString();
   const listener = {
     uid: 'guest-radio-play-listener-1',
-    displayName: 'Слухач Радіо',
+    displayName: 'Слухач Пісень',
     email: 'listener-radio@example.com',
     passwordHash: 'hash',
     createdAt: nowIso,
@@ -2260,25 +2311,19 @@ test('Radio daily playlist persists once per Europe/Kyiv dateKey, keeps same-day
     provider: 'google' as const,
   };
 
-  const testTracks = Array.from({ length: 26 }, (_, i) => ({
+  const testTracks = Array.from({ length: 12 }, (_, i) => ({
     id: `rad-play-test-${String(i + 1).padStart(2, '0')}`,
-    title: `Radio Track ${i + 1}`,
+    title: `Track ${i + 1}`,
     artist: 'Tester',
     soundcloudUrl: `https://soundcloud.com/tester/radio-${i + 1}`,
-    station: 'indie' as const,
     order: i,
     addedAt: nowIso,
   }));
 
   db.guestAccounts = [...originalAccounts, listener];
   db.radioTracks = testTracks;
-  db.radioPlayCounts = {};
-  db.radioLastPlayedAt = {};
-  db.radioDailyPlaylists = {};
-  for (let i = 2; i < testTracks.length; i += 1) {
-    db.radioPlayCounts[testTracks[i].id] = 50;
-    db.radioLastPlayedAt[testTracks[i].id] = nowIso;
-  }
+  db.radioPlayCounts = { 'rad-play-test-02': 15 };
+  db.radioLastPlayedAt = { 'rad-play-test-02': nowIso };
   resetCatalogResponseCaches();
   saveDatabase(db, { flushDelayMs: 0, slices: ['radio', 'community'], bumpCatalogRevision: true });
 
@@ -2293,31 +2338,23 @@ test('Radio daily playlist persists once per Europe/Kyiv dateKey, keeps same-day
     assert.ok(address && typeof address === 'object');
     const baseUrl = `http://127.0.0.1:${address.port}`;
     const listenerToken = issueGuestSessionToken(listener, 'google');
-    const todayKey = getRadioDailyDateKey();
 
-    // 1. Public catalog builds today's playlist once and persists { dateKey, station, trackIds[] } in SQLite
+    // 1. Public catalog serves unified radioTracks without radioDailyPlaylists, station, or admin play stats
     const initialCatalogRes = await fetch(`${baseUrl}/api/catalog`);
     assert.strictEqual(initialCatalogRes.status, 200);
     const initialCatalogJson = (await initialCatalogRes.json()) as {
-      radioTracks: Array<{ id: string; playsCount?: number; lastPlayedAt?: string; inRepertoire?: boolean }>;
-      radioDailyPlaylists?: {
-        indie?: { dateKey: string; station: string; trackIds: string[] };
-      };
+      radioTracks: Array<Record<string, unknown>>;
+      radioDailyPlaylists?: unknown;
     };
-    const todayPlaylist = initialCatalogJson.radioDailyPlaylists?.indie;
-    assert.ok(todayPlaylist, 'Expected public /api/catalog to include radioDailyPlaylists.indie');
-    assert.strictEqual(todayPlaylist.dateKey, todayKey);
-    assert.strictEqual(todayPlaylist.station, 'indie');
-    assert.strictEqual(todayPlaylist.trackIds.length, 20);
+    assert.strictEqual(initialCatalogJson.radioTracks.length, 12);
+    assert.strictEqual('radioDailyPlaylists' in initialCatalogJson, false);
     assert.strictEqual(
-      initialCatalogJson.radioTracks.some((t) => t.playsCount !== undefined || t.lastPlayedAt !== undefined),
+      initialCatalogJson.radioTracks.some(
+        (t) => 'playsCount' in t || 'lastPlayedAt' in t || 'station' in t || 'inRepertoire' in t
+      ),
       false,
-      'Public /api/catalog must never expose playsCount or lastPlayedAt'
+      'Public /api/catalog must never expose playsCount, lastPlayedAt, station, or repertoire fields'
     );
-
-    const reloadedBeforePlays = loadSiteDatabaseFromSqlite();
-    const persistedToday = reloadedBeforePlays.radioDailyPlaylists?.[`${todayKey}:indie`];
-    assert.deepStrictEqual(persistedToday, todayPlaylist);
 
     // 2. Unauthenticated / cross-origin / 404 play tracking rejected
     const unauthPlay = await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
@@ -2359,80 +2396,31 @@ test('Radio daily playlist persists once per Europe/Kyiv dateKey, keeps same-day
     assert.strictEqual(db.radioPlayCounts['rad-play-test-01'], 1);
     assert.ok(db.radioLastPlayedAt?.['rad-play-test-01']);
 
-    await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
-      method: 'POST',
-      headers: { Origin: baseUrl, Authorization: `Bearer ${listenerToken}` },
-    });
-    await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
-      method: 'POST',
-      headers: { Origin: baseUrl, Authorization: `Bearer ${listenerToken}` },
-    });
-    assert.strictEqual(db.radioPlayCounts['rad-play-test-01'], 2);
-
-    // 4. Counters mutated today MUST NOT alter today's playlist for guests OR admins
-    const offPlaylistTrack = testTracks.find((t) => !todayPlaylist.trackIds.includes(t.id));
-    assert.ok(offPlaylistTrack, 'Expected at least one off-playlist track out of 26');
-    for (const activeId of todayPlaylist.trackIds) {
-      db.radioPlayCounts[activeId] = 999;
-      db.radioLastPlayedAt[activeId] = new Date().toISOString();
-    }
-    db.radioPlayCounts[offPlaylistTrack.id] = 0;
-    delete db.radioLastPlayedAt[offPlaylistTrack.id];
-    listener.likedRadioTrackIds = [offPlaylistTrack.id];
-
+    // 4. Authenticated /api/radio returns all tracks without dailyPlaylists or private play stats for regular listeners
     const guestRadioRes = await fetch(`${baseUrl}/api/radio`, {
       headers: { Authorization: `Bearer ${listenerToken}` },
     });
     assert.strictEqual(guestRadioRes.status, 200);
     const guestRadioJson = (await guestRadioRes.json()) as {
-      tracks: Array<{ id: string; inRepertoire?: boolean; playsCount?: number; lastPlayedAt?: string }>;
-      dailyPlaylists?: { indie?: { dateKey: string; trackIds: string[] } };
+      tracks: Array<Record<string, unknown>>;
+      dailyPlaylists?: unknown;
     };
-    assert.strictEqual(guestRadioJson.tracks.length, 26);
+    assert.strictEqual(guestRadioJson.tracks.length, 12);
+    assert.strictEqual('dailyPlaylists' in guestRadioJson, false);
     assert.strictEqual(
-      guestRadioJson.tracks.some((t) => t.playsCount !== undefined || t.lastPlayedAt !== undefined),
+      guestRadioJson.tracks.some((t) => 'playsCount' in t || 'lastPlayedAt' in t || 'station' in t),
       false,
-      'Authenticated regular users must never see playsCount or lastPlayedAt'
-    );
-    assert.deepStrictEqual(
-      guestRadioJson.dailyPlaylists?.indie?.trackIds,
-      todayPlaylist.trackIds,
-      'Same-day counter mutations must not mutate today playlist for regular users'
+      'Authenticated regular users must never see playsCount, lastPlayedAt, or station'
     );
 
-    const adminTracksSameDay = buildRadioTracksWithRepertoire(db, true, listener, true, todayKey);
-    assert.strictEqual(adminTracksSameDay.find((t) => t.id === offPlaylistTrack.id)?.playsCount, 0);
-    assert.strictEqual(
-      adminTracksSameDay.find((t) => t.id === todayPlaylist.trackIds[0])?.playsCount,
-      999
-    );
-    assert.strictEqual(
-      adminTracksSameDay.find((t) => t.id === offPlaylistTrack.id)?.inRepertoire,
-      false,
-      'Admin view must read the exact same frozen daily playlist today even after counter updates'
-    );
-    assert.strictEqual(
-      adminTracksSameDay.find((t) => t.id === todayPlaylist.trackIds[0])?.inRepertoire,
-      true
-    );
-
-    // 5. Tomorrow's dateKey generates a fresh playlist in SQLite reflecting updated counters
-    const tomorrowMs = Date.now() + 86_400_000;
-    const tomorrowKey = getRadioDailyDateKey(tomorrowMs);
-    const tomorrowPlaylists = buildRadioDailyPlaylistsMap(db, tomorrowKey, { nowMs: tomorrowMs });
-    assert.strictEqual(tomorrowPlaylists.indie.dateKey, tomorrowKey);
-    assert.strictEqual(tomorrowPlaylists.indie.trackIds.length, 20);
-    assert.notDeepStrictEqual(tomorrowPlaylists.indie.trackIds, todayPlaylist.trackIds);
-    const reloadedTomorrow = loadSiteDatabaseFromSqlite();
-    assert.deepStrictEqual(
-      reloadedTomorrow.radioDailyPlaylists?.[`${tomorrowKey}:indie`],
-      tomorrowPlaylists.indie
-    );
+    // 5. Admin helper still gets accurate play statistics
+    const adminTracks = buildRadioTracks(db, true, listener, true);
+    assert.strictEqual(adminTracks.find((t) => t.id === 'rad-play-test-01')?.playsCount, 1);
+    assert.strictEqual(adminTracks.find((t) => t.id === 'rad-play-test-02')?.playsCount, 15);
   } finally {
     db.radioTracks = originalRadioTracks;
     db.radioPlayCounts = originalRadioPlayCounts;
     db.radioLastPlayedAt = originalRadioLastPlayedAt;
-    db.radioDailyPlaylists = originalRadioDailyPlaylists;
     db.guestAccounts = originalAccounts;
     resetCatalogResponseCaches();
     saveDatabase(db, { flushDelayMs: 0, slices: ['radio', 'community'], bumpCatalogRevision: true });

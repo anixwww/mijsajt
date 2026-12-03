@@ -116,11 +116,6 @@ export async function playOrToggleChatRadioAttachment(
     track = findTrack();
   }
 
-  const targetStation =
-    track?.station === 'electronic' || attachment.station === 'electronic'
-      ? 'electronic'
-      : 'indie';
   const handlers = useRadioStore.getState().handlers;
-  handlers.changeStation(targetStation);
-  handlers.selectTrack(attachment.id, true, 'wave');
+  handlers.selectTrack(attachment.id, true, 'all');
 }

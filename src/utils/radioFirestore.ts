@@ -4,13 +4,9 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase.ts';
-import type { RadioStationId, RadioTrack } from '../types.ts';
+import type { RadioTrack } from '../types.ts';
 
 const RADIO_COLLECTION = 'radioTracks';
-
-function normalizeStation(value: unknown): RadioStationId {
-  return value === 'electronic' ? 'electronic' : 'indie';
-}
 
 function sanitizeSafeHttpUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -50,7 +46,6 @@ function mapDocToRadioTrack(docId: string, data: Record<string, unknown>): Radio
     soundcloudUrl,
     embedTargetUrl,
     ...(artworkUrl ? { artworkUrl } : {}),
-    station: normalizeStation(data.station),
     order,
     addedAt,
   };
@@ -131,7 +126,6 @@ export async function saveRadioTracksToFirestore(
       const artworkUrl = sanitizeSafeHttpUrl(track.artworkUrl);
       const title = (track.title || 'Трек').trim().slice(0, 200) || 'Трек';
       const artist = (track.artist || 'SoundCloud').trim().slice(0, 140) || 'SoundCloud';
-      const station = normalizeStation(track.station);
       maxOrder = Math.min(100000, maxOrder + 1);
 
       const ref = doc(db, RADIO_COLLECTION, track.id);
@@ -142,7 +136,7 @@ export async function saveRadioTracksToFirestore(
         soundcloudUrl,
         embedTargetUrl,
         artworkUrl,
-        station,
+        station: 'indie',
         order: maxOrder,
         visibility: 'authenticated',
         createdByUid: currentUser.uid,
@@ -194,7 +188,7 @@ export async function reorderRadioTracksInFirestore(
       if (existingIds.has(track.id)) {
         batch.update(ref, {
           order: boundedOrder,
-          station: normalizeStation(track.station),
+          station: 'indie',
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -207,7 +201,7 @@ export async function reorderRadioTracksInFirestore(
           soundcloudUrl,
           embedTargetUrl: sanitizeSafeHttpUrl(track.embedTargetUrl) || soundcloudUrl,
           artworkUrl: sanitizeSafeHttpUrl(track.artworkUrl),
-          station: normalizeStation(track.station),
+          station: 'indie',
           order: boundedOrder,
           visibility: 'authenticated',
           createdByUid: currentUser.uid,

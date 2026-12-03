@@ -525,13 +525,6 @@ export interface TelegramSubscriptionState {
   checkedAt?: string;
 }
 
-export type RadioStationId = 'indie' | 'electronic';
-
-export const RADIO_STATIONS: ReadonlyArray<{ id: RadioStationId; label: string }> = [
-  { id: 'indie', label: 'Інді' },
-  { id: 'electronic', label: 'Електроніка' },
-];
-
 export interface RadioTrack {
   id: string;
   title: string;
@@ -539,22 +532,13 @@ export interface RadioTrack {
   soundcloudUrl: string;
   embedTargetUrl?: string;
   artworkUrl?: string;
-  station: RadioStationId;
   order?: number;
   addedAt: string;
   likesCount?: number;
   playsCount?: number;
   lastPlayedAt?: string;
   isLiked?: boolean;
-  inRepertoire?: boolean;
-  repertoireBucket?: 'top_liked' | 'least_played' | 'newest' | 'random' | null;
   sourceLabel?: string;
-}
-
-export interface RadioDailyPlaylist {
-  dateKey: string;
-  station: RadioStationId;
-  trackIds: string[];
 }
 
 
@@ -672,7 +656,6 @@ export interface CatalogResponse extends HomePayload {
   blog: BlogPost[];
   products: StoreProduct[];
   radioTracks?: RadioTrack[];
-  radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
   weeklyMusicSelections?: WeeklyMusicSelection[];
   weeklyPoems?: WeeklyPoemWinner[];
   weeklyProse?: WeeklyProseWinner[];
@@ -1096,7 +1079,6 @@ export interface ChatMessageAttachment {
   id: string;
   title: string;
   subtitle?: string;
-  station?: RadioStationId;
 }
 
 export type ChatSystemNewsKind =
@@ -1127,9 +1109,18 @@ export interface ChatMutedUserEntry {
   reason?: string;
 }
 
+export interface ChatMentionUser {
+  uid: string;
+  displayName: string;
+  photoUrl?: string;
+  isAdmin?: boolean;
+  badges?: UserTopBadges;
+}
+
 export interface ChatMetaState {
   pinnedMessage?: PinnedChatMessage | null;
   slowModeSeconds?: number;
+  adminOnly?: boolean;
   mutedUsers?: Record<string, ChatMutedUserEntry>;
 }
 

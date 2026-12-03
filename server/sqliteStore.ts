@@ -282,7 +282,6 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       radioTracks: rawStore?.radioTracks ?? seeded.radioTracks,
       radioPlayCounts: rawStore?.radioPlayCounts ?? {},
       radioLastPlayedAt: rawStore?.radioLastPlayedAt ?? {},
-      radioDailyPlaylists: rawStore?.radioDailyPlaylists ?? {},
       monthlySelections: rawStore?.monthlySelections ?? [],
       weeklyMusicSelections: rawStore?.weeklyMusicSelections ?? [],
       weeklyVoteLog: rawStore?.weeklyVoteLog ?? [],
@@ -290,8 +289,9 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       weeklyProse: rawStore?.weeklyProse ?? [],
       dismissedWeeklyPoemKeys: rawStore?.dismissedWeeklyPoemKeys ?? [],
       dismissedWeeklyProseKeys: rawStore?.dismissedWeeklyProseKeys ?? [],
-      adminNotificationState: rawStore?.adminNotificationState ?? { readIds: [] },
+      adminNotificationState: rawStore?.adminNotificationState ?? { readIds: [], deletedIds: [] },
       userReadNotificationIds: rawStore?.userReadNotificationIds ?? {},
+      userDeletedNotificationIds: rawStore?.userDeletedNotificationIds ?? {},
       analytics: rawStore?.analytics ?? {
         totalSessions: 0,
         seenSessionIds: [],
@@ -341,6 +341,7 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
             activityResetAt: dbObj.activityResetAt,
             adminNotificationState: dbObj.adminNotificationState,
             userReadNotificationIds: dbObj.userReadNotificationIds,
+            userDeletedNotificationIds: dbObj.userDeletedNotificationIds,
           };
         case 'poems':
           return {
@@ -370,7 +371,6 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
             radioTracks: dbObj.radioTracks,
             radioPlayCounts: dbObj.radioPlayCounts ?? {},
             radioLastPlayedAt: dbObj.radioLastPlayedAt ?? {},
-            radioDailyPlaylists: dbObj.radioDailyPlaylists ?? {},
             monthlySelections: dbObj.monthlySelections,
             weeklyMusicSelections: dbObj.weeklyMusicSelections,
             weeklyMusicViews: dbObj.weeklyMusicViews ?? {},
@@ -580,6 +580,7 @@ function getSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown {
         activityResetAt: dbObj.activityResetAt,
         adminNotificationState: dbObj.adminNotificationState,
         userReadNotificationIds: dbObj.userReadNotificationIds,
+        userDeletedNotificationIds: dbObj.userDeletedNotificationIds,
       };
     case 'poems':
       return {
@@ -615,7 +616,6 @@ function getSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown {
         radioTracks: dbObj.radioTracks,
         radioPlayCounts: dbObj.radioPlayCounts ?? {},
         radioLastPlayedAt: dbObj.radioLastPlayedAt ?? {},
-        radioDailyPlaylists: dbObj.radioDailyPlaylists ?? {},
         monthlySelections: dbObj.monthlySelections,
         weeklyMusicSelections: dbObj.weeklyMusicSelections,
         weeklyMusicViews: dbObj.weeklyMusicViews ?? {},

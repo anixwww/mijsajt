@@ -146,6 +146,7 @@ export function ensureChatMeta(db: SiteDatabase): ChatMetaState {
     db.chatMeta = {
       pinnedMessage: null,
       slowModeSeconds: 0,
+      adminOnly: false,
       mutedUsers: {},
     };
   }
@@ -155,17 +156,22 @@ export function ensureChatMeta(db: SiteDatabase): ChatMetaState {
   if (typeof db.chatMeta.slowModeSeconds !== 'number' || !Number.isFinite(db.chatMeta.slowModeSeconds)) {
     db.chatMeta.slowModeSeconds = 0;
   }
+  if (typeof db.chatMeta.adminOnly !== 'boolean') {
+    db.chatMeta.adminOnly = false;
+  }
   return db.chatMeta;
 }
 
 export function getPublicChatMeta(db: SiteDatabase): {
   pinnedMessage: ChatMetaState['pinnedMessage'];
   slowModeSeconds: number;
+  adminOnly: boolean;
 } {
   const meta = ensureChatMeta(db);
   return {
     pinnedMessage: meta.pinnedMessage ?? null,
     slowModeSeconds: Math.max(0, Math.min(300, Math.round(Number(meta.slowModeSeconds) || 0))),
+    adminOnly: Boolean(meta.adminOnly),
   };
 }
 
@@ -338,8 +344,7 @@ export function resolveChatAttachment(
       type: 'radio',
       id: track.id,
       title: track.title.slice(0, 160),
-      subtitle: (track.artist || 'Радіо').slice(0, 100),
-      station: track.station === 'electronic' ? 'electronic' : 'indie',
+      subtitle: (track.artist || 'Пісні').slice(0, 100),
     };
   }
   // Allow client-supplied title/subtitle for Firestore-only synced radio tracks
@@ -350,10 +355,7 @@ export function resolveChatAttachment(
       title: candidate.title.trim().slice(0, 160),
       ...(typeof candidate.subtitle === 'string' && candidate.subtitle.trim()
         ? { subtitle: candidate.subtitle.trim().slice(0, 100) }
-        : { subtitle: 'Радіо' }),
-      ...(candidate.station === 'electronic' || candidate.station === 'indie'
-        ? { station: candidate.station }
-        : {}),
+        : { subtitle: 'Пісні' }),
     };
   }
   return undefined;
@@ -533,6 +535,14 @@ export function appendChatMessage(
   }
 
   const isAuthorAdmin = isAdminEmailAddress(account.email);
+  const meta = ensureChatMeta(db);
+  if (!isAuthorAdmin && meta.adminOnly) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Зараз у чаті ввімкнено режим відправки лише для адміністратора.',
+    };
+  }
   if (!isAuthorAdmin) {
     const muteEntry = getActiveMuteForAccount(db, account);
     if (muteEntry) {
@@ -776,14 +786,20 @@ export function setPinnedChatMessage(
 
 export function setChatSlowMode(
   db: SiteDatabase,
-  rawSeconds: unknown
+  rawSeconds: unknown,
+  rawAdminOnly?: unknown
 ): { ok: true; chatMeta: ReturnType<typeof getPublicChatMeta> } | { ok: false; status: number; error: string } {
-  const numeric = Number(rawSeconds);
-  if (!Number.isFinite(numeric) || numeric < 0 || numeric > 300) {
-    return { ok: false, status: 400, error: 'Інтервал повільного режиму має бути від 0 до 300 секунд.' };
-  }
   const meta = ensureChatMeta(db);
-  meta.slowModeSeconds = Math.round(numeric);
+  if (rawSeconds !== undefined) {
+    const numeric = Number(rawSeconds);
+    if (!Number.isFinite(numeric) || numeric < 0 || numeric > 300) {
+      return { ok: false, status: 400, error: 'Інтервал повільного режиму має бути від 0 до 300 секунд.' };
+    }
+    meta.slowModeSeconds = Math.round(numeric);
+  }
+  if (typeof rawAdminOnly === 'boolean') {
+    meta.adminOnly = rawAdminOnly;
+  }
   saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 1500, slices: ['community'] });
   const publicMeta = getPublicChatMeta(db);
   broadcastChatEvent({ type: 'chat:meta', chatMeta: publicMeta });
@@ -835,8 +851,10 @@ export function setUserChatMute(
       delete mutedUsers[k];
       broadcastToUserSockets(k, { type: 'chat:self-mute', myMute: null });
     }
+    const activeMuted = getAllActiveMutedUsers(db);
+    broadcastToAdmins({ type: 'chat:muted-users', mutedUsers: activeMuted });
     saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 1500, slices: ['community'] });
-    return { ok: true, mutedUsers: getAllActiveMutedUsers(db) };
+    return { ok: true, mutedUsers: activeMuted };
   }
 
   const mins = Number(params.durationMinutes ?? 15);
@@ -867,8 +885,10 @@ export function setUserChatMute(
   for (const k of keysToTouch) {
     broadcastToUserSockets(k, { type: 'chat:self-mute', myMute: entry });
   }
+  const activeMuted = getAllActiveMutedUsers(db);
+  broadcastToAdmins({ type: 'chat:muted-users', mutedUsers: activeMuted });
   saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 1500, slices: ['community'] });
-  return { ok: true, mutedUsers: getAllActiveMutedUsers(db) };
+  return { ok: true, mutedUsers: activeMuted };
 }
 
 export function createChatReport(
@@ -1060,6 +1080,156 @@ export function registerChatRoutes(app: express.Express): void {
             unresolvedReportsCount: getUnresolvedReportsCount(db),
           }
         : {}),
+    });
+  });
+
+  app.get('/api/chat/users', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'private, max-age=15');
+    res.setHeader('Vary', 'Authorization, Cookie');
+    const db = ensureDatabase();
+    if (!cloudSyncState.communityHydrated) {
+      await ensureAllPublicStateHydrated(db);
+    }
+    const bearerToken = extractBearerToken(req) || extractCookieGuestSessionToken(req) || '';
+    const auth = bearerToken ? await authenticateGuestTokenFast(bearerToken, db) : null;
+    if (!auth || !auth.ok) {
+      res.status(401).json({ error: 'Увійдіть в акаунт, щоб переглядати учасників чату.' });
+      return;
+    }
+
+    const ipHash = getClientIpHash(req);
+    const rate = checkRateLimit(`chat-users:${auth.account.uid}:${ipHash}`, 120, 60 * 1000);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Забагато запитів пошуку учасників.' });
+      return;
+    }
+
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 64) : '';
+    const qLower = rawQ.toLowerCase();
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 10;
+    const maxItems = Number.isFinite(rawLimit) ? Math.max(1, Math.min(25, Math.round(rawLimit))) : 10;
+
+    const badgeLookup = createBadgeLookup(db);
+    const photoLookup = createAccountPhotoLookup(db);
+    const lastSpokeMsByUid = new Map<string, number>();
+    for (const msg of db.chatMessages || []) {
+      if (!msg?.authorUid || msg.isSystem || msg.authorUid === SYSTEM_NEWS_AUTHOR_UID) continue;
+      const ms = Date.parse(msg.createdAt) || 0;
+      const prev = lastSpokeMsByUid.get(msg.authorUid) || 0;
+      if (ms > prev) lastSpokeMsByUid.set(msg.authorUid, ms);
+    }
+
+    const myUids = new Set([auth.account.uid, auth.account.googleUid, auth.firebaseClaims?.uid].filter(Boolean));
+    const blockedUids = new Set<string>();
+    for (const acc of db.guestAccounts || []) {
+      if (isAccountBlocked(acc)) {
+        if (acc.uid) blockedUids.add(acc.uid);
+        if (acc.googleUid) blockedUids.add(acc.googleUid);
+      }
+    }
+
+    interface CandidateUser {
+      uid: string;
+      displayName: string;
+      photoUrl?: string;
+      isAdmin?: boolean;
+      badges?: ReturnType<typeof badgeLookup.get>;
+      lastSpokeMs: number;
+      tier: number;
+    }
+
+    const seenNames = new Set<string>();
+    const seenUids = new Set<string>();
+    const candidates: CandidateUser[] = [];
+
+    const considerCandidate = (entry: {
+      uid: string;
+      altUid?: string;
+      displayName: string;
+      photoUrl?: string;
+      isAdmin?: boolean;
+      lastSeenAt?: string;
+    }) => {
+      const cleanName = entry.displayName.replace(/\s+/g, ' ').trim();
+      if (!cleanName) return;
+      if (myUids.has(entry.uid) || (entry.altUid && myUids.has(entry.altUid))) return;
+      if (blockedUids.has(entry.uid) || (entry.altUid && blockedUids.has(entry.altUid))) return;
+      if (entry.uid === SYSTEM_NEWS_AUTHOR_UID) return;
+
+      const nameKey = cleanName.toLowerCase();
+      if (seenUids.has(entry.uid) || seenNames.has(nameKey)) return;
+
+      let tier = 0;
+      if (qLower) {
+        if (nameKey.startsWith(qLower)) {
+          tier = 0;
+        } else if (nameKey.split(/\s+/).some((word) => word.startsWith(qLower))) {
+          tier = 1;
+        } else if (nameKey.includes(qLower)) {
+          tier = 2;
+        } else {
+          return;
+        }
+      }
+
+      seenUids.add(entry.uid);
+      if (entry.altUid) seenUids.add(entry.altUid);
+      seenNames.add(nameKey);
+
+      const spokeMs = Math.max(
+        lastSpokeMsByUid.get(entry.uid) || 0,
+        entry.altUid ? lastSpokeMsByUid.get(entry.altUid) || 0 : 0,
+        entry.lastSeenAt ? (Date.parse(entry.lastSeenAt) || 0) * 0.001 : 0
+      );
+
+      candidates.push({
+        uid: entry.uid,
+        displayName: cleanName,
+        ...(entry.photoUrl ? { photoUrl: entry.photoUrl } : {}),
+        ...(entry.isAdmin ? { isAdmin: true } : {}),
+        ...(badgeLookup.get(entry.uid, cleanName)
+          ? { badges: badgeLookup.get(entry.uid, cleanName) }
+          : {}),
+        lastSpokeMs: spokeMs,
+        tier,
+      });
+    };
+
+    // 1. Recent speakers first (natural ordering)
+    const msgs = db.chatMessages || [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const m = msgs[i];
+      if (!m?.authorUid || !m?.authorName || m.isSystem || m.authorUid === SYSTEM_NEWS_AUTHOR_UID) continue;
+      considerCandidate({
+        uid: m.authorUid,
+        displayName: m.authorName,
+        photoUrl: photoLookup.get(m.authorUid, m.authorName) || m.authorPhotoUrl,
+        isAdmin: Boolean(m.isAdmin),
+      });
+    }
+
+    // 2. All registered guest/user accounts from DB
+    for (const acc of db.guestAccounts || []) {
+      if (!acc?.uid || !acc.displayName) continue;
+      considerCandidate({
+        uid: acc.googleUid || acc.uid,
+        altUid: acc.uid,
+        displayName: acc.displayName,
+        photoUrl: photoLookup.get(acc.uid, acc.displayName) || acc.photoUrl,
+        isAdmin: isAdminEmailAddress(acc.email),
+        lastSeenAt: acc.lastSeenAt,
+      });
+    }
+
+    candidates.sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.lastSpokeMs !== b.lastSpokeMs) return b.lastSpokeMs - a.lastSpokeMs;
+      return a.displayName.localeCompare(b.displayName, 'uk-UA');
+    });
+
+    res.json({
+      users: candidates.slice(0, maxItems).map(({ lastSpokeMs: _l, tier: _t, ...u }) => u),
     });
   });
 
@@ -1271,8 +1441,12 @@ export function registerChatRoutes(app: express.Express): void {
       res.status(adminAuth.status).json({ error: adminAuth.error });
       return;
     }
-    const { seconds } = req.body as { seconds?: number };
-    const result = setChatSlowMode(db, seconds);
+    const { seconds, adminOnly } = req.body as { seconds?: number; adminOnly?: boolean };
+    const result = setChatSlowMode(
+      db,
+      seconds,
+      typeof adminOnly === 'boolean' ? adminOnly : undefined
+    );
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;

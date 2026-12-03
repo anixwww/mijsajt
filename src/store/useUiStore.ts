@@ -64,12 +64,7 @@ function readInitialSnowfallEnabled(): boolean {
 }
 
 function readInitialHomeCommunityHubEnabled(): boolean {
-  if (typeof window === 'undefined') return true;
-  try {
-    return localStorage.getItem(HOME_COMMUNITY_HUB_STORAGE_KEY) !== 'false';
-  } catch {
-    return true;
-  }
+  return true;
 }
 
 interface UiState {
@@ -85,6 +80,7 @@ interface UiState {
   telegramModalOpen: boolean;
   leaderboardOpen: boolean;
   chatOpen: boolean;
+  chatFullscreen: boolean;
   musicSelectionsOpen: boolean;
   deepLinkMusicSelectionId: string | null;
   poetryBackdropStyle: PoetryBackdropStyle | null;
@@ -122,6 +118,7 @@ interface UiState {
   setTelegramModalOpen: (open: boolean) => void;
   setLeaderboardOpen: (open: boolean) => void;
   setChatOpen: (open: boolean) => void;
+  setChatFullscreen: (fullscreen: boolean | ((prev: boolean) => boolean)) => void;
   setMusicSelectionsOpen: (open: boolean) => void;
   setDeepLinkMusicSelectionId: (selectionId: string | null) => void;
   setPoetryBackdropStyle: (style: PoetryBackdropStyle | null) => void;
@@ -138,8 +135,10 @@ interface UiState {
   setNewSectionCounts: (counts: NewSectionCounts) => void;
   setNewWeeklyMusicCount: (count: number) => void;
   setAdminNotificationsState: (payload: AdminNotificationsResponse) => void;
+  removeAdminNotifications: (ids?: string[], deleteAll?: boolean) => void;
   clearAdminNotificationsState: () => void;
   setUserNotificationsState: (payload: UserNotificationsResponse) => void;
+  removeUserNotifications: (ids?: string[], deleteAll?: boolean) => void;
   clearUserNotificationsState: () => void;
 }
 
@@ -156,6 +155,7 @@ export const useUiStore = create<UiState>((set) => ({
   telegramModalOpen: false,
   leaderboardOpen: false,
   chatOpen: false,
+  chatFullscreen: false,
   musicSelectionsOpen: false,
   deepLinkMusicSelectionId: null,
   poetryBackdropStyle: null,
@@ -196,7 +196,16 @@ export const useUiStore = create<UiState>((set) => ({
   setFeedbackModalOpen: (feedbackModalOpen) => set({ feedbackModalOpen }),
   setTelegramModalOpen: (telegramModalOpen) => set({ telegramModalOpen }),
   setLeaderboardOpen: (leaderboardOpen) => set({ leaderboardOpen }),
-  setChatOpen: (chatOpen) => set({ chatOpen }),
+  setChatOpen: (chatOpen) =>
+    set((state) => ({
+      chatOpen,
+      chatFullscreen: chatOpen ? state.chatFullscreen : false,
+    })),
+  setChatFullscreen: (fullscreen) =>
+    set((state) => ({
+      chatFullscreen:
+        typeof fullscreen === 'function' ? fullscreen(state.chatFullscreen) : fullscreen,
+    })),
   setMusicSelectionsOpen: (musicSelectionsOpen) => set({ musicSelectionsOpen }),
   setDeepLinkMusicSelectionId: (deepLinkMusicSelectionId) => set({ deepLinkMusicSelectionId }),
   setPoetryBackdropStyle: (poetryBackdropStyle) => set({ poetryBackdropStyle }),
@@ -253,6 +262,23 @@ export const useUiStore = create<UiState>((set) => ({
       adminUnreadNotificationsCount: payload.unreadCount,
       adminUnreadIndicators: payload.unreadIndicators,
     }),
+  removeAdminNotifications: (ids, deleteAll = false) =>
+    set((state) => {
+      const idSet = new Set(ids || []);
+      const nextList = deleteAll
+        ? []
+        : state.adminNotifications.filter((item) => !idSet.has(item.id));
+      const nextUnread = nextList.filter((item) => item.unread);
+      return {
+        adminNotifications: nextList,
+        adminUnreadNotificationsCount: nextUnread.length,
+        adminUnreadIndicators: {
+          yellow: nextUnread.some((item) => item.indicatorColor === 'yellow'),
+          red: nextUnread.some((item) => item.indicatorColor === 'red'),
+          white: nextUnread.some((item) => item.indicatorColor === 'white'),
+        },
+      };
+    }),
   clearAdminNotificationsState: () =>
     set({
       adminNotifications: [],
@@ -264,6 +290,25 @@ export const useUiStore = create<UiState>((set) => ({
       userNotifications: payload.notifications,
       userUnreadNotificationsCount: payload.unreadCount,
       userUnreadIndicators: payload.unreadIndicators,
+    }),
+  removeUserNotifications: (ids, deleteAll = false) =>
+    set((state) => {
+      const idSet = new Set(ids || []);
+      const nextList = deleteAll
+        ? []
+        : state.userNotifications.filter((item) => !idSet.has(item.id));
+      const nextUnread = nextList.filter((item) => item.unread);
+      return {
+        userNotifications: nextList,
+        userUnreadNotificationsCount: nextUnread.length,
+        userUnreadIndicators: {
+          submission: nextUnread.some(
+            (item) => item.kind === 'poem_reply' || item.kind === 'prose_reply'
+          ),
+          feedback: nextUnread.some((item) => item.kind === 'feedback_reply'),
+          colors: Array.from(new Set(nextUnread.map((item) => item.indicatorColor))),
+        },
+      };
     }),
   clearUserNotificationsState: () =>
     set({

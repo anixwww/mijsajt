@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert';
+import http from 'node:http';
+import express from 'express';
+import { issueGuestSessionToken } from './auth.ts';
+import { ensureDatabase, saveDatabase } from './db.ts';
 import { INITIAL_DATABASE, type GuestAccountRecord, type SiteDatabase } from './seedData.ts';
 import {
   appendChatMessage,
@@ -10,6 +14,7 @@ import {
   editChatMessage,
   getChatMessagesPage,
   MAX_STORED_CHAT_MESSAGES,
+  registerChatRoutes,
   resetChatRuntimeState,
   setChatSlowMode,
   setPinnedChatMessage,
@@ -48,7 +53,6 @@ function createTestDb(): SiteDatabase {
       title: 'Midnight Drift',
       artist: 'Lunar Echo',
       soundcloudUrl: 'https://soundcloud.com/test/midnight',
-      station: 'electronic',
       addedAt: new Date().toISOString(),
     },
   ];
@@ -338,7 +342,6 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
       id: 'track-test-1',
       title: 'Midnight Drift',
       subtitle: 'Lunar Echo',
-      station: 'electronic',
     },
   });
   assert.ok(songNews);
@@ -346,7 +349,6 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
   assert.strictEqual(songNews.systemKind, 'new_song');
   assert.strictEqual(songNews.authorUid, SYSTEM_NEWS_AUTHOR_UID);
   assert.strictEqual(songNews.attachment?.type, 'radio');
-  assert.strictEqual(songNews.attachment?.station, 'electronic');
 
   const likeFirst = appendSystemNewsMessage(db, {
     systemKind: 'user_like',
@@ -396,4 +398,146 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
   );
   assert.strictEqual(muteSys.ok, false);
 });
+
+test('Admin-only chat mode blocks regular readers while letting admins send, and clears cleanly', () => {
+  const prevAdminEmails = process.env.ADMIN_EMAILS;
+  process.env.ADMIN_EMAILS = 'admin-mode-test@example.com';
+
+  try {
+    const db = createTestDb();
+    const reader = makeUser('user_mode_reader', 'Богдан', 'reader-mode@example.com');
+    const admin = makeUser('user_mode_admin', 'Андрій', 'admin-mode-test@example.com');
+    db.guestAccounts.push(reader, admin);
+
+    const enabledRes = setChatSlowMode(db, 10, true);
+    assert.strictEqual(enabledRes.ok, true);
+    if (enabledRes.ok) {
+      assert.strictEqual(enabledRes.chatMeta.adminOnly, true);
+      assert.strictEqual(enabledRes.chatMeta.slowModeSeconds, 10);
+    }
+
+    const blockedReader = appendChatMessage(db, reader, 'Читач під час adminOnly');
+    assert.strictEqual(blockedReader.ok, false);
+    if (!blockedReader.ok) {
+      assert.strictEqual(blockedReader.status, 403);
+    }
+
+    const adminSent = appendChatMessage(db, admin, 'Оголошення адміністратора');
+    assert.strictEqual(adminSent.ok, true);
+    if (adminSent.ok) {
+      assert.strictEqual(adminSent.message.isAdmin, true);
+    }
+
+    const disabledRes = setChatSlowMode(db, 0, false);
+    assert.strictEqual(disabledRes.ok, true);
+    if (disabledRes.ok) {
+      assert.strictEqual(disabledRes.chatMeta.adminOnly, false);
+      assert.strictEqual(disabledRes.chatMeta.slowModeSeconds, 0);
+    }
+
+    const readerAllowed = appendChatMessage(db, reader, 'Тепер можу відповісти!');
+    assert.strictEqual(readerAllowed.ok, true);
+  } finally {
+    if (prevAdminEmails === undefined) {
+      delete process.env.ADMIN_EMAILS;
+    } else {
+      process.env.ADMIN_EMAILS = prevAdminEmails;
+    }
+  }
+});
+
+test('GET /api/chat/users requires auth, searches DB accounts by started name, excludes blocked and self, and omits PII', async () => {
+  const prevAdminEmails = process.env.ADMIN_EMAILS;
+  process.env.ADMIN_EMAILS = 'admin-search@example.com';
+
+  const db = ensureDatabase();
+  const originalAccounts = [...db.guestAccounts];
+  const originalMessages = [...(db.chatMessages || [])];
+
+  const selfUser: GuestAccountRecord = {
+    uid: 'guest_search_self',
+    displayName: 'Софія Тест',
+    email: 'self-search@example.com',
+    createdAt: '2026-12-01T10:00:00.000Z',
+  };
+  const targetUserA: GuestAccountRecord = {
+    uid: 'guest_search_andriy',
+    googleUid: 'fb_search_andriy',
+    displayName: 'Андрій Мельник',
+    email: 'andriy-secret@example.com',
+    photoUrl: 'https://example.com/a.jpg',
+    createdAt: '2026-12-01T10:01:00.000Z',
+  };
+  const targetUserB: GuestAccountRecord = {
+    uid: 'guest_search_anna',
+    displayName: 'Анна Квіткова',
+    email: 'anna-secret@example.com',
+    createdAt: '2026-12-01T10:02:00.000Z',
+  };
+  const blockedUser: GuestAccountRecord = {
+    uid: 'guest_search_blocked',
+    displayName: 'Андрій Заблокований',
+    email: 'blocked-secret@example.com',
+    blocked: true,
+    createdAt: '2026-12-01T10:03:00.000Z',
+  };
+
+  db.guestAccounts = [selfUser, targetUserA, targetUserB, blockedUser];
+  db.chatMessages = [];
+  saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+
+  const app = express();
+  app.use(express.json());
+  registerChatRoutes(app);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    // Unauthenticated call must fail with 401
+    const unauthRes = await fetch(`${baseUrl}/api/chat/users?q=${encodeURIComponent('Анд')}`);
+    assert.strictEqual(unauthRes.status, 401);
+
+    const token = issueGuestSessionToken(selfUser, 'google');
+    const searchRes = await fetch(`${baseUrl}/api/chat/users?q=${encodeURIComponent('Анд')}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.strictEqual(searchRes.status, 200);
+    const searchJson = (await searchRes.json()) as {
+      users: Array<Record<string, unknown>>;
+    };
+    assert.strictEqual(searchJson.users.length, 1);
+    assert.strictEqual(searchJson.users[0].uid, 'fb_search_andriy');
+    assert.strictEqual(searchJson.users[0].displayName, 'Андрій Мельник');
+    assert.strictEqual(searchJson.users[0].email, undefined);
+    assert.strictEqual(searchJson.users[0].pinHash, undefined);
+
+    // Broad query "Ан" returns both Анна and Андрій, excluding blocked and self
+    const broadRes = await fetch(`${baseUrl}/api/chat/users?q=${encodeURIComponent('Ан')}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.strictEqual(broadRes.status, 200);
+    const broadJson = (await broadRes.json()) as {
+      users: Array<{ displayName: string }>;
+    };
+    assert.deepStrictEqual(
+      broadJson.users.map((u) => u.displayName).sort(),
+      ['Андрій Мельник', 'Анна Квіткова']
+    );
+  } finally {
+    db.guestAccounts = originalAccounts;
+    db.chatMessages = originalMessages;
+    saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
+    if (prevAdminEmails === undefined) {
+      delete process.env.ADMIN_EMAILS;
+    } else {
+      process.env.ADMIN_EMAILS = prevAdminEmails;
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 

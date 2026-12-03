@@ -6,8 +6,6 @@ import type {
   HomePayload,
   Poem,
   ProseWork,
-  RadioDailyPlaylist,
-  RadioStationId,
   RadioTrack,
   StoreProduct,
   WeeklyMusicSelection,
@@ -182,10 +180,7 @@ interface CatalogState {
   setPoemViews: (poemId: string, viewsCount: number) => void;
   setBlogViews: (postId: string, viewsCount: number) => void;
   updateHomeFields: (patch: Partial<HomePayload>) => void;
-  setRadioTracksInCatalog: (
-    tracks: RadioTrack[],
-    dailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>
-  ) => void;
+  setRadioTracksInCatalog: (tracks: RadioTrack[]) => void;
   updateRadioTrackLikeInCatalog: (trackId: string, likesCount: number, isLiked: boolean) => void;
   updateRadioTrackPlaysInCatalog: (trackId: string, playsCount: number) => void;
   setWeeklySelectionsInCatalog: (selections: WeeklyMusicSelection[]) => void;
@@ -425,7 +420,7 @@ export const useCatalogStore = create<CatalogState>((set) => ({
         homeShell: nextShell,
       };
     }),
-  setRadioTracksInCatalog: (tracks, dailyPlaylists) =>
+  setRadioTracksInCatalog: (tracks) =>
     set((state) => {
       const merged =
         state.catalogMe?.authenticated
@@ -445,7 +440,6 @@ export const useCatalogStore = create<CatalogState>((set) => ({
           ? {
               ...state.catalog,
               radioTracks: merged,
-              ...(dailyPlaylists ? { radioDailyPlaylists: dailyPlaylists } : {}),
             }
           : state.catalog,
       };

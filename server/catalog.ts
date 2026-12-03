@@ -36,8 +36,6 @@ import {
   type PoemSoundCloudTrack,
   type ProseStatus,
   type ProseWork,
-  type RadioDailyPlaylist,
-  type RadioStationId,
   type RadioTrack,
   type ReviewItem,
   type StoreProduct,
@@ -65,12 +63,6 @@ import {
   recordWeeklyVoteLog,
   removeWeeklyVoteLog,
 } from './weeklyHighlights.ts';
-import {
-  computeWeightedDailyRepertoire,
-  getRadioDailyDateKey,
-  selectRadioStationRepertoire,
-  type RadioRepertoireBucket,
-} from '../src/utils/radioRepertoire.ts';
 import {
   cloudSyncState,
   deletePoemSubmissionInFirestore,
@@ -415,7 +407,7 @@ export function computeLeaderboardRankings(db: SiteDatabase) {
       if (b.donationsCount !== a.donationsCount) return b.donationsCount - a.donationsCount;
       return (Date.parse(a.lastDonatedAt) || 0) - (Date.parse(b.lastDonatedAt) || 0);
     })
-    .slice(0, 10)
+    .slice(0, 20)
     .map((entry, idx) => ({
       rank: idx + 1,
       ...entry,
@@ -1256,8 +1248,7 @@ export function deriveSoundCloudFallbackMeta(canonicalUrl: string): { title: str
 }
 
 export async function resolveSoundCloudTrackMetadata(
-  rawUrl: string,
-  station: RadioStationId = 'indie'
+  rawUrl: string
 ): Promise<{ ok: true; track: RadioTrack } | { ok: false; error: string }> {
   const normalized = normalizeSoundCloudInputUrl(rawUrl);
   if (!normalized) {
@@ -1349,7 +1340,6 @@ export async function resolveSoundCloudTrackMetadata(
       soundcloudUrl: canonicalUrl,
       embedTargetUrl,
       ...(artworkUrl ? { artworkUrl } : {}),
-      station,
       addedAt: new Date().toISOString(),
     },
   };
@@ -1616,8 +1606,7 @@ interface SoundCloudApiTrackShape {
 }
 
 function buildRadioTrackFromApiTrack(
-  raw: SoundCloudApiTrackShape,
-  station: RadioStationId
+  raw: SoundCloudApiTrackShape
 ): RadioTrack | null {
   const numericId =
     typeof raw.id === 'number' && Number.isInteger(raw.id) && raw.id > 0 ? raw.id : null;
@@ -1661,14 +1650,12 @@ function buildRadioTrackFromApiTrack(
     soundcloudUrl,
     embedTargetUrl,
     ...(artworkUrl ? { artworkUrl } : {}),
-    station,
     addedAt: new Date().toISOString(),
   };
 }
 
 export async function resolveSoundCloudPlaylistTracks(
   rawPlaylistUrl: string,
-  station: RadioStationId = 'indie',
   maxTracks = 100
 ): Promise<
   | {
@@ -1822,7 +1809,7 @@ export async function resolveSoundCloudPlaylistTracks(
         ? { ...entry, ...hydratedById.get(idNum) }
         : entry;
 
-    let built = buildRadioTrackFromApiTrack(merged, station);
+    let built = buildRadioTrackFromApiTrack(merged);
 
     if (!built && idNum) {
       const apiTrackUrl = `https://api.soundcloud.com/tracks/${idNum}`;
@@ -1855,7 +1842,6 @@ export async function resolveSoundCloudPlaylistTracks(
               soundcloudUrl: apiTrackUrl,
               embedTargetUrl: apiTrackUrl,
               ...(artworkUrl ? { artworkUrl } : {}),
-              station,
               addedAt: new Date().toISOString(),
             };
           }
@@ -1938,7 +1924,7 @@ export async function resolvePoemSoundCloudTracksInput(body: {
   for (const canonical of canonicalInputs) {
     if (isSoundCloudPlaylistUrl(canonical)) {
       const remaining = Math.max(1, 10 - resolvedQueue.length);
-      const playlistRes = await resolveSoundCloudPlaylistTracks(canonical, 'indie', remaining);
+      const playlistRes = await resolveSoundCloudPlaylistTracks(canonical, remaining);
       if (!playlistRes.ok) {
         return { ok: false, error: playlistRes.error };
       }
@@ -1951,7 +1937,7 @@ export async function resolvePoemSoundCloudTracksInput(body: {
   for (let i = 0; i < singleUrls.length; i += 6) {
     const batch = singleUrls.slice(i, i + 6);
     const batchResults = await Promise.all(
-      batch.map((trackUrl) => resolveSoundCloudTrackMetadata(trackUrl, 'indie'))
+      batch.map((trackUrl) => resolveSoundCloudTrackMetadata(trackUrl))
     );
     for (const result of batchResults) {
       if (!result.ok) {
@@ -1991,11 +1977,8 @@ export function enrichRadioTrackForPublic(
   isAuthorized: boolean,
   db?: SiteDatabase,
   guestAccount?: GuestAccountRecord | null,
-  repertoireBucket?: RadioRepertoireBucket | null,
   includeAdminStats = false
 ): RadioTrack {
-  const normalizedStation: RadioStationId =
-    track.station === 'electronic' ? 'electronic' : 'indie';
   const likesCount = db ? computeRadioTrackLikesCount(track.id, db) : (track.likesCount ?? 0);
   const playsCount = db ? getRadioTrackPlaysCount(track.id, db) : (track.playsCount ?? 0);
   const lastPlayedAt = db ? db.radioLastPlayedAt?.[track.id] : track.lastPlayedAt;
@@ -2005,11 +1988,6 @@ export function enrichRadioTrackForPublic(
       Array.isArray(guestAccount.likedRadioTrackIds) &&
       guestAccount.likedRadioTrackIds.includes(track.id)
   );
-  const resolvedBucket = repertoireBucket ?? track.repertoireBucket ?? null;
-  const resolvedInRepertoire =
-    repertoireBucket !== undefined
-      ? repertoireBucket !== null
-      : track.inRepertoire ?? true;
 
   const {
     playsCount: _omitPlays,
@@ -2021,178 +1999,28 @@ export function enrichRadioTrackForPublic(
     return {
       ...cleanTrack,
       embedTargetUrl: track.embedTargetUrl || track.soundcloudUrl,
-      station: normalizedStation,
       likesCount,
       ...(includeAdminStats ? { playsCount, ...(lastPlayedAt ? { lastPlayedAt } : {}) } : {}),
       isLiked,
-      inRepertoire: resolvedInRepertoire,
-      repertoireBucket: resolvedBucket,
     };
   }
   return {
     ...cleanTrack,
-    station: normalizedStation,
     likesCount,
     ...(includeAdminStats ? { playsCount, ...(lastPlayedAt ? { lastPlayedAt } : {}) } : {}),
     isLiked: false,
-    inRepertoire: resolvedInRepertoire,
-    repertoireBucket: resolvedBucket,
   };
 }
 
-export function getRadioDailyPlaylistKey(dateKey: string, station: RadioStationId): string {
-  return `${dateKey}:${station}`;
-}
-
-function pruneOldDailyPlaylists(playlists: Record<string, RadioDailyPlaylist>): void {
-  const uniqueDates = Array.from(
-    new Set(
-      Object.values(playlists)
-        .map((entry) => entry?.dateKey)
-        .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
-    )
-  ).sort((a, b) => b.localeCompare(a));
-  if (uniqueDates.length <= 14) return;
-  const keepDates = new Set(uniqueDates.slice(0, 14));
-  for (const [key, entry] of Object.entries(playlists)) {
-    if (!entry || !keepDates.has(entry.dateKey)) {
-      delete playlists[key];
-    }
-  }
-}
-
-export function ensureDailyRadioPlaylist(
-  db: SiteDatabase,
-  station: RadioStationId,
-  dateKey: string = getRadioDailyDateKey(),
-  options?: { persist?: boolean; nowMs?: number }
-): RadioDailyPlaylist {
-  if (!db.radioDailyPlaylists || typeof db.radioDailyPlaylists !== 'object') {
-    db.radioDailyPlaylists = {};
-  }
-  const stationTracks = db.radioTracks.filter(
-    (track) => (track.station === 'electronic' ? 'electronic' : 'indie') === station
-  );
-  const stationTrackIdSet = new Set(stationTracks.map((t) => t.id));
-  const key = getRadioDailyPlaylistKey(dateKey, station);
-  const existing = db.radioDailyPlaylists[key];
-
-  if (
-    existing &&
-    existing.dateKey === dateKey &&
-    existing.station === station &&
-    Array.isArray(existing.trackIds) &&
-    (existing.trackIds.length > 0 || stationTracks.length === 0)
-  ) {
-    const validIds = existing.trackIds.filter((id) => stationTrackIdSet.has(id));
-    if (validIds.length > 0 || stationTracks.length === 0) {
-      return {
-        dateKey,
-        station,
-        trackIds: validIds,
-      };
-    }
-  }
-
-  if (stationTracks.length === 0) {
-    return {
-      dateKey,
-      station,
-      trackIds: [],
-    };
-  }
-
-  const scoringInputs: RadioTrack[] = stationTracks.map((track) => ({
-    ...track,
-    likesCount: computeRadioTrackLikesCount(track.id, db),
-    playsCount: getRadioTrackPlaysCount(track.id, db),
-    ...(db.radioLastPlayedAt?.[track.id] ? { lastPlayedAt: db.radioLastPlayedAt[track.id] } : {}),
-  }));
-
-  const generated = computeWeightedDailyRepertoire(
-    scoringInputs,
-    station,
-    dateKey,
-    options?.nowMs
-  );
-
-  const created: RadioDailyPlaylist = {
-    dateKey,
-    station,
-    trackIds: generated.repertoireTracks.map((t) => t.id),
-  };
-
-  db.radioDailyPlaylists[key] = created;
-  pruneOldDailyPlaylists(db.radioDailyPlaylists);
-
-  if (options?.persist !== false) {
-    saveDatabase(db, {
-      bumpCatalogRevision: false,
-      flushDelayMs: process.env.NODE_TEST_CONTEXT ? 0 : 250,
-      slices: ['radio'],
-    });
-  }
-
-  return created;
-}
-
-export function buildRadioDailyPlaylistsMap(
-  db: SiteDatabase,
-  dateKey: string = getRadioDailyDateKey(),
-  options?: { persist?: boolean; nowMs?: number }
-): Record<RadioStationId, RadioDailyPlaylist> {
-  return {
-    indie: ensureDailyRadioPlaylist(db, 'indie', dateKey, options),
-    electronic: ensureDailyRadioPlaylist(db, 'electronic', dateKey, options),
-  };
-}
-
-export function buildRadioTracksWithRepertoire(
+export function buildRadioTracks(
   db: SiteDatabase,
   isAuthorized: boolean,
   guestAccount?: GuestAccountRecord | null,
-  includeAdminStats = false,
-  dateKey: string = getRadioDailyDateKey(),
-  options?: { persist?: boolean; nowMs?: number }
+  includeAdminStats = false
 ): RadioTrack[] {
-  const dailyPlaylists = buildRadioDailyPlaylistsMap(db, dateKey, options);
-  const withPlayCounts = db.radioTracks.map((track) => ({
-    ...enrichRadioTrackForPublic(track, isAuthorized, db, guestAccount, undefined, true),
-    playsCount: getRadioTrackPlaysCount(track.id, db),
-  }));
-  const indieRep = selectRadioStationRepertoire(
-    withPlayCounts,
-    'indie',
-    dateKey,
-    dailyPlaylists.indie
+  return db.radioTracks.map((track) =>
+    enrichRadioTrackForPublic(track, isAuthorized, db, guestAccount, includeAdminStats)
   );
-  const electronicRep = selectRadioStationRepertoire(
-    withPlayCounts,
-    'electronic',
-    dateKey,
-    dailyPlaylists.electronic
-  );
-  return withPlayCounts.map((track) => {
-    const rep = track.station === 'electronic' ? electronicRep : indieRep;
-    const bucket = rep.bucketById.get(track.id) ?? null;
-    if (includeAdminStats) {
-      return {
-        ...track,
-        inRepertoire: bucket !== null,
-        repertoireBucket: bucket,
-      };
-    }
-    const {
-      playsCount: _hiddenPlays,
-      lastPlayedAt: _hiddenLastPlayed,
-      ...publicTrack
-    } = track;
-    return {
-      ...publicTrack,
-      inRepertoire: bucket !== null,
-      repertoireBucket: bucket,
-    };
-  });
 }
 
 async function isUploadUrlAvailable(url: string): Promise<boolean> {
@@ -2307,7 +2135,6 @@ interface SerializedPublicCatalogCacheEntry {
   productsLen: number;
   radioTracksRef: RadioTrack[];
   radioTracksLen: number;
-  radioDailyPlaylistsRef: SiteDatabase['radioDailyPlaylists'];
   reviewsRef: ReviewItem[];
   reviewsLen: number;
   recentRatingsRef: ReviewItem[] | undefined;
@@ -2320,7 +2147,6 @@ interface SerializedPublicCatalogCacheEntry {
   visitorIpLen: number;
   analyticsVisitLen: number;
   weekKey: string;
-  radioDateKey: string;
   etag: string;
   json: string;
 }
@@ -2412,7 +2238,6 @@ function getSerializedHomeResponse(db: SiteDatabase): SerializedHomeCacheEntry {
 function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicCatalogCacheEntry {
   const rev = getCatalogRevision();
   const weekPeriod = getWeekPeriodForDate();
-  const radioDateKey = getRadioDailyDateKey();
   const monobankEnabled = isMonobankAcquiringConfiguredCached();
   const analyticsVisitLen = db.analytics?.visitRecords?.length ?? 0;
   const recentRatingsLen = db.recentRatings?.length ?? 0;
@@ -2432,7 +2257,6 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     cachedPublicCatalogResponse.productsLen === db.products.length &&
     cachedPublicCatalogResponse.radioTracksRef === db.radioTracks &&
     cachedPublicCatalogResponse.radioTracksLen === db.radioTracks.length &&
-    cachedPublicCatalogResponse.radioDailyPlaylistsRef === db.radioDailyPlaylists &&
     cachedPublicCatalogResponse.reviewsRef === db.reviews &&
     cachedPublicCatalogResponse.reviewsLen === db.reviews.length &&
     cachedPublicCatalogResponse.recentRatingsRef === db.recentRatings &&
@@ -2444,8 +2268,7 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     cachedPublicCatalogResponse.monobankEnabled === monobankEnabled &&
     cachedPublicCatalogResponse.visitorIpLen === db.visitorIpHashes.length &&
     cachedPublicCatalogResponse.analyticsVisitLen === analyticsVisitLen &&
-    cachedPublicCatalogResponse.weekKey === weekPeriod.weekKey &&
-    cachedPublicCatalogResponse.radioDateKey === radioDateKey
+    cachedPublicCatalogResponse.weekKey === weekPeriod.weekKey
   ) {
     return cachedPublicCatalogResponse;
   }
@@ -2488,8 +2311,7 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     products: db.products.map((product) =>
       enrichProductForPublic(product, db, '', badgeLookup, photoLookup, null)
     ),
-    radioTracks: buildRadioTracksWithRepertoire(db, false, null, false, radioDateKey),
-    radioDailyPlaylists: buildRadioDailyPlaylistsMap(db, radioDateKey),
+    radioTracks: buildRadioTracks(db, false, null, false),
     monthlySelections: [...(db.monthlySelections || [])].sort((a, b) =>
       a.monthKey !== b.monthKey ? b.monthKey.localeCompare(a.monthKey) : a.order - b.order
     ),
@@ -2521,7 +2343,6 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     productsLen: db.products.length,
     radioTracksRef: db.radioTracks,
     radioTracksLen: db.radioTracks.length,
-    radioDailyPlaylistsRef: db.radioDailyPlaylists,
     reviewsRef: db.reviews,
     reviewsLen: db.reviews.length,
     recentRatingsRef: db.recentRatings,
@@ -2534,8 +2355,7 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     visitorIpLen: db.visitorIpHashes.length,
     analyticsVisitLen,
     weekKey: weekPeriod.weekKey,
-    radioDateKey,
-    etag: `W/"cat-pub-${rev}-${radioDateKey}"`,
+    etag: `W/"cat-pub-${rev}"`,
     json: JSON.stringify(payload),
   };
   return cachedPublicCatalogResponse;
@@ -2798,8 +2618,7 @@ export function registerCatalogRoutes(app: express.Express): void {
     res.setHeader('Vary', 'Authorization, Cookie');
     const bearer = extractBearerToken(req);
     if (!bearer) {
-      const radioDateKey = getRadioDailyDateKey();
-      const etag = `W/"radio-pub-${getCatalogRevision()}-${radioDateKey}"`;
+      const etag = `W/"radio-pub-${getCatalogRevision()}"`;
       res.setHeader('ETag', etag);
       res.setHeader('Cache-Control', 'public, max-age=120, stale-while-revalidate=600');
       if (req.headers['if-none-match'] === etag) {
@@ -2807,8 +2626,7 @@ export function registerCatalogRoutes(app: express.Express): void {
         return;
       }
       res.json({
-        tracks: buildRadioTracksWithRepertoire(db, false, null, false, radioDateKey),
-        dailyPlaylists: buildRadioDailyPlaylistsMap(db, radioDateKey),
+        tracks: buildRadioTracks(db, false, null, false),
       });
       return;
     }
@@ -2823,17 +2641,9 @@ export function registerCatalogRoutes(app: express.Express): void {
       if (changed) saveDatabase(db, { slices: ['prose', 'radio'] });
     }
     const isStrictAdmin = authResult.provider === 'google' && authResult.isAdmin;
-    const radioDateKey = getRadioDailyDateKey();
     res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     res.json({
-      tracks: buildRadioTracksWithRepertoire(
-        db,
-        true,
-        authResult.account,
-        isStrictAdmin,
-        radioDateKey
-      ),
-      dailyPlaylists: buildRadioDailyPlaylistsMap(db, radioDateKey),
+      tracks: buildRadioTracks(db, true, authResult.account, isStrictAdmin),
     });
   });
 
@@ -2989,12 +2799,11 @@ export function registerCatalogRoutes(app: express.Express): void {
         dedupeKey: `like:${auth.account.uid}:radio:${existingTrack.id}`,
         dedupeWindowMs: 10 * 60 * 1000,
         text: `${actorName} вподобав(ла) пісню «${existingTrack.title}»`,
-        attachment: {
+          attachment: {
           type: 'radio',
           id: existingTrack.id,
           title: existingTrack.title.slice(0, 160),
-          subtitle: (existingTrack.artist || 'Радіо').slice(0, 100),
-          station: existingTrack.station === 'electronic' ? 'electronic' : 'indie',
+          subtitle: (existingTrack.artist || 'Пісні').slice(0, 100),
         },
       });
     }
@@ -3005,7 +2814,7 @@ export function registerCatalogRoutes(app: express.Express): void {
       likedRadioTrackIds: nextLikes,
       likesCount,
       track: existingTrack
-        ? enrichRadioTrackForPublic(existingTrack, true, db, auth.account, undefined, isStrictAdmin)
+        ? enrichRadioTrackForPublic(existingTrack, true, db, auth.account, isStrictAdmin)
         : null,
     });
   });
@@ -5911,6 +5720,11 @@ function hasPaidProseAccess(
       (db.userReadNotificationIds && ownerKey ? db.userReadNotificationIds[ownerKey] : undefined) ||
         []
     );
+    const deletedIdsSet = new Set(
+      (db.userDeletedNotificationIds && ownerKey
+        ? db.userDeletedNotificationIds[ownerKey]
+        : undefined) || []
+    );
     const legacyCutoffMs = nowMs - 7 * 24 * 60 * 60 * 1000;
     const items: UserNotificationItem[] = [];
 
@@ -5926,6 +5740,7 @@ function hasPaidProseAccess(
         if (sub.status === 'pending' && !hasModerationNote) continue;
         const versionTs = sub.userNotifiedAt || sub.updatedAt || sub.createdAt;
         const id = `sub-reply:poem:${sub.id}:${versionTs}`;
+        if (deletedIdsSet.has(id)) continue;
         const versionMs = Date.parse(versionTs) || 0;
         const unread =
           !readIdsSet.has(id) &&
@@ -5971,6 +5786,7 @@ function hasPaidProseAccess(
         if (sub.status === 'pending' && !hasModerationNote) continue;
         const versionTs = sub.userNotifiedAt || sub.updatedAt || sub.createdAt;
         const id = `sub-reply:prose:${sub.id}:${versionTs}`;
+        if (deletedIdsSet.has(id)) continue;
         const versionMs = Date.parse(versionTs) || 0;
         const unread =
           !readIdsSet.has(id) &&
@@ -6017,6 +5833,7 @@ function hasPaidProseAccess(
     for (const fb of ownFeedbacks) {
       const versionTs = fb.adminReplyAt || fb.updatedAt || fb.createdAt;
       const id = `fb-reply:${fb.id}:${versionTs}`;
+      if (deletedIdsSet.has(id)) continue;
       const unread = fb.readByUser === false && !readIdsSet.has(id);
       items.push({
         id,
@@ -6193,5 +6010,147 @@ function hasPaidProseAccess(
     }
 
     res.json({ ok: true, updatedCount: targetItems.length });
+  });
+
+  app.post('/api/user/notifications/delete', async (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'Запит з іншого домену відхилено.' });
+      return;
+    }
+
+    const result = await buildUserNotifications(req, res, { skipHydrate: true });
+    if (!result.ownerKey) {
+      res.json({ ok: true, deletedCount: 0 });
+      return;
+    }
+
+    const body = (req.body || {}) as { ids?: unknown; deleteAll?: unknown };
+    const deleteAll = body.deleteAll === true;
+    const requestedIds = new Set<string>(
+      Array.isArray(body.ids)
+        ? body.ids
+            .filter((v): v is string => typeof v === 'string')
+            .map((v) => v.trim().slice(0, 160))
+            .filter(Boolean)
+            .slice(0, 200)
+        : []
+    );
+
+    const { db, optionalAuth, fbUid, guestUid, clientId, ownerKey } = result;
+    const targetItems = result.empty.notifications.filter(
+      (item) => deleteAll || requestedIds.has(item.id)
+    );
+
+    if (!db.userDeletedNotificationIds) {
+      db.userDeletedNotificationIds = {};
+    }
+    const deletedSet = new Set(db.userDeletedNotificationIds[ownerKey] || []);
+    if (!db.userReadNotificationIds) {
+      db.userReadNotificationIds = {};
+    }
+    const readSet = new Set(db.userReadNotificationIds[ownerKey] || []);
+
+    for (const item of targetItems) {
+      deletedSet.add(item.id);
+      readSet.add(item.id);
+    }
+    for (const explicitId of requestedIds) {
+      deletedSet.add(explicitId);
+      readSet.add(explicitId);
+    }
+
+    db.userDeletedNotificationIds[ownerKey] = Array.from(deletedSet).slice(-300);
+    db.userReadNotificationIds[ownerKey] = Array.from(readSet).slice(-250);
+
+    const targetPoemSubIds = new Set(
+      targetItems.filter((i) => i.kind === 'poem_reply' && i.submissionId).map((i) => i.submissionId!)
+    );
+    const targetProseSubIds = new Set(
+      targetItems.filter((i) => i.kind === 'prose_reply' && i.submissionId).map((i) => i.submissionId!)
+    );
+    const targetFeedbackIds = new Set(
+      targetItems.filter((i) => i.kind === 'feedback_reply' && i.feedbackId).map((i) => i.feedbackId!)
+    );
+
+    const dirtySlices = new Set<'meta' | 'poems' | 'prose' | 'community'>(['meta']);
+
+    if (optionalAuth && (deleteAll || targetPoemSubIds.size > 0)) {
+      let poemsChanged = false;
+      for (const sub of db.poemSubmissions || []) {
+        const isMine =
+          (fbUid && sub.authorUid === fbUid) ||
+          sub.authorUid === guestUid ||
+          sub.guestUid === guestUid;
+        if (!isMine) continue;
+        if ((deleteAll || targetPoemSubIds.has(sub.id)) && sub.readByAuthorUser !== true) {
+          sub.readByAuthorUser = true;
+          poemsChanged = true;
+        }
+      }
+      if (poemsChanged) dirtySlices.add('poems');
+    }
+
+    if (optionalAuth && (deleteAll || targetProseSubIds.size > 0)) {
+      let proseChanged = false;
+      for (const sub of db.proseSubmissions || []) {
+        const isMine =
+          (fbUid && sub.authorUid === fbUid) ||
+          sub.authorUid === guestUid ||
+          sub.guestUid === guestUid;
+        if (!isMine) continue;
+        if ((deleteAll || targetProseSubIds.has(sub.id)) && sub.readByAuthorUser !== true) {
+          sub.readByAuthorUser = true;
+          proseChanged = true;
+        }
+      }
+      if (proseChanged) dirtySlices.add('prose');
+    }
+
+    const updatedFeedbacks: FeedbackRecord[] = [];
+    if (deleteAll || targetFeedbackIds.size > 0) {
+      const nowIso = new Date().toISOString();
+      db.feedback = (db.feedback || []).map((item) => {
+        const isMine =
+          (guestUid && item.guestUid === guestUid) ||
+          (fbUid && item.firebaseUid === fbUid) ||
+          (clientId && item.clientId === clientId);
+        if (
+          isMine &&
+          item.adminReply?.trim() &&
+          item.readByUser === false &&
+          (deleteAll || targetFeedbackIds.has(item.id))
+        ) {
+          const nextItem: FeedbackRecord = {
+            ...item,
+            readByUser: true,
+            updatedAt: nowIso,
+          };
+          updatedFeedbacks.push(nextItem);
+          return nextItem;
+        }
+        return item;
+      });
+      if (updatedFeedbacks.length > 0) {
+        dirtySlices.add('community');
+      }
+    }
+
+    saveDatabase(db, { flushAsync: true, slices: Array.from(dirtySlices) });
+
+    if (updatedFeedbacks.length > 0) {
+      const syncToken =
+        (optionalAuth?.firebaseIdToken && optionalAuth?.firebaseClaims?.emailVerified
+          ? optionalAuth.firebaseIdToken
+          : null) ||
+        getCachedAdminToken()?.token ||
+        null;
+      if (syncToken) {
+        for (const item of updatedFeedbacks) {
+          void syncSiteFeedbackToFirestore(item, syncToken);
+        }
+      }
+    }
+
+    res.json({ ok: true, deletedCount: Math.max(targetItems.length, requestedIds.size) });
   });
 }

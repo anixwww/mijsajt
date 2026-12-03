@@ -5,6 +5,7 @@ import {
   Calendar,
   Camera,
   Check,
+  ChevronDown,
   Clock,
   Download,
   ExternalLink,
@@ -32,6 +33,18 @@ import { useUiStore } from '../store/useUiStore.ts';
 import type { FeedbackRecord, GuestUser, UserTopBadges } from '../types.ts';
 import { SITE_VERSION } from '../constants/siteVersion.ts';
 import { trackClick } from '../utils/analytics.ts';
+import {
+  getEnabledChatFiltersCount,
+  useChatSystemFilters,
+  type ChatSystemNotificationFilters,
+} from '../utils/chatFeedSettings.ts';
+import {
+  getFestiveLightsSummary,
+  resolveFestivePaletteTheme,
+  useFestiveLightsSettings,
+  type FestiveLightsSettings,
+} from '../utils/festiveLights.ts';
+import { FestiveLightsSettingsPanel } from './FestiveLightsSettingsPanel.tsx';
 import { PinPad } from './PinPad.tsx';
 import { PWAInstallGuideModal } from './PWAInstallButton.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
@@ -42,9 +55,6 @@ const SiteFeedbackModal = lazy(() =>
 );
 
 interface TopUtilityDropdownProps {
-  isRadioEnabled: boolean;
-  onToggleRadio: () => void;
-  isRadioPlaying?: boolean;
   guestUser?: GuestUser | null;
   getGuestToken?: (forceRefresh?: boolean) => Promise<string | null>;
   onUserUpdated?: (user: GuestUser) => void;
@@ -175,42 +185,18 @@ function WarmReadingLightIcon({
   );
 }
 
-function RadioBroadcastIcon({
-  className = 'w-4 h-4',
-}: {
-  className?: string;
-}) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      <circle cx="12" cy="12" r="2.25" fill="currentColor" stroke="none" />
-      <path d="M8.35 15.65a5.2 5.2 0 0 1 0-7.3" />
-      <path d="M15.65 8.35a5.2 5.2 0 0 1 0 7.3" />
-      <path d="M5.25 18.75a9.55 9.55 0 0 1 0-13.5" />
-      <path d="M18.75 5.25a9.55 9.55 0 0 1 0 13.5" />
-    </svg>
-  );
-}
-
-
-
 function ToggleSwitchControl({
   checked,
   label,
   onToggle,
+  size = 'md',
 }: {
   checked: boolean;
   label: string;
   onToggle: () => void;
+  size?: 'md' | 'sm';
 }) {
+  const isSm = size === 'sm';
   return (
     <button
       type="button"
@@ -221,7 +207,9 @@ function ToggleSwitchControl({
         e.stopPropagation();
         onToggle();
       }}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine/50 dark:focus-visible:ring-white/40 cursor-pointer ${
+      className={`relative inline-flex shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine/50 dark:focus-visible:ring-white/40 cursor-pointer ${
+        isSm ? 'h-5 w-9' : 'h-6 w-11'
+      } ${
         checked
           ? 'bg-pear-pine-gradient'
           : 'bg-paper-stone dark:bg-night-muted'
@@ -229,8 +217,10 @@ function ToggleSwitchControl({
     >
       <span
         aria-hidden="true"
-        className={`inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-200 will-change-transform ${
-          checked ? 'translate-x-[22px]' : 'translate-x-[2px]'
+        className={`inline-block rounded-full bg-white shadow-sm transition-transform duration-200 will-change-transform ${
+          isSm
+            ? `h-4 w-4 ${checked ? 'translate-x-[18px]' : 'translate-x-[2px]'}`
+            : `h-5 w-5 ${checked ? 'translate-x-[22px]' : 'translate-x-[2px]'}`
         }`}
       />
     </button>
@@ -238,9 +228,6 @@ function ToggleSwitchControl({
 }
 
 export function TopUtilityDropdown({
-  isRadioEnabled: _isRadioEnabled,
-  onToggleRadio: _onToggleRadio,
-  isRadioPlaying: _isRadioPlaying = false,
   guestUser,
   getGuestToken,
   onUserUpdated,
@@ -312,19 +299,18 @@ export function TopUtilityDropdown({
     return 'default';
   });
 
-  const [festiveLightsEnabled, setFestiveLightsEnabled] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    try {
-      return localStorage.getItem('dankiv_festive_lights_enabled') !== 'false';
-    } catch {
-      return true;
-    }
-  });
+  const [festiveLights, updateFestiveLights] = useFestiveLightsSettings();
+  const [festiveLightsExpanded, setFestiveLightsExpanded] = useState(false);
+  const festivePaletteTheme = resolveFestivePaletteTheme(
+    festiveLights.palette,
+    festiveLights.customColor
+  );
 
   const snowfallEnabled = useUiStore((s) => s.snowfallEnabled);
   const setSnowfallEnabled = useUiStore((s) => s.setSnowfallEnabled);
-  const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
-  const setHomeCommunityHubEnabled = useUiStore((s) => s.setHomeCommunityHubEnabled);
+  const [chatFilters, updateChatFilters] = useChatSystemFilters();
+  const [chatSettingsExpanded, setChatSettingsExpanded] = useState(false);
+  const enabledChatFiltersCount = getEnabledChatFiltersCount(chatFilters);
 
   const [warmReadingLightEnabled, setWarmReadingLightEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -861,21 +847,29 @@ export function TopUtilityDropdown({
   };
 
   const handleToggleFestiveLights = () => {
-    const next = !festiveLightsEnabled;
-    setFestiveLightsEnabled(next);
-    try {
-      localStorage.setItem('dankiv_festive_lights_enabled', next ? 'true' : 'false');
-    } catch {
-      // Ignore storage error
+    const next = !festiveLights.enabled;
+    updateFestiveLights({ enabled: next });
+    if (!next) {
+      setFestiveLightsExpanded(false);
     }
-    window.dispatchEvent(
-      new CustomEvent('dankiv:festive-lights-changed', { detail: { enabled: next } })
-    );
     trackClick(
       'settings:festive_lights',
       `Святкова ілюмінація: ${next ? 'Увімкнено' : 'Вимкнено'}`,
       'action'
     );
+  };
+
+  const handleUpdateFestiveLights = (patch: Partial<FestiveLightsSettings>) => {
+    updateFestiveLights(patch);
+    if (patch.mode) {
+      trackClick('settings:festive_lights_mode', `Ілюмінація режим: ${patch.mode}`, 'action');
+    } else if (patch.palette) {
+      trackClick(
+        'settings:festive_lights_color',
+        `Ілюмінація колір: ${patch.palette === 'custom' ? patch.customColor || 'custom' : patch.palette}`,
+        'action'
+      );
+    }
   };
 
   const handleToggleSnowfall = () => {
@@ -888,12 +882,15 @@ export function TopUtilityDropdown({
     );
   };
 
-  const handleToggleHomeCommunityHub = () => {
-    const next = !homeCommunityHubEnabled;
-    setHomeCommunityHubEnabled(next);
+  const handleToggleChatFilter = (
+    key: keyof ChatSystemNotificationFilters,
+    label: string
+  ) => {
+    const nextValue = !chatFilters[key];
+    updateChatFilters({ [key]: nextValue });
     trackClick(
-      'settings:home_community_hub',
-      `Чат та рейтинг на головній: ${next ? 'Увімкнено' : 'Вимкнено'}`,
+      `settings:chat_filter_${key}`,
+      `Фільтр чату (${label}): ${nextValue ? 'Увімкнено' : 'Вимкнено'}`,
       'action'
     );
   };
@@ -1536,36 +1533,77 @@ export function TopUtilityDropdown({
 
                 <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
 
-                {/* Festive Bottom Navigation Illumination Toggle Row */}
-                <div
-                  role="menuitem"
-                  onClick={handleToggleFestiveLights}
-                  className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                        festiveLightsEnabled
-                          ? 'bg-paper-sand dark:bg-night-elevated text-[#D97706] dark:text-[#FDE68A]'
-                          : 'bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver'
-                      }`}
-                    >
-                      <FestiveLightsIcon active={festiveLightsEnabled} className="w-4 h-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                        Святкова ілюмінація
-                      </p>
-                      <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
-                        {festiveLightsEnabled ? 'Увімкнено' : 'Вимкнено'}
-                      </p>
+                {/* Festive Bottom Navigation Illumination Toggle & Settings */}
+                <div>
+                  <div
+                    role="menuitem"
+                    onClick={() => {
+                      if (!festiveLights.enabled) {
+                        updateFestiveLights({ enabled: true });
+                        setFestiveLightsExpanded(true);
+                      } else {
+                        setFestiveLightsExpanded((prev) => !prev);
+                      }
+                    }}
+                    className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        style={
+                          festiveLights.enabled
+                            ? { color: festivePaletteTheme.accentHex }
+                            : undefined
+                        }
+                        className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors bg-paper-sand dark:bg-night-elevated ${
+                          festiveLights.enabled ? '' : 'text-pine dark:text-silver'
+                        }`}
+                      >
+                        <FestiveLightsIcon active={festiveLights.enabled} className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                          Святкова ілюмінація
+                        </p>
+                        <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
+                          {getFestiveLightsSummary(festiveLights)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {festiveLights.enabled && (
+                        <button
+                          type="button"
+                          aria-expanded={festiveLightsExpanded}
+                          aria-label="Налаштування анімації та кольору ілюмінації"
+                          title="Налаштувати режим, темп і колір"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFestiveLightsExpanded((prev) => !prev);
+                          }}
+                          className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted dark:text-parchment hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                        >
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform duration-200 ${
+                              festiveLightsExpanded ? 'rotate-180' : ''
+                            }`}
+                            strokeWidth={2}
+                          />
+                        </button>
+                      )}
+                      <ToggleSwitchControl
+                        checked={festiveLights.enabled}
+                        label="Увімкнути або вимкнути святкову ілюмінацію"
+                        onToggle={handleToggleFestiveLights}
+                      />
                     </div>
                   </div>
-                  <ToggleSwitchControl
-                    checked={festiveLightsEnabled}
-                    label="Увімкнути або вимкнути святкову ілюмінацію"
-                    onToggle={handleToggleFestiveLights}
-                  />
+
+                  {festiveLights.enabled && festiveLightsExpanded && (
+                    <FestiveLightsSettingsPanel
+                      settings={festiveLights}
+                      onUpdate={handleUpdateFestiveLights}
+                    />
+                  )}
                 </div>
 
                 <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
@@ -1639,37 +1677,121 @@ export function TopUtilityDropdown({
                 {guestUser && (
                   <>
                     <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
-                    <div
-                      role="menuitem"
-                      onClick={handleToggleHomeCommunityHub}
-                      className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                            homeCommunityHubEnabled
-                              ? 'bg-paper-sand dark:bg-night-elevated text-emerald-700 dark:text-emerald-300'
-                              : 'bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver'
-                          }`}
-                        >
-                          <MessageSquare className="w-4 h-4" strokeWidth={1.85} />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                            Чат
-                          </p>
-                          <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
-                            {homeCommunityHubEnabled
-                              ? 'На головній замість лого'
-                              : 'Вимкнено · лого і галерея'}
-                          </p>
+                    <div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-expanded={chatSettingsExpanded}
+                        onClick={() => setChatSettingsExpanded((prev) => !prev)}
+                        className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none text-left"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 bg-paper-sand dark:bg-night-elevated text-emerald-700 dark:text-emerald-300">
+                            <MessageSquare className="w-4 h-4" strokeWidth={1.85} />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                              Глобальний чат
+                            </p>
+                            <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
+                              {enabledChatFiltersCount === 3
+                                ? 'Усі сповіщення увімкнено'
+                                : `Сповіщення в чаті: ${enabledChatFiltersCount}/3`}
+                            </p>
+                          </div>
                         </div>
-                      </div>
-                      <ToggleSwitchControl
-                        checked={homeCommunityHubEnabled}
-                        label="Увімкнути або вимкнути чат на головній"
-                        onToggle={handleToggleHomeCommunityHub}
-                      />
+                        <ChevronDown
+                          className={`w-4 h-4 text-ink-muted dark:text-parchment shrink-0 transition-transform duration-200 ${
+                            chatSettingsExpanded ? 'rotate-180' : ''
+                          }`}
+                          strokeWidth={2}
+                        />
+                      </button>
+
+                      {chatSettingsExpanded && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mx-1 mt-1 mb-1.5 rounded-xl bg-paper-warm/80 dark:bg-night-card/90 border border-black/[0.06] dark:border-white/[0.08] p-2.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 px-0.5">
+                            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted dark:text-parchment/80">
+                              Сповіщення в чаті
+                            </span>
+                            <span className="text-[10.5px] font-mono tabular-nums text-ink-muted dark:text-parchment/70">
+                              {enabledChatFiltersCount}/3
+                            </span>
+                          </div>
+
+                          {/* Дії юзерів */}
+                          <div
+                            role="menuitemcheckbox"
+                            aria-checked={chatFilters.userActions}
+                            onClick={() => handleToggleChatFilter('userActions', 'дії юзерів')}
+                            className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/75 dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-ink dark:text-cream truncate">
+                                Дії юзерів
+                              </p>
+                              <p className="text-[10.5px] text-ink-muted dark:text-parchment/70 truncate">
+                                Лайки, оцінки та коментарі
+                              </p>
+                            </div>
+                            <ToggleSwitchControl
+                              size="sm"
+                              checked={chatFilters.userActions}
+                              label="Показувати сповіщення про дії юзерів у чаті"
+                              onToggle={() => handleToggleChatFilter('userActions', 'дії юзерів')}
+                            />
+                          </div>
+
+                          {/* Дії адміна */}
+                          <div
+                            role="menuitemcheckbox"
+                            aria-checked={chatFilters.adminActions}
+                            onClick={() => handleToggleChatFilter('adminActions', 'дії адміна')}
+                            className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/75 dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-ink dark:text-cream truncate">
+                                Дії адміна
+                              </p>
+                              <p className="text-[10.5px] text-ink-muted dark:text-parchment/70 truncate">
+                                Нові вірші, пісні та товари
+                              </p>
+                            </div>
+                            <ToggleSwitchControl
+                              size="sm"
+                              checked={chatFilters.adminActions}
+                              label="Показувати сповіщення про дії адміна у чаті"
+                              onToggle={() => handleToggleChatFilter('adminActions', 'дії адміна')}
+                            />
+                          </div>
+
+                          {/* Донати */}
+                          <div
+                            role="menuitemcheckbox"
+                            aria-checked={chatFilters.donations}
+                            onClick={() => handleToggleChatFilter('donations', 'донати')}
+                            className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/75 dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-ink dark:text-cream truncate">
+                                Донати
+                              </p>
+                              <p className="text-[10.5px] text-ink-muted dark:text-parchment/70 truncate">
+                                Подяки за підтримку у стрічці
+                              </p>
+                            </div>
+                            <ToggleSwitchControl
+                              size="sm"
+                              checked={chatFilters.donations}
+                              label="Показувати сповіщення про донати у чаті"
+                              onToggle={() => handleToggleChatFilter('donations', 'донати')}
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </>
                 )}

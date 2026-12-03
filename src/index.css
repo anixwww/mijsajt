@@ -452,10 +452,99 @@ html.dark .prose-quote-marker:hover {
   }
 }
 
+@keyframes festiveBulbWave {
+  0%, 100% {
+    opacity: var(--bulb-min, 0.28);
+    transform: scale(0.84);
+  }
+  24% {
+    opacity: var(--bulb-max, 0.96);
+    transform: scale(1.18);
+  }
+  52% {
+    opacity: var(--bulb-mid, 0.56);
+    transform: scale(0.96);
+  }
+}
+
+@keyframes festiveBulbAlternate {
+  0%, 100% {
+    opacity: var(--bulb-min, 0.22);
+    transform: scale(0.82);
+  }
+  32%, 56% {
+    opacity: var(--bulb-max, 0.96);
+    transform: scale(1.14);
+  }
+}
+
+@keyframes festiveBulbSparkle {
+  0%, 100% {
+    opacity: var(--bulb-min, 0.24);
+    transform: scale(0.8);
+  }
+  12% {
+    opacity: var(--bulb-max, 1);
+    transform: scale(1.28);
+  }
+  26% {
+    opacity: var(--bulb-mid, 0.46);
+    transform: scale(0.92);
+  }
+  60% {
+    opacity: var(--bulb-min, 0.24);
+    transform: scale(0.82);
+  }
+  72% {
+    opacity: var(--bulb-max, 0.94);
+    transform: scale(1.15);
+  }
+}
+
+@keyframes festiveBulbPulse {
+  0%, 100% {
+    opacity: var(--bulb-min, 0.34);
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: var(--bulb-max, 0.96);
+    transform: scale(1.14);
+  }
+}
+
 .festive-bulb-twinkle {
   transform-box: fill-box;
   transform-origin: center;
-  animation: festiveBulbTwinkle var(--twinkle-dur, 4.8s) ease-in-out var(--twinkle-delay, 0s) infinite;
+  animation: festiveBulbTwinkle calc(var(--twinkle-dur, 4.8s) * var(--lights-speed, 1)) ease-in-out calc(var(--twinkle-delay, 0s) * var(--lights-speed, 1)) infinite;
+}
+
+.festive-bulb-wave {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveBulbWave calc(2.4s * var(--lights-speed, 1)) ease-in-out calc(var(--bulb-index, 0) * 0.14s * var(--lights-speed, 1)) infinite;
+}
+
+.festive-bulb-alternating {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveBulbAlternate calc(2.2s * var(--lights-speed, 1)) ease-in-out calc(var(--alt-phase, 0) * -1.1s * var(--lights-speed, 1)) infinite;
+}
+
+.festive-bulb-sparkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveBulbSparkle calc(var(--sparkle-dur, 3.1s) * var(--lights-speed, 1)) ease-in-out calc(var(--sparkle-delay, 0s) * var(--lights-speed, 1)) infinite;
+}
+
+.festive-bulb-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: festiveBulbPulse calc(3s * var(--lights-speed, 1)) ease-in-out infinite;
+}
+
+.festive-bulb-steady {
+  opacity: var(--bulb-max, 0.88);
+  transform: scale(1);
 }
 
 @keyframes poetryNebulaDriftA {
@@ -631,6 +720,10 @@ html.dark .prose-quote-marker:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .festive-bulb-twinkle,
+  .festive-bulb-wave,
+  .festive-bulb-alternating,
+  .festive-bulb-sparkle,
+  .festive-bulb-pulse,
   .poetry-nebula-primary,
   .poetry-nebula-secondary,
   .heart-bloom-pop,

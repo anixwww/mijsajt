@@ -1,34 +1,19 @@
-import { ArrowDown, ArrowUp, ExternalLink, Headphones, ListMusic, Loader2, MoreHorizontal, Play, Radio, Search, Trash2 } from 'lucide-react';
+import { ExternalLink, Headphones, Heart, ListMusic, Loader2, MoreHorizontal, Music, Play, Search, Trash2 } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { useCatalogStore } from '../../store/useCatalogStore.ts';
-import {
-  RADIO_STATIONS,
-  type RadioDailyPlaylist,
-  type RadioStationId,
-  type RadioTrack,
-} from '../../types.ts';
-import {
-  deleteRadioTrackFromFirestore,
-  reorderRadioTracksInFirestore,
-  saveRadioTracksToFirestore,
-} from '../../utils/radioFirestore.ts';
-import { selectRadioStationRepertoire } from '../../utils/radioRepertoire.ts';
-import { useRadioDailyDateKey } from '../../utils/radioSelectors.ts';
+import type { RadioTrack } from '../../types.ts';
+import { deleteRadioTrackFromFirestore, saveRadioTracksToFirestore } from '../../utils/radioFirestore.ts';
+import { sortUnifiedRadioTracks } from '../../utils/radioSelectors.ts';
 import { STUDIO_INPUT_CLASS, type GetAuthHeadersFn } from './studioShared.ts';
 
 interface StudioRadioTabProps {
   radioTracks: RadioTrack[];
   setRadioTracks: (tracks: RadioTrack[]) => void;
-  radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
-  onRadioDailyPlaylistsChange?: (
-    playlists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>
-  ) => void;
   getAuthHeaders: GetAuthHeadersFn;
   setFeedback: (msg: string | null) => void;
   onRadioTracksChanged?: (
     tracks: RadioTrack[],
-    activateTrackId?: string | null,
-    station?: RadioStationId
+    activateTrackId?: string | null
   ) => void;
   onCatalogUpdated: () => void;
 }
@@ -38,6 +23,8 @@ interface ExtractedPlaylistPreview {
   tracks: RadioTrack[];
   selectedIds: string[];
 }
+
+type StudioSongSort = 'newest' | 'likes' | 'least_played';
 
 function mergeTrackLists(current: RadioTrack[], added: RadioTrack[]): RadioTrack[] {
   const byId = new Map<string, RadioTrack>();
@@ -49,17 +36,11 @@ function mergeTrackLists(current: RadioTrack[], added: RadioTrack[]): RadioTrack
 export function StudioRadioTab({
   radioTracks,
   setRadioTracks,
-  radioDailyPlaylists,
-  onRadioDailyPlaylistsChange,
   getAuthHeaders,
   setFeedback,
   onRadioTracksChanged,
   onCatalogUpdated,
 }: StudioRadioTabProps) {
-  const dailyDateKey = useRadioDailyDateKey();
-  const catalogDailyPlaylists = useCatalogStore((s) => s.catalog?.radioDailyPlaylists);
-  const effectiveDailyPlaylists = radioDailyPlaylists ?? catalogDailyPlaylists;
-  const [selectedStation, setSelectedStation] = useState<RadioStationId>('indie');
   const [radioUrlDraft, setRadioUrlDraft] = useState('');
   const [radioImporting, setRadioImporting] = useState(false);
   const [extractingPlaylist, setExtractingPlaylist] = useState(false);
@@ -67,76 +48,24 @@ export function StudioRadioTab({
   const [deletingTrackId, setDeletingTrackId] = useState<string | null>(null);
   const [openTrackMenuId, setOpenTrackMenuId] = useState<string | null>(null);
   const [confirmDeleteTrackId, setConfirmDeleteTrackId] = useState<string | null>(null);
-  const [showAllWaves, setShowAllWaves] = useState(false);
-  const [rotationFilter, setRotationFilter] = useState<'all' | 'in_rotation' | 'off_rotation'>('all');
-  const [sortByLeastPlayed, setSortByLeastPlayed] = useState(false);
+  const [sortMode, setSortMode] = useState<StudioSongSort>('newest');
   const [searchQuery, setSearchQuery] = useState('');
-
-  const stationCounts = useMemo(() => {
-    let indie = 0;
-    let electronic = 0;
-    for (const track of radioTracks) {
-      if ((track.station || 'indie') === 'electronic') electronic += 1;
-      else indie += 1;
-    }
-    return { indie, electronic };
-  }, [radioTracks]);
-
-  const stationTracks = useMemo(
-    () => radioTracks.filter((t) => (t.station || 'indie') === selectedStation),
-    [radioTracks, selectedStation]
-  );
-
-  const indieRepertoire = useMemo(
-    () =>
-      selectRadioStationRepertoire(
-        radioTracks,
-        'indie',
-        dailyDateKey,
-        effectiveDailyPlaylists?.indie
-      ),
-    [radioTracks, dailyDateKey, effectiveDailyPlaylists?.indie]
-  );
-  const electronicRepertoire = useMemo(
-    () =>
-      selectRadioStationRepertoire(
-        radioTracks,
-        'electronic',
-        dailyDateKey,
-        effectiveDailyPlaylists?.electronic
-      ),
-    [radioTracks, dailyDateKey, effectiveDailyPlaylists?.electronic]
-  );
-
-  const stationRepertoire =
-    selectedStation === 'electronic' ? electronicRepertoire : indieRepertoire;
-
-  const baseDisplayedTracks = useMemo(
-    () => (showAllWaves ? radioTracks : stationTracks),
-    [showAllWaves, radioTracks, stationTracks]
-  );
 
   const filteredDisplayedTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = baseDisplayedTracks.filter((track) => {
-      const rep = (track.station || 'indie') === 'electronic' ? electronicRepertoire : indieRepertoire;
-      const inRotation = rep.bucketById.has(track.id);
-      if (rotationFilter === 'in_rotation' && !inRotation) return false;
-      if (rotationFilter === 'off_rotation' && inRotation) return false;
-      if (q) {
-        const hay = `${track.title} ${track.artist}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    const sorted =
+      sortMode === 'least_played'
+        ? [...radioTracks].sort((a, b) => (a.playsCount ?? 0) - (b.playsCount ?? 0))
+        : sortUnifiedRadioTracks(radioTracks, sortMode);
+
+    if (!q) return sorted;
+    return sorted.filter((track) => {
+      const hay = `${track.title} ${track.artist}`.toLowerCase();
+      return hay.includes(q);
     });
-    if (!sortByLeastPlayed) return list;
-    return [...list].sort((a, b) => (a.playsCount ?? 0) - (b.playsCount ?? 0));
-  }, [baseDisplayedTracks, electronicRepertoire, indieRepertoire, rotationFilter, searchQuery, sortByLeastPlayed]);
+  }, [radioTracks, searchQuery, sortMode]);
 
-  const activeStationLabel =
-    RADIO_STATIONS.find((s) => s.id === selectedStation)?.label ?? 'Інді';
-
-  const submitUrlsToStation = async (payloadBody: { url?: string; urls?: string[] }) => {
+  const submitUrlsToList = async (payloadBody: { url?: string; urls?: string[] }) => {
     if (radioImporting) return;
     setRadioImporting(true);
     setFeedback(null);
@@ -146,7 +75,7 @@ export function StudioRadioTab({
       const res = await fetch('/api/author/radio/tracks', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ ...payloadBody, station: selectedStation }),
+        body: JSON.stringify(payloadBody),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -155,10 +84,9 @@ export function StudioRadioTab({
         playlistTitle?: string | null;
         activatedTrackId?: string | null;
         radioTracks?: RadioTrack[];
-        radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
       };
       if (!res.ok) {
-        setFeedback(data.error || 'Не вдалося додати трек або плейлист із SoundCloud.');
+        setFeedback(data.error || 'Не вдалося додати пісню або плейлист із SoundCloud.');
         return;
       }
 
@@ -178,10 +106,7 @@ export function StudioRadioTab({
         }
       }
 
-      if (data.radioDailyPlaylists) {
-        onRadioDailyPlaylistsChange?.(data.radioDailyPlaylists);
-        useCatalogStore.getState().setRadioTracksInCatalog(mergedTracks, data.radioDailyPlaylists);
-      }
+      useCatalogStore.getState().setRadioTracksInCatalog(mergedTracks);
 
       setRadioTracks(mergedTracks);
       setRadioUrlDraft('');
@@ -191,18 +116,18 @@ export function StudioRadioTab({
       if (playlistTitle) {
         setFeedback(
           added.length > 0
-            ? `Витягнуто та додано ${added.length} пісень із плейлиста «${playlistTitle}» у хвилю «${activeStationLabel}».`
-            : `Усі пісні з плейлиста «${playlistTitle}» уже є у хвилі «${activeStationLabel}».`
+            ? `Витягнуто та додано ${added.length} пісень із плейлиста «${playlistTitle}» до списку.`
+            : `Усі пісні з плейлиста «${playlistTitle}» уже є у списку.`
         );
       } else if (added.length > 1) {
-        setFeedback(`Додано ${added.length} пісень у хвилю «${activeStationLabel}» та збережено в базі.`);
+        setFeedback(`Додано ${added.length} пісень до списку та збережено в базі.`);
       } else if (added.length === 1) {
-        setFeedback(`«${added[0].title}» додано до хвилі «${activeStationLabel}» та збережено в базі.`);
+        setFeedback(`«${added[0].title}» додано до списку та збережено в базі.`);
       } else {
-        setFeedback(`Обрані треки уже є у хвилі «${activeStationLabel}».`);
+        setFeedback('Обрані пісні уже є у списку.');
       }
 
-      onRadioTracksChanged?.(mergedTracks, data.activatedTrackId || null, selectedStation);
+      onRadioTracksChanged?.(mergedTracks, data.activatedTrackId || null);
       onCatalogUpdated();
     } catch {
       setFeedback('Помилка мережі під час імпорту треку SoundCloud.');
@@ -215,7 +140,7 @@ export function StudioRadioTab({
     e.preventDefault();
     const trimmed = radioUrlDraft.trim();
     if (!trimmed || radioImporting) return;
-    await submitUrlsToStation({ url: trimmed });
+    await submitUrlsToList({ url: trimmed });
   };
 
   const handleExtractPlaylistPreview = async () => {
@@ -234,7 +159,7 @@ export function StudioRadioTab({
       const res = await fetch('/api/author/radio/resolve-playlist', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ url: firstLine, station: selectedStation }),
+        body: JSON.stringify({ url: firstLine }),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -254,7 +179,7 @@ export function StudioRadioTab({
       });
       setFeedback(
         data.playlistTitle
-          ? `Знайдено ${data.tracks.length} пісень у плейлисті «${data.playlistTitle}». Оберіть потрібні та додайте в хвилю.`
+          ? `Знайдено ${data.tracks.length} пісень у плейлисті «${data.playlistTitle}». Оберіть потрібні та додайте до списку.`
           : `Знайдено ${data.tracks.length} трек за посиланням.`
       );
     } catch {
@@ -297,54 +222,7 @@ export function StudioRadioTab({
       setFeedback('Оберіть принаймні одну пісню зі списку.');
       return;
     }
-    await submitUrlsToStation({ urls: selectedUrls });
-  };
-
-  const handleReorder = async (idx: number, delta: -1 | 1) => {
-    const target = idx + delta;
-    if (target < 0 || target >= stationTracks.length) return;
-    const reorderedStation = [...stationTracks];
-    const [moved] = reorderedStation.splice(idx, 1);
-    reorderedStation.splice(target, 0, moved);
-
-    const otherTracks = radioTracks.filter((t) => (t.station || 'indie') !== selectedStation);
-    const nextAll = [...reorderedStation, ...otherTracks].map((t, i) => ({ ...t, order: i }));
-
-    setRadioTracks(nextAll);
-    onRadioTracksChanged?.(nextAll);
-
-    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-    if (headers) {
-      await fetch('/api/author/radio/tracks/reorder', {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({
-          orderedIds: reorderedStation.map((t) => t.id),
-          station: selectedStation,
-        }),
-      })
-        .then(async (res) => {
-          if (!res.ok) return;
-          const body = (await res.json().catch(() => null)) as {
-            radioTracks?: RadioTrack[];
-            radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
-          } | null;
-          if (body?.radioDailyPlaylists) {
-            onRadioDailyPlaylistsChange?.(body.radioDailyPlaylists);
-            useCatalogStore
-              .getState()
-              .setRadioTracksInCatalog(body.radioTracks ?? nextAll, body.radioDailyPlaylists);
-          }
-        })
-        .catch(() => {});
-    }
-
-    try {
-      await reorderRadioTracksInFirestore(nextAll);
-    } catch {
-      // Structured Firestore error already logged
-    }
-    onCatalogUpdated();
+    await submitUrlsToList({ urls: selectedUrls });
   };
 
   const handleDelete = async (trackId: string) => {
@@ -368,14 +246,8 @@ export function StudioRadioTab({
               if (!res.ok) return false;
               const body = (await res.json().catch(() => null)) as {
                 radioTracks?: RadioTrack[];
-                radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
               } | null;
-              if (body?.radioDailyPlaylists) {
-                onRadioDailyPlaylistsChange?.(body.radioDailyPlaylists);
-                useCatalogStore
-                  .getState()
-                  .setRadioTracksInCatalog(body.radioTracks ?? nextAll, body.radioDailyPlaylists);
-              }
+              useCatalogStore.getState().setRadioTracksInCatalog(body?.radioTracks ?? nextAll);
               return true;
             })
             .catch(() => false)
@@ -389,9 +261,9 @@ export function StudioRadioTab({
       ]);
 
       if (serverOk || firestoreOk) {
-        setFeedback('Трек видалено.');
+        setFeedback('Пісню видалено зі списку.');
       } else {
-        setFeedback('Не вдалося видалити трек із бази.');
+        setFeedback('Не вдалося видалити пісню з бази.');
       }
       onCatalogUpdated();
     } finally {
@@ -401,63 +273,12 @@ export function StudioRadioTab({
 
   return (
     <div className="max-w-3xl space-y-6">
-      {/* Wave / Station Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Хвилі радіостанції"
-          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-paper-sand dark:bg-night-panel"
-        >
-          {RADIO_STATIONS.map((station) => {
-            const active = selectedStation === station.id;
-            const count = stationCounts[station.id];
-            return (
-              <button
-                key={station.id}
-                type="button"
-                role="tab"
-                aria-selected={!showAllWaves && active}
-                onClick={() => {
-                  setShowAllWaves(false);
-                  setSelectedStation(station.id);
-                }}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-                  !showAllWaves && active
-                    ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream-soft shadow-xs'
-                    : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream-soft'
-                }`}
-              >
-                <span>{station.label}</span>
-                <span className="font-mono text-xs opacity-75 tabular-nums">{count}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={showAllWaves}
-            onClick={() => setShowAllWaves(true)}
-            className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-              showAllWaves
-                ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream-soft shadow-xs'
-                : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream-soft'
-            }`}
-          >
-            <span>Усі пісні</span>
-            <span className="font-mono text-xs opacity-75 tabular-nums">{radioTracks.length}</span>
-          </button>
-        </div>
-      </div>
-
-      <form
-        onSubmit={handleImport}
-        className="pb-6 space-y-3"
-      >
+      <form onSubmit={handleImport} className="pb-6 space-y-3">
         <label
           htmlFor="studio-radio-url"
           className="block text-xs font-semibold text-ink dark:text-cream-soft"
         >
-          Додати пісні або цілий плейлист у хвилю «{activeStationLabel}» (посилання SoundCloud, по одному на рядок)
+          Додати пісні або цілий плейлист до списку (посилання SoundCloud, по одному на рядок)
         </label>
         <textarea
           id="studio-radio-url"
@@ -471,7 +292,7 @@ export function StudioRadioTab({
         />
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <span className="text-xs text-ink-muted dark:text-sandstone">
-            Можна вставити посилання на плейлист (/sets/...) — сайт сам витягне всі пісні.
+            Нові пісні зʼявляються у загальному списку на головній та на сторінці «Усі».
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -493,7 +314,7 @@ export function StudioRadioTab({
               className="btn-editorial-primary whitespace-nowrap shrink-0"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
-              <span>{radioImporting ? 'Зберігаємо...' : `Додати у «${activeStationLabel}»`}</span>
+              <span>{radioImporting ? 'Зберігаємо...' : 'Додати до списку'}</span>
             </button>
           </div>
         </div>
@@ -509,7 +330,7 @@ export function StudioRadioTab({
                   ({playlistPreview.selectedIds.length} / {playlistPreview.tracks.length})
                 </p>
                 <p className="text-xs text-ink-muted dark:text-sandstone">
-                  Позначте треки, які хочете додати до хвилі «{activeStationLabel}».
+                  Позначте пісні, які хочете додати до списку.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -601,78 +422,47 @@ export function StudioRadioTab({
         )}
       </form>
 
-      {baseDisplayedTracks.length === 0 ? (
+      {radioTracks.length === 0 ? (
         <div className="py-12 text-center space-y-2 bg-paper dark:bg-night-card rounded-xl">
-          <Radio className="w-7 h-7 text-ink-muted dark:text-sandstone mx-auto" strokeWidth={1.5} />
+          <Music className="w-7 h-7 text-ink-muted dark:text-sandstone mx-auto" strokeWidth={1.5} />
           <p className="text-sm font-medium text-ink dark:text-cream-soft">
-            {showAllWaves
-              ? 'На радіостанції поки немає пісень'
-              : `У хвилі «${activeStationLabel}» поки немає треків`}
+            У списку поки немає пісень
           </p>
           <p className="text-xs text-ink-muted dark:text-sandstone">
-            Вставте посилання на пісню або плейлист SoundCloud вище, щоб додати їх до цієї хвилі.
+            Вставте посилання на пісню або плейлист SoundCloud вище, щоб додати їх на сайт.
           </p>
         </div>
       ) : (
         <div className="rounded-xl bg-paper dark:bg-night-card overflow-visible">
           <div className="px-4 py-3 text-xs text-ink-muted dark:text-sandstone border-b border-black/[0.06] dark:border-white/[0.06] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              {showAllWaves ? (
-                <span>
-                  Усі треки обох хвиль: <strong>{radioTracks.length}</strong> (в ефірі{' '}
-                  <strong>
-                    {indieRepertoire.repertoireTracks.length + electronicRepertoire.repertoireTracks.length}
-                  </strong>
-                  )
-                </span>
-              ) : (
-                <span>
-                  В активному ефірі: <strong>{stationRepertoire.repertoireTracks.length}</strong> треків (щоденний плейлист із БД, формується раз на добу)
-                </span>
-              )}
-              {!showAllWaves && (
-                <span className="font-mono tabular-nums">
-                  Поріг Топ-10: {stationRepertoire.tenthTopLikesThreshold} лайк.
-                </span>
-              )}
+              <span>
+                Усього пісень у списку: <strong>{radioTracks.length}</strong>
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-paper-sand/80 dark:bg-night-panel">
-                  {(
-                    [
-                      { id: 'all', label: 'Усі' },
-                      { id: 'in_rotation', label: 'У ротації' },
-                      { id: 'off_rotation', label: 'Поза ротацією' },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setRotationFilter(item.id)}
-                      className={`min-h-[40px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        rotationFilter === item.id
-                          ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream-soft shadow-xs'
-                          : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream-soft'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSortByLeastPlayed((prev) => !prev)}
-                  className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    sortByLeastPlayed
-                      ? 'bg-pine/15 text-pine dark:bg-emerald-500/20 dark:text-emerald-300'
-                      : 'bg-paper-sand/80 dark:bg-night-panel text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream-soft'
-                  }`}
-                >
-                  <Headphones className="w-3.5 h-3.5" />
-                  <span>Мін. прослуховувань</span>
-                </button>
+              <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-paper-sand/80 dark:bg-night-panel">
+                {(
+                  [
+                    { id: 'newest', label: 'За новизною' },
+                    { id: 'likes', label: 'За вподобайками' },
+                    { id: 'least_played', label: 'Мін. прослуховувань' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setSortMode(item.id)}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      sortMode === item.id
+                        ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream-soft shadow-xs'
+                        : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream-soft'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
 
               <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-xs">
@@ -690,22 +480,12 @@ export function StudioRadioTab({
 
           {filteredDisplayedTracks.length === 0 ? (
             <p className="px-4 py-8 text-center text-xs text-ink-muted dark:text-sandstone">
-              За обраними фільтрами пісень не знайдено.
+              За пошуковим запитом пісень не знайдено.
             </p>
           ) : (
             filteredDisplayedTracks.map((track, idx) => {
-              const trackStation: RadioStationId =
-                (track.station || 'indie') === 'electronic' ? 'electronic' : 'indie';
-              const rep =
-                trackStation === 'electronic' ? electronicRepertoire : indieRepertoire;
-              const bucket = rep.bucketById.get(track.id) ?? null;
               const likesCount = track.likesCount ?? 0;
               const playsCount = track.playsCount ?? 0;
-              const stationTitle =
-                RADIO_STATIONS.find((s) => s.id === trackStation)?.label ?? 'Інді';
-              const stationIdx = showAllWaves
-                ? -1
-                : stationTracks.findIndex((t) => t.id === track.id);
               const isMenuOpen = openTrackMenuId === track.id;
               const isConfirmingDelete = confirmDeleteTrackId === track.id;
 
@@ -722,26 +502,13 @@ export function StudioRadioTab({
                       <p className="text-sm font-medium text-ink dark:text-cream-soft truncate">
                         {track.title}
                       </p>
-                      {showAllWaves && (
-                        <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-paper-sand dark:bg-night-elevated text-ink-muted dark:text-parchment shrink-0">
-                          {stationTitle}
-                        </span>
-                      )}
-                      {bucket === 'top_liked' && (
-                        <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-rose-500/12 text-rose-700 dark:text-rose-300 shrink-0">
-                          Топ-10 ({likesCount})
-                        </span>
-                      )}
-                      {(bucket === 'least_played' || bucket === 'newest' || bucket === 'random') && (
-                        <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-pine/12 text-pine dark:bg-emerald-500/15 dark:text-emerald-300 shrink-0">
-                          У ротації ({likesCount})
-                        </span>
-                      )}
-                      {bucket === null && (
-                        <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-black/[0.06] dark:bg-white/[0.08] text-ink-muted dark:text-sandstone shrink-0">
-                          Поза ефіром ({likesCount})
-                        </span>
-                      )}
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-mono tabular-nums bg-rose-500/12 text-rose-700 dark:text-rose-300 shrink-0"
+                        title="Кількість вподобань"
+                      >
+                        <Heart className="w-3 h-3 fill-current opacity-85" />
+                        <span>{likesCount}</span>
+                      </span>
                       <span
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-mono tabular-nums bg-black/[0.04] dark:bg-white/[0.06] text-ink-muted dark:text-parchment shrink-0"
                         title="Кількість прослуховувань"
@@ -766,28 +533,6 @@ export function StudioRadioTab({
                     >
                       <ExternalLink className="w-4 h-4" />
                     </a>
-                    {!showAllWaves && stationIdx >= 0 && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={stationIdx === 0}
-                          onClick={() => handleReorder(stationIdx, -1)}
-                          aria-label="Підняти вище"
-                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-ink-muted dark:text-sandstone hover:bg-paper-warm dark:hover:bg-night-elevated disabled:opacity-30 cursor-pointer shrink-0"
-                        >
-                          <ArrowUp className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={stationIdx === stationTracks.length - 1}
-                          onClick={() => handleReorder(stationIdx, 1)}
-                          aria-label="Опустити нижче"
-                          className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-ink-muted dark:text-sandstone hover:bg-paper-warm dark:hover:bg-night-elevated disabled:opacity-30 cursor-pointer shrink-0"
-                        >
-                          <ArrowDown className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
 
                     <button
                       type="button"
@@ -796,7 +541,7 @@ export function StudioRadioTab({
                         setOpenTrackMenuId((prev) => (prev === track.id ? null : track.id));
                         setConfirmDeleteTrackId(null);
                       }}
-                      aria-label={`Дії для треку ${track.title}`}
+                      aria-label={`Дії для пісні ${track.title}`}
                       className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-cream-soft hover:bg-paper-warm dark:hover:bg-night-elevated cursor-pointer shrink-0 disabled:opacity-40"
                     >
                       {deletingTrackId === track.id ? (
@@ -815,12 +560,12 @@ export function StudioRadioTab({
                             className="w-full min-h-[40px] px-3 py-2 rounded-lg text-left text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 inline-flex items-center gap-2 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Видалити трек</span>
+                            <span>Видалити пісню</span>
                           </button>
                         ) : (
                           <div className="p-2 space-y-2">
                             <p className="text-xs text-ink dark:text-cream-soft">
-                              Видалити «{track.title}» з ротації та бази?
+                              Видалити «{track.title}» зі списку та бази?
                             </p>
                             <div className="flex items-center gap-2">
                               <button

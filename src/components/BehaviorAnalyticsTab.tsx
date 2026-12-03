@@ -84,7 +84,7 @@ function sectionTitleLabel(section: string): string {
     case 'store':
       return 'Крамниця';
     case 'radio':
-      return 'Радіо';
+      return 'Пісні';
     default:
       return section;
   }

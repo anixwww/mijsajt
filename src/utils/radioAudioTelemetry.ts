@@ -1,5 +1,3 @@
-import type { RadioStationId } from '../types.ts';
-
 export const EQUALIZER_BAND_COUNT = 9;
 
 export const IDLE_EQUALIZER_LEVELS: readonly number[] = [
@@ -9,7 +7,6 @@ export const IDLE_EQUALIZER_LEVELS: readonly number[] = [
 interface RadioTelemetryState {
   isPlaying: boolean;
   trackId: string | null;
-  trackStation: RadioStationId;
   durationMs: number;
   positionMs: number;
   relativePosition: number;
@@ -24,7 +21,6 @@ interface RadioTelemetryState {
 const state: RadioTelemetryState = {
   isPlaying: false,
   trackId: null,
-  trackStation: 'indie',
   durationMs: 0,
   positionMs: 0,
   relativePosition: 0,
@@ -69,16 +65,15 @@ function getSampleAt(samples: number[], index: number): number {
 
 /**
  * Estimates musical tempo (BPM) from SoundCloud waveform amplitude peaks and duration,
- * falling back to station-appropriate rhythmic cadence when metadata is still arriving.
+ * falling back to balanced rhythmic cadence when metadata is still arriving.
  */
 function estimateWaveformTempoBpm(
   samples: number[],
   durationMs: number,
-  station: RadioStationId,
   trackId: string
 ): number {
-  const baseMin = station === 'electronic' ? 116 : 86;
-  const baseMax = station === 'electronic' ? 138 : 118;
+  const baseMin = 92;
+  const baseMax = 130;
   const fallbackBpm = baseMin + hashTrackId(trackId) * (baseMax - baseMin);
 
   if (samples.length < 24 || durationMs < 15000) {
@@ -116,7 +111,7 @@ function estimateWaveformTempoBpm(
 function getEffectiveTempoBpm(): number {
   const trackId = state.trackId;
   if (!trackId) {
-    return state.trackStation === 'electronic' ? 126 : 102;
+    return 108;
   }
   const cached = state.tempoBpmByTrackId.get(trackId);
   if (cached) return cached;
@@ -126,7 +121,6 @@ function getEffectiveTempoBpm(): number {
     const bpm = estimateWaveformTempoBpm(
       samples,
       state.durationMs,
-      state.trackStation,
       trackId
     );
     if (state.durationMs > 0) {
@@ -135,9 +129,7 @@ function getEffectiveTempoBpm(): number {
     return bpm;
   }
 
-  const baseMin = state.trackStation === 'electronic' ? 118 : 88;
-  const span = state.trackStation === 'electronic' ? 20 : 28;
-  return Math.round(baseMin + hashTrackId(trackId) * span);
+  return Math.round(92 + hashTrackId(trackId) * 34);
 }
 
 function getEffectiveVolumeFactor(): number {
@@ -164,7 +156,6 @@ export function getLiveRadioProgress(nowPerfMs?: number): number {
 export function updateRadioTelemetryPlayback(patch: {
   isPlaying?: boolean;
   trackId?: string | null;
-  trackStation?: RadioStationId;
   durationMs?: number;
   positionMs?: number;
   relativePosition?: number;
@@ -181,9 +172,6 @@ export function updateRadioTelemetryPlayback(patch: {
         state.playbackStartedPerfMs = now;
       }
     }
-  }
-  if (patch.trackStation) {
-    state.trackStation = patch.trackStation;
   }
   if (patch.trackId !== undefined) {
     if (patch.trackId !== state.trackId) {

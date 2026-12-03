@@ -15,7 +15,6 @@ import {
   type ProseSubmissionStatus,
   type ProseTag,
   type ProseTagColor,
-  type RadioStationId,
   type RadioTrack,
   type ReviewItem,
   type SocialLinkItem,
@@ -1553,7 +1552,6 @@ export async function hydrateAuthorizedProseAndRadio(
                   ? data.embedTargetUrl
                   : soundcloudUrl,
               ...(artworkUrl ? { artworkUrl } : {}),
-              station: data.station === 'electronic' ? ('electronic' as RadioStationId) : 'indie',
               order: typeof data.order === 'number' ? data.order : 0,
               addedAt: createdAtStr,
             };
@@ -2089,7 +2087,7 @@ export async function syncDatabaseToFirestore(
             soundcloudUrl: scUrl,
             embedTargetUrl: targetUrl,
             artworkUrl: String(track.artworkUrl || '').slice(0, 500),
-            station: track.station === 'electronic' ? 'electronic' : 'indie',
+            station: 'indie',
             order: Math.min(100000, idx),
             visibility: 'authenticated',
           }),
@@ -2119,7 +2117,7 @@ export async function syncDatabaseToFirestore(
             soundcloudUrl: scUrl,
             embedTargetUrl: targetUrl,
             artworkUrl: String(track.artworkUrl || '').slice(0, 500),
-            station: track.station === 'electronic' ? 'electronic' : 'indie',
+            station: 'indie',
             order: Math.min(100000, idx),
             visibility: 'authenticated',
             createdByUid: adminUid,

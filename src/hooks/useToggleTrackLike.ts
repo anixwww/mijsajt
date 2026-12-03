@@ -6,7 +6,7 @@ import { useUiStore } from '../store/useUiStore.ts';
 import { trackClick } from '../utils/analytics.ts';
 import { resolveClientGuestToken } from '../utils/guestToken.ts';
 import { triggerLikeHapticFeedback } from '../utils/haptics.ts';
-import { isTrackFavorite, resolveTrackFavoriteId } from '../utils/radioRepertoire.ts';
+import { isTrackFavorite, resolveTrackFavoriteId } from '../utils/radioFavorites.ts';
 import { useAllRadioTracks } from '../utils/radioSelectors.ts';
 
 export interface LikeableTrackInput {

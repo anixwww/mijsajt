@@ -1110,7 +1110,7 @@ export function WeeklyMusicBox({
                 className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 z-[75] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-full bg-night-panel/95 text-cream shadow-2xl backdrop-blur-md flex items-center gap-2 text-xs font-medium"
               >
                 <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400 shrink-0" />
-                <span className="truncate">Пісню «{addedToListNotice.title}» додано до «Радіо - Мій список»</span>
+                <span className="truncate">Пісню «{addedToListNotice.title}» додано до «Вподобано»</span>
               </m.div>
             )}
           </AnimatePresence>,

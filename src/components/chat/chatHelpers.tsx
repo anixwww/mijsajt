@@ -5,7 +5,6 @@ import {
   Heart,
   MessageSquare,
   Music,
-  Radio,
   ShoppingBag,
   Sparkles,
   User,
@@ -183,14 +182,14 @@ export function AttachmentBadgeIcon({ type }: { type: ChatAttachmentType }) {
   if (type === 'poem') return <BookOpen className="w-4 h-4 shrink-0 text-amber-300" />;
   if (type === 'prose') return <FileText className="w-4 h-4 shrink-0 text-sky-300" />;
   if (type === 'product') return <ShoppingBag className="w-4 h-4 shrink-0 text-violet-300" />;
-  return <Radio className="w-4 h-4 shrink-0 text-emerald-300" />;
+  return <Music className="w-4 h-4 shrink-0 text-emerald-300" />;
 }
 
 export function getAttachmentTypeLabel(type: ChatAttachmentType): string {
   if (type === 'poem') return 'Вірш';
   if (type === 'prose') return 'Проза';
   if (type === 'product') return 'Крамниця';
-  return 'Радіо';
+  return 'Пісня';
 }
 
 export function SystemNewsIcon({

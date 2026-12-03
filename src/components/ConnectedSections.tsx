@@ -80,7 +80,6 @@ export const RadioSectionConnected = memo(function RadioSectionConnected({
   const isAdmin = useAuthStore((s) => s.isAdmin);
   const setAuthModalOpen = useUiStore((s) => s.setAuthModalOpen);
 
-  const activeStation = useRadioStore((s) => s.activeRadioStation);
   const playbackScope = useRadioStore((s) => s.radioPlaybackScope);
   const isPlaying = useRadioStore((s) => s.radioIsPlaying);
   const isLoadingTrack = useRadioStore((s) => s.radioIsLoadingTrack);
@@ -105,8 +104,6 @@ export const RadioSectionConnected = memo(function RadioSectionConnected({
     <RadioSection
       allTracks={allRadioTracks}
       savedTracks={savedRadioTracks}
-      activeStation={activeStation}
-      onSelectStation={handlers.changeStation}
       playbackScope={playbackScope}
       onChangePlaybackScope={handlers.changePlaybackScope}
       guestUser={guestUser}

@@ -21,7 +21,6 @@ import type {
   SocialLinkItem,
 } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
-import { useRadioStore } from '../store/useRadioStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import { EditorialImage } from './EditorialImage.tsx';
 import type { HeroModalKind } from './HeroActionModals.tsx';
@@ -76,9 +75,6 @@ interface HeroSectionProps {
   onFeedbackRepliesMarkedRead?: () => void;
   isAdmin: boolean;
   getAdminToken: () => Promise<string | null>;
-  isRadioEnabled: boolean;
-  onToggleRadio: () => void;
-  isRadioPlaying?: boolean;
   showcaseNode?: ReactNode;
   renderShowcase?: (quickActionsNode: ReactNode) => ReactNode;
   onOpenLeaderboard: () => void;
@@ -280,9 +276,6 @@ export const HeroSection = memo(function HeroSection({
   onFeedbackRepliesMarkedRead,
   isAdmin,
   getAdminToken,
-  isRadioEnabled,
-  onToggleRadio,
-  isRadioPlaying = false,
   showcaseNode,
   renderShowcase,
   onOpenLeaderboard,
@@ -298,7 +291,6 @@ export const HeroSection = memo(function HeroSection({
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false);
   const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, true>>({});
   const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
-  const radioListenersCount = useRadioStore((s) => s.radioListenersCount);
 
   const galleryPhotos = useMemo(() => {
     const raw = (authorPhotos && authorPhotos.length > 0 ? authorPhotos : [authorPhotoUrl])
@@ -446,9 +438,6 @@ export const HeroSection = memo(function HeroSection({
 
           <Suspense fallback={utilityDropdownFallback}>
             <TopUtilityDropdown
-              isRadioEnabled={isRadioEnabled}
-              onToggleRadio={onToggleRadio}
-              isRadioPlaying={isRadioPlaying}
               guestUser={guestUser}
               getGuestToken={getGuestToken}
               onUserUpdated={onUserUpdated}
@@ -483,6 +472,7 @@ export const HeroSection = memo(function HeroSection({
             isAdmin={isAdmin}
             showChat
             getGuestToken={getGuestToken}
+            getAdminToken={getAdminToken}
             onOpenChat={onOpenChat}
             onOpenLeaderboard={onOpenLeaderboard}
             onOpenRadio={onOpenRadio}
@@ -534,6 +524,7 @@ export const HeroSection = memo(function HeroSection({
                 isAdmin={isAdmin}
                 showChat={false}
                 getGuestToken={getGuestToken}
+                getAdminToken={getAdminToken}
                 onOpenChat={onOpenChat}
                 onOpenLeaderboard={onOpenLeaderboard}
                 onOpenRadio={onOpenRadio}

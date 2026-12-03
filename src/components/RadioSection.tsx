@@ -1,5 +1,6 @@
 import {
   ExternalLink,
+  Filter,
   Headphones,
   Heart,
   ListMusic,
@@ -28,12 +29,9 @@ import {
 import { useOnlineStatus } from '../hooks/useOnlineStatus.ts';
 import { useToggleTrackLike } from '../hooks/useToggleTrackLike.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
-import type { RadioPlaybackScope } from '../store/useRadioStore.ts';
+import { useRadioStore, type RadioPlaybackScope } from '../store/useRadioStore.ts';
 import {
-  RADIO_STATIONS,
   type GuestUser,
-  type RadioDailyPlaylist,
-  type RadioStationId,
   type RadioTrack,
 } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
@@ -42,12 +40,8 @@ import {
   deleteRadioTrackFromFirestore,
   saveRadioTracksToFirestore,
 } from '../utils/radioFirestore.ts';
-import {
-  getAllStationTracksOrdered,
-  getSavedRadioTracks,
-  selectRadioStationRepertoire,
-} from '../utils/radioRepertoire.ts';
-import { useRadioDailyDateKey } from '../utils/radioSelectors.ts';
+import { getSavedRadioTracks } from '../utils/radioFavorites.ts';
+import { sortUnifiedRadioTracks } from '../utils/radioSelectors.ts';
 import { formatDurationMs } from '../utils/soundcloudWidget.ts';
 import { EmptySectionState } from './EmptySectionState.tsx';
 import { HeartBloomIcon } from './HeartBloomIcon.tsx';
@@ -56,8 +50,6 @@ import { LiveRadioEqualizer } from './LiveRadioEqualizer.tsx';
 interface RadioSectionProps {
   allTracks: RadioTrack[];
   savedTracks?: RadioTrack[];
-  activeStation: RadioStationId;
-  onSelectStation: (station: RadioStationId) => void;
   playbackScope?: RadioPlaybackScope;
   onChangePlaybackScope?: (scope: RadioPlaybackScope) => void;
   guestUser: GuestUser | null;
@@ -67,8 +59,7 @@ interface RadioSectionProps {
   onOpenAuthModal: () => void;
   onTracksUpdated: (
     tracks: RadioTrack[],
-    activateTrackId?: string | null,
-    station?: RadioStationId
+    activateTrackId?: string | null
   ) => void;
   currentTrackId: string | null;
   isPlaying: boolean;
@@ -176,9 +167,7 @@ function TrackArtwork({
 export const RadioSection = memo(function RadioSection({
   allTracks,
   savedTracks: savedTracksProp,
-  activeStation,
-  onSelectStation,
-  playbackScope = 'repertoire',
+  playbackScope = 'all',
   onChangePlaybackScope,
   guestUser,
   getGuestToken,
@@ -207,13 +196,7 @@ export const RadioSection = memo(function RadioSection({
   const [browseTab, setBrowseTab] = useState<'stream' | 'saved'>(
     playbackScope === 'saved' ? 'saved' : 'stream'
   );
-  const [waveViewMode, setWaveViewMode] = useState<'repertoire' | 'wave'>(
-    playbackScope === 'wave' ? 'wave' : 'repertoire'
-  );
   const [searchQuery, setSearchQuery] = useState('');
-  const [adminRotationFilter, setAdminRotationFilter] = useState<
-    'all' | 'in_rotation' | 'off_rotation'
-  >('all');
   const [urlInput, setUrlInput] = useState('');
   const [importing, setImporting] = useState(false);
   const [adminMessage, setAdminMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
@@ -226,83 +209,26 @@ export const RadioSection = memo(function RadioSection({
     phase: 'idle' | 'like' | 'unlike';
   }>({ key: 0, phase: 'idle' });
 
+  const listSort = useRadioStore((s) => s.radioListSort);
+  const setListSort = useRadioStore((s) => s.setRadioListSort);
+
   const { likingTrackId, isTrackLiked, getTrackBloomState, toggleTrackLike } =
     useToggleTrackLike(getGuestToken);
 
   const isOnline = useOnlineStatus();
   const isAuthorized = Boolean(guestUser);
-  const dailyDateKey = useRadioDailyDateKey();
-  const serverDailyPlaylists = useCatalogStore((s) => s.catalog?.radioDailyPlaylists);
 
   useEffect(() => {
-    if (playbackScope === 'wave') {
-      setWaveViewMode('wave');
-    } else if (playbackScope === 'repertoire') {
-      setWaveViewMode('repertoire');
-    }
     if (playbackScope === 'saved') {
       setBrowseTab('saved');
-    } else if (playbackScope === 'repertoire' || playbackScope === 'wave') {
+    } else if (playbackScope === 'all') {
       setBrowseTab('stream');
     }
   }, [playbackScope]);
 
-  const indieRepertoireResult = useMemo(
-    () =>
-      selectRadioStationRepertoire(
-        allTracks,
-        'indie',
-        dailyDateKey,
-        serverDailyPlaylists?.indie
-      ),
-    [allTracks, dailyDateKey, serverDailyPlaylists?.indie]
-  );
-  const electronicRepertoireResult = useMemo(
-    () =>
-      selectRadioStationRepertoire(
-        allTracks,
-        'electronic',
-        dailyDateKey,
-        serverDailyPlaylists?.electronic
-      ),
-    [allTracks, dailyDateKey, serverDailyPlaylists?.electronic]
-  );
-
-  const indieAllTracks = useMemo(
-    () =>
-      getAllStationTracksOrdered(
-        allTracks,
-        'indie',
-        dailyDateKey,
-        serverDailyPlaylists?.indie
-      ),
-    [allTracks, dailyDateKey, serverDailyPlaylists?.indie]
-  );
-  const electronicAllTracks = useMemo(
-    () =>
-      getAllStationTracksOrdered(
-        allTracks,
-        'electronic',
-        dailyDateKey,
-        serverDailyPlaylists?.electronic
-      ),
-    [allTracks, dailyDateKey, serverDailyPlaylists?.electronic]
-  );
-
-  const stationCounts = useMemo(
-    () => ({
-      indie: indieAllTracks.length,
-      electronic: electronicAllTracks.length,
-    }),
-    [indieAllTracks.length, electronicAllTracks.length]
-  );
-
-  const activeWaveRepertoire =
-    activeStation === 'electronic' ? electronicRepertoireResult : indieRepertoireResult;
-  const repertoireTracks = activeWaveRepertoire.repertoireTracks;
-  const stationAllTracks = useMemo(
-    () => (activeStation === 'electronic' ? electronicAllTracks : indieAllTracks),
-    [activeStation, indieAllTracks, electronicAllTracks]
+  const unifiedTracks = useMemo(
+    () => sortUnifiedRadioTracks(allTracks, listSort),
+    [allTracks, listSort]
   );
 
   const localSavedTracks = useMemo(
@@ -311,32 +237,11 @@ export const RadioSection = memo(function RadioSection({
   );
   const savedTracks = savedTracksProp ?? localSavedTracks;
 
-  const activeStationLabel =
-    RADIO_STATIONS.find((s) => s.id === activeStation)?.label ?? 'Інді';
-
-  const getTrackTopRank = useMemo(() => {
-    const rankById = new Map<string, number>();
-    for (const stationId of ['indie', 'electronic'] as const) {
-      const stationList = allTracks
-        .filter((t) => (t.station === 'electronic' ? 'electronic' : 'indie') === stationId)
-        .sort((a, b) => {
-          const likesDiff = Number(b.likesCount || 0) - Number(a.likesCount || 0);
-          if (likesDiff !== 0) return likesDiff;
-          return (a.order ?? 0) - (b.order ?? 0);
-        });
-      stationList.slice(0, 10).forEach((t, idx) => {
-        rankById.set(t.id, idx + 1);
-      });
-    }
-    return (trackId: string) => rankById.get(trackId) ?? null;
-  }, [allTracks]);
-
   // Active playback queue & current playing track (always synced with RadioEngine)
   const activePlaybackList = useMemo(() => {
     if (playbackScope === 'saved' && savedTracks.length > 0) return savedTracks;
-    if (playbackScope === 'wave' && stationAllTracks.length > 0) return stationAllTracks;
-    return repertoireTracks.length > 0 ? repertoireTracks : stationAllTracks;
-  }, [playbackScope, savedTracks, stationAllTracks, repertoireTracks]);
+    return unifiedTracks;
+  }, [playbackScope, savedTracks, unifiedTracks]);
 
   const currentIndex = useMemo(() => {
     if (activePlaybackList.length === 0) return -1;
@@ -349,48 +254,22 @@ export const RadioSection = memo(function RadioSection({
       const inPlayback = activePlaybackList.find((t) => t.id === currentTrackId);
       if (inPlayback) return inPlayback;
       const inAll = allTracks.find((t) => t.id === currentTrackId);
-      if (inAll && (playbackScope === 'saved' || (inAll.station || 'indie') === activeStation)) {
-        return inAll;
-      }
+      if (inAll) return inAll;
     }
     return currentIndex >= 0 ? activePlaybackList[currentIndex] : null;
-  }, [allTracks, activePlaybackList, currentTrackId, playbackScope, activeStation, currentIndex]);
-
-  const activeTrackStationLabel = activeTrack
-    ? RADIO_STATIONS.find((s) => s.id === (activeTrack.station || 'indie'))?.label ?? 'Інді'
-    : activeStationLabel;
+  }, [allTracks, activePlaybackList, currentTrackId, currentIndex]);
 
   const activeScopeDescriptor =
-    playbackScope === 'saved'
-      ? 'Мій список'
-      : playbackScope === 'wave'
-        ? `${activeTrackStationLabel} · Уся хвиля`
-        : `${activeTrackStationLabel} · Ротація дня`;
+    playbackScope === 'saved' ? 'Мій список' : 'Усі пісні';
 
   const displayedStreamTracks = useMemo(() => {
-    const base = waveViewMode === 'repertoire' ? repertoireTracks : stationAllTracks;
     const q = searchQuery.trim().toLowerCase();
-    return base.filter((track) => {
-      const bucket = activeWaveRepertoire.bucketById.get(track.id) ?? null;
-      if (isAdmin && waveViewMode === 'wave') {
-        if (adminRotationFilter === 'in_rotation' && bucket === null) return false;
-        if (adminRotationFilter === 'off_rotation' && bucket !== null) return false;
-      }
-      if (q) {
-        const hay = `${track.title} ${track.artist}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    if (!q) return unifiedTracks;
+    return unifiedTracks.filter((track) => {
+      const hay = `${track.title} ${track.artist}`.toLowerCase();
+      return hay.includes(q);
     });
-  }, [
-    waveViewMode,
-    repertoireTracks,
-    stationAllTracks,
-    searchQuery,
-    isAdmin,
-    adminRotationFilter,
-    activeWaveRepertoire.bucketById,
-  ]);
+  }, [unifiedTracks, searchQuery]);
 
   const displayedSavedTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -435,7 +314,7 @@ export const RadioSection = memo(function RadioSection({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ url: trimmed, station: activeStation }),
+        body: JSON.stringify({ url: trimmed }),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -443,7 +322,6 @@ export const RadioSection = memo(function RadioSection({
         playlistTitle?: string | null;
         activatedTrackId?: string | null;
         radioTracks?: RadioTrack[];
-        radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
       };
       if (!res.ok) {
         setAdminMessage({
@@ -469,14 +347,9 @@ export const RadioSection = memo(function RadioSection({
         }
       }
 
-      if (data.radioDailyPlaylists) {
-        useCatalogStore.getState().setRadioTracksInCatalog(mergedTracks, data.radioDailyPlaylists);
-      }
+      useCatalogStore.getState().setRadioTracksInCatalog(mergedTracks);
 
-      const activateId =
-        data.activatedTrackId ||
-        mergedTracks.find((t) => (t.station || 'indie') === activeStation)?.id ||
-        null;
+      const activateId = data.activatedTrackId || added[0]?.id || null;
       setUrlInput('');
       const addedCount = added.length;
       const playlistTitle = typeof data.playlistTitle === 'string' ? data.playlistTitle.trim() : '';
@@ -484,18 +357,18 @@ export const RadioSection = memo(function RadioSection({
         type: 'ok',
         text: playlistTitle
           ? addedCount > 0
-            ? `Імпортовано ${addedCount} пісень із плейлиста «${playlistTitle}» у хвилю «${activeStationLabel}».`
-            : `Усі пісні з плейлиста «${playlistTitle}» вже є у хвилі «${activeStationLabel}».`
+            ? `Імпортовано ${addedCount} пісень із плейлиста «${playlistTitle}» до списку.`
+            : `Усі пісні з плейлиста «${playlistTitle}» вже є у списку.`
           : addedCount > 1
-            ? `Додано ${addedCount} треків у хвилю «${activeStationLabel}».`
+            ? `Додано ${addedCount} пісень до списку.`
             : addedCount === 1
-              ? `«${added[0]?.title}» додано у хвилю «${activeStationLabel}».`
-              : `Трек уже у хвилі «${activeStationLabel}» — перемкнено етер на нього.`,
+              ? `«${added[0]?.title}» додано до списку.`
+              : 'Пісня вже є у списку — перемкнено відтворення на неї.',
       });
       setBrowseTab('stream');
-      onTracksUpdated(mergedTracks, activateId, activeStation);
+      onTracksUpdated(mergedTracks, activateId);
     } catch {
-      setAdminMessage({ type: 'err', text: 'Помилка мережі під час додавання треку.' });
+      setAdminMessage({ type: 'err', text: 'Помилка мережі під час додавання пісні.' });
     } finally {
       setImporting(false);
     }
@@ -522,7 +395,7 @@ export const RadioSection = memo(function RadioSection({
     const nextAll = allTracks
       .filter((t) => t.id !== track.id)
       .map((t, i) => ({ ...t, order: i }));
-    onTracksUpdated(nextAll, undefined, activeStation);
+    onTracksUpdated(nextAll);
 
     try {
       const serverDeletePromise = getAdminToken()
@@ -535,13 +408,8 @@ export const RadioSection = memo(function RadioSection({
           if (!res.ok) return false;
           const body = (await res.json().catch(() => null)) as {
             radioTracks?: RadioTrack[];
-            radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
           } | null;
-          if (body?.radioDailyPlaylists) {
-            useCatalogStore
-              .getState()
-              .setRadioTracksInCatalog(body.radioTracks ?? nextAll, body.radioDailyPlaylists);
-          }
+          useCatalogStore.getState().setRadioTracksInCatalog(body?.radioTracks ?? nextAll);
           return true;
         })
         .catch(() => false);
@@ -553,12 +421,12 @@ export const RadioSection = memo(function RadioSection({
       ]);
 
       if (!serverOk && !firestoreOk) {
-        onTracksUpdated(prevAll, undefined, activeStation);
-        setAdminMessage({ type: 'err', text: 'Не вдалося видалити трек із бази.' });
+        onTracksUpdated(prevAll);
+        setAdminMessage({ type: 'err', text: 'Не вдалося видалити пісню з бази.' });
       } else {
         setAdminMessage({
           type: 'ok',
-          text: `Трек «${track.title}» видалено з ротації та бази.`,
+          text: `Пісню «${track.title}» видалено зі списку та бази.`,
         });
       }
     } finally {
@@ -566,11 +434,13 @@ export const RadioSection = memo(function RadioSection({
     }
   };
 
-  const handleSelectWave = (stationId: RadioStationId) => {
-    trackClick(`radio:wave:${stationId}`, `Хвиля: ${stationId}`, 'action');
+  const handleSelectAllSongsTab = () => {
+    trackClick('radio:open_all_songs', 'Пісні: Усі', 'action');
     setBrowseTab('stream');
     setSearchQuery('');
-    onSelectStation(stationId);
+    if (playbackScope === 'saved') {
+      onChangePlaybackScope?.('all');
+    }
   };
 
   const handleOpenSavedTab = () => {
@@ -580,10 +450,9 @@ export const RadioSection = memo(function RadioSection({
       setSavedTabBloom((prev) => ({ key: prev.key + 1, phase: 'like' }));
       setBrowseTab('saved');
       setSearchQuery('');
-      trackClick('radio:open_saved_list', 'Радіо: Мій список', 'action');
+      trackClick('radio:open_saved_list', 'Пісні: Вподобано', 'action');
     } else {
-      setBrowseTab('stream');
-      setSearchQuery('');
+      handleSelectAllSongsTab();
     }
   };
 
@@ -594,11 +463,11 @@ export const RadioSection = memo(function RadioSection({
           id="radio-section-heading"
           className="text-3xl sm:text-4xl font-semibold tracking-tight text-ink dark:text-cream"
         >
-          Радіо
+          Пісні
         </h1>
         <div className="rounded-2xl bg-[var(--surface-card)] p-8 sm:p-10 text-center space-y-4">
           <p className="text-sm sm:text-base text-ink-muted dark:text-parchment max-w-md mx-auto leading-relaxed">
-            Безперервний етер із двома хвилями — «Інді» та «Електроніка» — і власним списком збережених треків.
+            Повний список пісень, доданих автором, і ваш особистий список вподобаних треків.
           </p>
           <button
             type="button"
@@ -614,51 +483,39 @@ export const RadioSection = memo(function RadioSection({
 
   return (
     <section aria-labelledby="radio-section-heading" className="space-y-6">
-      {/* Header & Wave / Saved Switcher */}
+      {/* Header & All / Saved Switcher */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="space-y-1">
           <h1
             id="radio-section-heading"
             className="text-3xl sm:text-4xl font-semibold tracking-tight text-ink dark:text-cream"
           >
-            Радіо
+            Пісні
           </h1>
         </div>
 
         <div
           role="tablist"
-          aria-label="Хвилі радіо та збережені треки"
+          aria-label="Список пісень та вподобані треки"
           className="inline-flex items-center gap-1 p-1 rounded-xl bg-paper-sand dark:bg-night-panel self-start md:self-auto overflow-x-auto max-w-full"
         >
-          {RADIO_STATIONS.map((station) => {
-            const isBrowsingThisWave = browseTab === 'stream' && activeStation === station.id;
-            const isAudioOnThisWave =
-              isPlaying &&
-              playbackScope !== 'saved' &&
-              (activeTrack?.station || activeStation) === station.id;
-            const count = stationCounts[station.id];
-
-            return (
-              <button
-                key={station.id}
-                type="button"
-                role="tab"
-                aria-selected={isBrowsingThisWave}
-                onClick={() => handleSelectWave(station.id)}
-                className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-2 ${
-                  isBrowsingThisWave
-                    ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream shadow-xs'
-                    : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
-                }`}
-              >
-                {isAudioOnThisWave && (
-                  <LiveRadioEqualizer isPlaying={true} tone="muted" size="sm" />
-                )}
-                <span>{station.label}</span>
-                <span className="font-mono text-[11px] opacity-65 tabular-nums">{count}</span>
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={browseTab === 'stream'}
+            onClick={handleSelectAllSongsTab}
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-2 ${
+              browseTab === 'stream'
+                ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream shadow-xs'
+                : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
+            }`}
+          >
+            {isPlaying && playbackScope !== 'saved' && (
+              <LiveRadioEqualizer isPlaying={true} tone="muted" size="sm" />
+            )}
+            <span>Усі</span>
+            <span className="font-mono text-[11px] opacity-65 tabular-nums">{allTracks.length}</span>
+          </button>
 
           <span
             aria-hidden="true"
@@ -700,13 +557,13 @@ export const RadioSection = memo(function RadioSection({
         >
           <WifiOff className="w-4 h-4 text-pine dark:text-silver shrink-0" />
           <span>
-            Для потокового радіо SoundCloud потрібне підключення до інтернету.
+            Для прослуховування пісень із SoundCloud потрібне підключення до інтернету.
           </span>
         </div>
       )}
 
       {/* Now-Playing Acoustic Deck */}
-      {stationAllTracks.length === 0 && savedTracks.length === 0 && !isAdmin ? (
+      {allTracks.length === 0 && savedTracks.length === 0 && !isAdmin ? (
         <EmptySectionState />
       ) : activeTrack ? (
         <m.div
@@ -730,7 +587,7 @@ export const RadioSection = memo(function RadioSection({
                     {isLoadingTrack && !isPlaying
                       ? 'Завантаження'
                       : isPlaying
-                        ? 'В ефірі'
+                        ? 'Грає'
                         : 'Пауза'}
                   </span>
                 </span>
@@ -807,7 +664,7 @@ export const RadioSection = memo(function RadioSection({
               <button
                 type="button"
                 onClick={() => {
-                  trackClick('radio:prev_track', 'Радіо: Попередній трек', 'action');
+                  trackClick('radio:prev_track', 'Пісні: Попередній трек', 'action');
                   onPrevTrack();
                 }}
                 disabled={activePlaybackList.length === 0}
@@ -823,7 +680,7 @@ export const RadioSection = memo(function RadioSection({
                 onClick={() => {
                   trackClick(
                     isPlaying ? 'radio:pause_stream' : 'radio:play_stream',
-                    isPlaying ? 'Радіо: Пауза' : 'Радіо: Слухати',
+                    isPlaying ? 'Пісні: Пауза' : 'Пісні: Слухати',
                     'action'
                   );
                   onTogglePlay();
@@ -833,7 +690,7 @@ export const RadioSection = memo(function RadioSection({
                     ? 'Скасувати завантаження'
                     : isPlaying
                       ? 'Пауза'
-                      : 'Слухати етер'
+                      : 'Слухати пісню'
                 }
                 className={`inline-flex items-center justify-center gap-2 h-11 px-5 rounded-full text-xs sm:text-sm font-semibold transition-all active:scale-[0.96] cursor-pointer whitespace-nowrap shrink-0 ${
                   isPlaying
@@ -862,7 +719,7 @@ export const RadioSection = memo(function RadioSection({
               <button
                 type="button"
                 onClick={() => {
-                  trackClick('radio:next_track', 'Радіо: Наступний трек', 'action');
+                  trackClick('radio:next_track', 'Пісні: Наступний трек', 'action');
                   onNextTrack();
                 }}
                 disabled={activePlaybackList.length <= 1}
@@ -888,7 +745,7 @@ export const RadioSection = memo(function RadioSection({
                         ? `Прибрати «${activeTrack.title}» зі збережених`
                         : `Зберегти «${activeTrack.title}»`
                     }
-                    title={activeLiked ? 'У вашому списку' : 'Зберегти трек (підняти в Топ-10)'}
+                    title={activeLiked ? 'У вашому списку' : 'Додати до вподобаних'}
                     className={`relative overflow-visible inline-flex items-center justify-center gap-2 h-11 px-4 rounded-full text-xs font-mono tabular-nums transition-all active:scale-[0.96] cursor-pointer whitespace-nowrap shrink-0 ${
                       activeLiked
                         ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
@@ -982,7 +839,7 @@ export const RadioSection = memo(function RadioSection({
             htmlFor="radio-soundcloud-import"
             className="block text-xs font-medium text-ink-muted dark:text-parchment"
           >
-            Додати трек або плейлист SoundCloud у хвилю «{activeStationLabel}»
+            Додати пісню або плейлист SoundCloud до списку
           </label>
           <div className="flex flex-col sm:flex-row gap-2.5">
             <textarea
@@ -1008,7 +865,7 @@ export const RadioSection = memo(function RadioSection({
               ) : (
                 <>
                   <Plus className="w-4 h-4" />
-                  <span>Додати у «{activeStationLabel}»</span>
+                  <span>Додати</span>
                 </>
               )}
             </button>
@@ -1028,83 +885,69 @@ export const RadioSection = memo(function RadioSection({
         </form>
       )}
 
-      {/* Wave Queue / Archive Panel */}
-      {browseTab === 'stream' && stationAllTracks.length === 0 && (
+      {/* Unified Song List */}
+      {browseTab === 'stream' && allTracks.length === 0 && (
         <div className="rounded-2xl bg-[var(--surface-card)] px-6 py-12 text-center space-y-2">
           <Music2
             className="w-7 h-7 text-ink-subtle dark:text-sandstone mx-auto"
             strokeWidth={1.6}
           />
           <p className="text-sm font-medium text-ink dark:text-cream">
-            У хвилі «{activeStationLabel}» поки немає треків
+            У списку поки немає пісень
           </p>
           <p className="text-xs text-ink-muted dark:text-sandstone">
-            Перемкніться на іншу хвилю або відкрийте «Мій список».
+            Коли автор додасть композиції, вони з’являться тут.
           </p>
         </div>
       )}
 
-      {browseTab === 'stream' && stationAllTracks.length > 0 && (
+      {browseTab === 'stream' && allTracks.length > 0 && (
         <div className="rounded-2xl bg-[var(--surface-card)] overflow-hidden">
           <div className="px-4 py-3.5 border-b border-black/[0.06] dark:border-white/[0.06] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div
-                role="tablist"
-                aria-label="Режим перегляду хвилі"
+                role="group"
+                aria-label="Сортування списку пісень"
                 className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-paper-sand/80 dark:bg-night-panel"
               >
+                <span className="pl-2 pr-1 text-ink-muted dark:text-parchment/70 inline-flex items-center gap-1.5 text-xs">
+                  <Filter className="w-3.5 h-3.5 text-pine dark:text-silver" />
+                  <span className="font-medium hidden sm:inline">Фільтр:</span>
+                </span>
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={waveViewMode === 'repertoire'}
-                  onClick={() => {
-                    setWaveViewMode('repertoire');
-                    if (playbackScope !== 'saved') {
-                      onChangePlaybackScope?.('repertoire');
-                    }
-                  }}
+                  onClick={() => setListSort('newest')}
+                  aria-pressed={listSort === 'newest'}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-                    waveViewMode === 'repertoire'
+                    listSort === 'newest'
                       ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream shadow-xs'
                       : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
                   }`}
                 >
-                  <span>Ротація дня</span>
-                  <span className="font-mono text-[11px] opacity-65 tabular-nums">
-                    {repertoireTracks.length}
-                  </span>
+                  <span>По новизні</span>
                 </button>
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={waveViewMode === 'wave'}
-                  onClick={() => {
-                    setWaveViewMode('wave');
-                    if (playbackScope !== 'saved') {
-                      onChangePlaybackScope?.('wave');
-                    }
-                  }}
+                  onClick={() => setListSort('likes')}
+                  aria-pressed={listSort === 'likes'}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
-                    waveViewMode === 'wave'
+                    listSort === 'likes'
                       ? 'bg-white dark:bg-night-elevated text-ink dark:text-cream shadow-xs'
                       : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
                   }`}
                 >
-                  <span>Уся хвиля</span>
-                  <span className="font-mono text-[11px] opacity-65 tabular-nums">
-                    {stationAllTracks.length}
-                  </span>
+                  <span>За популярністю (лайки)</span>
                 </button>
               </div>
 
-              {stationAllTracks.length > 8 && (
+              {allTracks.length > 6 && (
                 <div className="relative flex-1 min-w-[180px] sm:max-w-xs">
                   <Search className="w-3.5 h-3.5 text-ink-subtle dark:text-sandstone absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Пошук треку або виконавця..."
+                    placeholder="Пошук пісні або виконавця..."
                     className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-paper-warm dark:bg-night-panel text-xs text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-sandstone/70 focus:outline-none"
                   />
                 </div>
@@ -1113,60 +956,32 @@ export const RadioSection = memo(function RadioSection({
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted dark:text-sandstone">
               <span>
-                {waveViewMode === 'repertoire'
-                  ? 'Щоденний етер оновлюється раз на добу з урахуванням вподобань, прослуховувань і давності відтворення.'
-                  : `Повний каталог хвилі «${activeStationLabel}».`}
+                {searchQuery.trim()
+                  ? `Знайдено: ${displayedStreamTracks.length} з ${allTracks.length}`
+                  : listSort === 'newest'
+                    ? `Список пісень за новизною додавання (${allTracks.length})`
+                    : `Список пісень за кількістю вподобань (${allTracks.length})`}
               </span>
-
-              {isAdmin && waveViewMode === 'wave' && (
-                <div className="flex items-center gap-1">
-                  {(
-                    [
-                      { id: 'all', label: 'Усі' },
-                      { id: 'in_rotation', label: 'У ротації' },
-                      { id: 'off_rotation', label: 'Поза ротацією' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setAdminRotationFilter(opt.id)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        adminRotationFilter === opt.id
-                          ? 'bg-black/[0.08] dark:bg-white/[0.14] text-ink dark:text-white'
-                          : 'text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
 
           {displayedStreamTracks.length === 0 ? (
             <div className="px-4 py-10 text-center space-y-2">
               <p className="text-xs sm:text-sm text-ink-muted dark:text-sandstone">
-                За обраним фільтром треків не знайдено.
+                За вашим запитом пісень не знайдено.
               </p>
               <button
                 type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setAdminRotationFilter('all');
-                }}
+                onClick={() => setSearchQuery('')}
                 className="text-xs font-medium text-pine dark:text-silver underline hover:opacity-80 cursor-pointer"
               >
-                Скинути фільтр
+                Скинути пошук
               </button>
             </div>
           ) : (
             <div className="divide-y divide-black/[0.04] dark:divide-white/[0.04]">
               {displayedStreamTracks.map((track, idx) => {
                 const isCurrent = track.id === activeTrack?.id;
-                const bucket = activeWaveRepertoire.bucketById.get(track.id) ?? null;
-                const topRank = bucket === 'top_liked' ? getTrackTopRank(track.id) : null;
                 const href = getSafeExternalSoundCloudUrl(track.soundcloudUrl);
                 const rowLiked = isTrackLiked(track);
                 const rowBloom = getTrackBloomState(track);
@@ -1182,7 +997,7 @@ export const RadioSection = memo(function RadioSection({
                   >
                     <button
                       type="button"
-                      onClick={() => onSelectTrack?.(track.id, true, waveViewMode)}
+                      onClick={() => onSelectTrack?.(track.id, true, 'all')}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer py-0.5"
                     >
                       <span
@@ -1212,28 +1027,6 @@ export const RadioSection = memo(function RadioSection({
                         </div>
                         <p className="text-xs text-ink-muted dark:text-sandstone truncate mt-0.5">
                           <span>{track.artist}</span>
-                          {bucket === 'top_liked' && (
-                            <>
-                              <span className="mx-1.5 opacity-50">·</span>
-                              <span className="text-rose-600 dark:text-rose-300 font-medium">
-                                {topRank ? `Топ-${topRank}` : 'Топ-10'}
-                              </span>
-                            </>
-                          )}
-                          {(bucket === 'least_played' || bucket === 'random' || bucket === 'newest') && (
-                            <>
-                              <span className="mx-1.5 opacity-50">·</span>
-                              <span className="text-pine dark:text-emerald-300/90 font-medium">
-                                У ротації
-                              </span>
-                            </>
-                          )}
-                          {bucket === null && (
-                            <>
-                              <span className="mx-1.5 opacity-50">·</span>
-                              <span className="opacity-70">Архів</span>
-                            </>
-                          )}
                           {isAdmin && (
                             <>
                               <span className="mx-1.5 opacity-50">·</span>
@@ -1261,7 +1054,7 @@ export const RadioSection = memo(function RadioSection({
                           ? `Прибрати «${track.title}» зі збережених`
                           : `Зберегти «${track.title}»`
                       }
-                      title={rowLiked ? 'У вашому списку' : 'Зберегти трек (підняти в Топ-10)'}
+                      title={rowLiked ? 'У вашому списку' : 'Додати до вподобаних'}
                       className={`relative overflow-visible inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-lg font-mono text-xs tabular-nums transition-colors cursor-pointer shrink-0 ${
                         rowLiked
                           ? 'text-rose-600 dark:text-rose-400 bg-rose-500/12 hover:bg-rose-500/20'
@@ -1298,7 +1091,7 @@ export const RadioSection = memo(function RadioSection({
                         disabled={deletingTrackId === track.id}
                         onClick={() => void handleDeleteTrack(track)}
                         aria-label={`Видалити «${track.title}»`}
-                        title="Видалити трек"
+                        title="Видалити пісню"
                         className="p-2 rounded-lg text-rose-700 dark:text-rose-400 hover:bg-rose-700/10 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
                       >
                         {deletingTrackId === track.id ? (
@@ -1368,24 +1161,21 @@ export const RadioSection = memo(function RadioSection({
                   Ваш список збережених треків поки порожній
                 </p>
                 <p className="text-xs text-ink-muted dark:text-sandstone max-w-sm mx-auto">
-                  Натискайте серце біля будь-якої пісні в етері, віршах або добірках — вона одразу з’явиться тут.
+                  Натискайте серце біля будь-якої пісні у списку, віршах або добірках — вона одразу з’явиться тут.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setBrowseTab('stream');
-                  setSearchQuery('');
-                }}
+                onClick={handleSelectAllSongsTab}
                 className="btn-editorial-secondary px-4 py-2 text-xs"
               >
-                Перейти до ефіру
+                Перейти до всіх пісень
               </button>
             </div>
           ) : displayedSavedTracks.length === 0 ? (
             <div className="px-4 py-10 text-center space-y-2">
               <p className="text-xs sm:text-sm text-ink-muted dark:text-sandstone">
-                У збереженому списку не знайдено треків за вашим запитом.
+                У збереженому списку не знайдено пісень за вашим запитом.
               </p>
               <button
                 type="button"
@@ -1400,8 +1190,6 @@ export const RadioSection = memo(function RadioSection({
               {displayedSavedTracks.map((track, idx) => {
                 const isCurrent = track.id === activeTrack?.id;
                 const href = getSafeExternalSoundCloudUrl(track.soundcloudUrl);
-                const stationLabel =
-                  RADIO_STATIONS.find((s) => s.id === (track.station || 'indie'))?.label ?? 'Інді';
                 const savedLiked = isTrackLiked(track);
                 const savedBloom = getTrackBloomState(track);
 
@@ -1445,7 +1233,8 @@ export const RadioSection = memo(function RadioSection({
                           )}
                         </div>
                         <p className="text-xs text-ink-muted dark:text-sandstone truncate mt-0.5">
-                          {track.artist} · {track.sourceLabel || stationLabel}
+                          {track.artist}
+                          {track.sourceLabel ? ` · ${track.sourceLabel}` : ''}
                         </p>
                       </div>
                     </button>

@@ -16,7 +16,6 @@ import {
   warmOfflineMediaCache,
 } from '../utils/offlineCache.ts';
 import { syncNewSectionCounts } from '../utils/newItemsTracker.ts';
-import { useRadioDailyDateKey } from '../utils/radioSelectors.ts';
 import {
   loadBlogSection,
   loadPoetrySection,
@@ -45,14 +44,8 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
   const catalogMePromiseRef = useRef<Promise<void> | null>(null);
   const catalogMutationVersionRef = useRef(0);
   const lastCatalogFetchAtRef = useRef(0);
-  const lastRolloverFetchDateKeyRef = useRef<string | null>(null);
   const homeShellRef = useRef<HomePayload | null>(homeShell);
   homeShellRef.current = homeShell;
-  const liveRadioDateKey = useRadioDailyDateKey();
-  const catalogDailyDateKey =
-    catalog?.radioDailyPlaylists?.indie?.dateKey ??
-    catalog?.radioDailyPlaylists?.electronic?.dateKey ??
-    null;
 
   const markCatalogMutated = useCallback(() => {
     catalogMutationVersionRef.current += 1;
@@ -371,13 +364,6 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
       void fetchCatalog();
     }
   }, [guestUid, fetchCatalog, fetchCatalogMe, setCatalogMe]);
-
-  useEffect(() => {
-    if (!catalogDailyDateKey || catalogDailyDateKey === liveRadioDateKey) return;
-    if (lastRolloverFetchDateKeyRef.current === liveRadioDateKey) return;
-    lastRolloverFetchDateKeyRef.current = liveRadioDateKey;
-    void fetchCatalog();
-  }, [catalogDailyDateKey, liveRadioDateKey, fetchCatalog]);
 
   useEffect(() => {
     if (initialSection === 'home') {

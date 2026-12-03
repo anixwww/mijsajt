@@ -182,9 +182,9 @@ export function updateDocumentSeoMetadata(
     pageDesc =
       'БДК (Будда дивиться кіно) Андрія Даньківа: рецензії на фільми, розбори режисерських рішень, кінороздуми та саундтреки стрічок.';
   } else if (activeSection === 'radio') {
-    pageTitle = 'Радіостанція — Музичний ефір | Андрій Даньків';
+    pageTitle = 'Пісні — Музичний список | Андрій Даньків';
     pageDesc =
-      'Авторська радіостанція Андрія Даньківа: послідовний ефір композицій із SoundCloud у безперервному колі.';
+      'Авторський список пісень Андрія Даньківа із SoundCloud: слухайте за новизною або вподобайками та зберігайте улюблене.';
   } else if (activeSection === 'store' && deepLinkItemId && catalog) {
     const product = catalog.products.find((prod) => prod.id === deepLinkItemId);
     if (product) {

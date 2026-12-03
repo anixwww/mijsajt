@@ -1,4 +1,11 @@
-import { memo, type ReactElement } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  type PointerEvent as ReactPointerEvent,
+  type ReactElement,
+} from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -24,6 +31,7 @@ import {
 import { useRadioStore } from '../../store/useRadioStore.ts';
 import { useUiStore } from '../../store/useUiStore.ts';
 import { doesMessageMentionUser } from '../../utils/chatMentions.ts';
+import { triggerHapticFeedback } from '../../utils/haptics.ts';
 import { playOrToggleChatRadioAttachment } from '../../utils/chatPlayback.ts';
 import { UserRankBadges } from '../UserRankBadges.tsx';
 import {
@@ -118,6 +126,7 @@ export interface ChatMessageRowData {
   onToggleMuteMenu: (id: string) => void;
   onMuteUser: (targetUid: string, displayName: string, minutes: number) => void;
   onReportMessage: (msg: GlobalChatMessage) => void;
+  onLongPress?: (msg: GlobalChatMessage) => void;
   onOpenAttachment?: (attachment: ChatMessageAttachment) => void;
 }
 
@@ -158,6 +167,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   onToggleMuteMenu,
   onMuteUser,
   onReportMessage,
+  onLongPress,
   onOpenAttachment,
 }: {
   msg: GlobalChatMessage;
@@ -196,8 +206,53 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   onToggleMuteMenu: (id: string) => void;
   onMuteUser: (targetUid: string, displayName: string, minutes: number) => void;
   onReportMessage: (msg: GlobalChatMessage) => void;
+  onLongPress?: (msg: GlobalChatMessage) => void;
   onOpenAttachment?: (attachment: ChatMessageAttachment) => void;
 }) {
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  }, []);
+
+  useEffect(() => cancelLongPress, [cancelLongPress]);
+
+  const handlePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!onLongPress) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, textarea')) return;
+
+      cancelLongPress();
+      longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+      longPressTimerRef.current = window.setTimeout(() => {
+        longPressTimerRef.current = null;
+        longPressOriginRef.current = null;
+        triggerHapticFeedback(14);
+        onLongPress(msg);
+      }, 420);
+    },
+    [cancelLongPress, msg, onLongPress]
+  );
+
+  const handlePointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!longPressOriginRef.current || longPressTimerRef.current === null) return;
+      const dx = Math.abs(e.clientX - longPressOriginRef.current.x);
+      const dy = Math.abs(e.clientY - longPressOriginRef.current.y);
+      if (dx > 8 || dy > 8) {
+        cancelLongPress();
+      }
+    },
+    [cancelLongPress]
+  );
+
   const showDateDivider =
     isFirst || (prevMsg ? getDateKey(prevMsg.createdAt) !== getDateKey(msg.createdAt) : false);
   const isGrouped = !isFirst && canGroupMessages(prevMsg, msg);
@@ -273,7 +328,19 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   const messageRowBody = (
     <div
       id={hasFramedCard ? undefined : `chat-msg-${msg.id}`}
-      className={`group relative flex items-start gap-2.5 sm:gap-3 transition-colors ${
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={cancelLongPress}
+      onPointerCancel={cancelLongPress}
+      onContextMenu={(e) => {
+        if (!onLongPress) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, a, input, textarea')) return;
+        e.preventDefault();
+        triggerHapticFeedback(12);
+        onLongPress(msg);
+      }}
+      className={`group relative flex items-start gap-2.5 sm:gap-3 transition-colors select-text ${
         hasFramedCard
           ? `px-3 py-2.5 ${innerSurfaceClass}`
           : `${isGrouped ? 'px-2.5 sm:px-3 py-1' : 'px-2.5 sm:px-3 pt-2 pb-1.5'} rounded-xl ${
@@ -772,6 +839,7 @@ export function ChatMessageRow({
   onToggleMuteMenu,
   onMuteUser,
   onReportMessage,
+  onLongPress,
   onOpenAttachment,
 }: RowComponentProps<ChatMessageRowData>): ReactElement | null {
   const msg = messages[index];
@@ -815,6 +883,7 @@ export function ChatMessageRow({
         onToggleMuteMenu={onToggleMuteMenu}
         onMuteUser={onMuteUser}
         onReportMessage={onReportMessage}
+        onLongPress={onLongPress}
         onOpenAttachment={onOpenAttachment}
       />
     </div>

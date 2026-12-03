@@ -31,7 +31,6 @@ import { getFirebaseAuth } from './firebase.ts';
 import { useAuthSession } from './hooks/useAuthSession.ts';
 import { useCatalogSync } from './hooks/useCatalogSync.ts';
 import { usePendingPaymentRecovery } from './hooks/usePendingPaymentRecovery.ts';
-import { useRadioListenersSync } from './hooks/useRadioListenersSync.ts';
 import { useUserRealtimeSync } from './hooks/useUserRealtimeSync.ts';
 import { useAuthStore } from './store/useAuthStore.ts';
 import { useCartStore } from './store/useCartStore.ts';
@@ -177,10 +176,7 @@ export default function App() {
   const clearCartStore = useCartStore((s) => s.clearCart);
   const mergeUnlockedStore = useCartStore((s) => s.mergeUnlocked);
 
-  const radioEnabled = useRadioStore((s) => s.radioEnabled);
-  const radioIsPlaying = useRadioStore((s) => s.radioIsPlaying);
   const firestoreWeeklyMusic = useRadioStore((s) => s.firestoreWeeklyMusic);
-  const setRadioEnabled = useRadioStore((s) => s.setRadioEnabled);
 
   const {
     getAdminToken,
@@ -207,7 +203,6 @@ export default function App() {
   });
 
   usePendingPaymentRecovery({ getGuestToken });
-  useRadioListenersSync({ getGuestToken });
 
   const isPoetryImmersed = activeSection === 'poetry' && poetryImmersionMode;
 
@@ -477,7 +472,7 @@ export default function App() {
       setActiveMoment({
         targetKey: 'section:radio',
         momentKey: 'radio',
-        label: 'Розділ: Радіостанція',
+        label: 'Розділ: Пісні',
         category: 'section',
         section: 'radio',
       });
@@ -524,7 +519,7 @@ export default function App() {
         poetry: 'Розділ: Вірші',
         prose: 'Розділ: Проза',
         blog: 'Розділ: БДК (Будда дивиться кіно)',
-        radio: 'Розділ: Радіо',
+        radio: 'Розділ: Пісні',
         store: 'Розділ: Крамниця',
       };
       trackClick(`nav:${section}`, sectionLabels[section], 'section');
@@ -804,30 +799,6 @@ export default function App() {
     setDrawerOpen(true);
   }, [cartProducts.length, setDrawerOpen, setDrawerTab]);
 
-  const handleToggleRadioSetting = useCallback(() => {
-    const next = !radioEnabled;
-    setRadioEnabled(next);
-    trackClick(
-      `settings:radio_${next ? 'on' : 'off'}`,
-      `Налаштування радіо: ${next ? 'Увімкнено' : 'Вимкнено'}`,
-      'action'
-    );
-    if (next) {
-      handleNavigate('radio');
-      return;
-    }
-    useRadioStore.getState().handlers.pauseRadio();
-    useRadioStore.getState().setRadioShowDirectEmbed(false);
-    if (activeSection === 'radio') {
-      setActiveSection('home');
-      setDeepLinkItemId(null);
-      if (window.location.hash !== '') {
-        window.history.pushState(null, '', window.location.pathname);
-      }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  }, [activeSection, handleNavigate, radioEnabled, setActiveSection, setDeepLinkItemId, setRadioEnabled]);
-
   const handleOpenAuthModalStable = useCallback(() => setAuthModalOpen(true), [setAuthModalOpen]);
   const handleSecretAdminTrigger = useCallback(() => {
     if (!isAdmin) {
@@ -852,12 +823,15 @@ export default function App() {
   }, [setDeepLinkMusicSelectionId, setMusicSelectionsOpen]);
   const handleOpenRadioStable = useCallback(() => {
     if (!useAuthStore.getState().guestUser) return;
-    trackClick('header:radio', 'Кнопка радіо', 'section');
+    trackClick('header:radio', 'Кнопка списку пісень', 'section');
+    if (useRadioStore.getState().radioPlaybackScope === 'saved') {
+      useRadioStore.getState().setRadioPlaybackScope('all');
+    }
     handleNavigate('radio');
   }, [handleNavigate]);
   const handleOpenLikedRadioStable = useCallback(() => {
     if (!useAuthStore.getState().guestUser) return;
-    trackClick('header:liked_radio', 'Кнопка вподобаного радіо', 'section');
+    trackClick('header:liked_radio', 'Кнопка вподобаних пісень', 'section');
     useRadioStore.getState().setRadioPlaybackScope('saved');
     handleNavigate('radio');
   }, [handleNavigate]);
@@ -963,9 +937,6 @@ export default function App() {
                   onFeedbackRepliesMarkedRead={markFeedbackRepliesRead}
                   isAdmin={isAdmin}
                   getAdminToken={getAdminToken}
-                  isRadioEnabled={radioEnabled}
-                  onToggleRadio={handleToggleRadioSetting}
-                  isRadioPlaying={Boolean(guestUser && radioIsPlaying)}
                   onOpenLeaderboard={handleOpenLeaderboardStable}
                   onOpenChat={handleOpenChatModal}
                   hasUnreadReply={hasUnreadReply}

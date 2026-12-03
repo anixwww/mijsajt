@@ -518,7 +518,7 @@ export const UserLeaderboardModal = memo(function UserLeaderboardModal({
             <div className="space-y-2.5 sm:space-y-3">
               <div className="px-1">
                 <p className="text-[11px] sm:text-xs text-paper/60">
-                  Топ-10 меценатів та донатерів проєкту:
+                  Топ-20 меценатів та донатерів проєкту:
                 </p>
               </div>
 

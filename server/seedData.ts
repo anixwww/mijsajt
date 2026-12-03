@@ -15,7 +15,6 @@ import {
   type ProseStatus,
   type ProseSubmissionStatus,
   type ProseTag,
-  type RadioDailyPlaylist,
   type RadioTrack,
   type ReviewItem,
   type SiteAnalyticsData,
@@ -347,7 +346,6 @@ export interface SiteDatabase {
   radioTracks: RadioTrack[];
   radioPlayCounts?: Record<string, number>;
   radioLastPlayedAt?: Record<string, string>;
-  radioDailyPlaylists?: Record<string, RadioDailyPlaylist>;
   weeklyMusicSelections: WeeklyMusicSelection[];
   weeklyMusicViews?: Record<string, number>;
   weeklyMusicViewerIds?: Record<string, string[]>;
@@ -355,8 +353,11 @@ export interface SiteDatabase {
   adminNotificationState?: {
     readIds: string[];
     readAllBefore?: string;
+    deletedIds?: string[];
+    deletedAllBefore?: string;
   };
   userReadNotificationIds?: Record<string, string[]>;
+  userDeletedNotificationIds?: Record<string, string[]>;
   analytics: SiteAnalyticsData;
 }
 
@@ -459,12 +460,12 @@ export const INITIAL_DATABASE: SiteDatabase = {
   radioTracks: [],
   radioPlayCounts: {},
   radioLastPlayedAt: {},
-  radioDailyPlaylists: {},
   weeklyMusicSelections: [],
   weeklyMusicViews: {},
   weeklyMusicViewerIds: {},
-  adminNotificationState: { readIds: [] },
+  adminNotificationState: { readIds: [], deletedIds: [] },
   userReadNotificationIds: {},
+  userDeletedNotificationIds: {},
   analytics: {
     totalSessions: 0,
     seenSessionIds: [],

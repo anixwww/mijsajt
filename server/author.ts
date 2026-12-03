@@ -36,7 +36,6 @@ import {
   type ProseTag,
   type ProseTagColor,
   type ProseWork,
-  type RadioStationId,
   type RadioTrack,
   type SocialLinkItem,
   type WeeklyMusicSelection,
@@ -130,8 +129,7 @@ import {
   verifyOrderReceipt,
 } from './payments.ts';
 import {
-  buildRadioDailyPlaylistsMap,
-  buildRadioTracksWithRepertoire,
+  buildRadioTracks,
   enrichBlogPost,
   enrichProseForAuthor,
   enrichWeeklyMusicSelection,
@@ -302,7 +300,7 @@ async function resolveWeeklySoundCloudInputs(
 
   for (const canonical of canonicalInputs) {
     if (isSoundCloudPlaylistUrl(canonical)) {
-      const playlistRes = await resolveSoundCloudPlaylistTracks(canonical, 'indie', 50);
+      const playlistRes = await resolveSoundCloudPlaylistTracks(canonical, 50);
       if (!playlistRes.ok) {
         return { ok: false, error: playlistRes.error };
       }
@@ -325,7 +323,7 @@ async function resolveWeeklySoundCloudInputs(
   for (let i = 0; i < singleUrls.length; i += 8) {
     const batch = singleUrls.slice(i, i + 8);
     const batchResults = await Promise.all(
-      batch.map((trackUrl) => resolveSoundCloudTrackMetadata(trackUrl, 'indie'))
+      batch.map((trackUrl) => resolveSoundCloudTrackMetadata(trackUrl))
     );
     for (const result of batchResults) {
       if (!result.ok) {
@@ -681,8 +679,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       proseTags: db.proseTags,
       blog: db.blog,
       products: db.products,
-      radioTracks: buildRadioTracksWithRepertoire(db, true, null, true),
-      radioDailyPlaylists: buildRadioDailyPlaylistsMap(db),
+      radioTracks: buildRadioTracks(db, true, null, true),
       weeklyMusicSelections: [...(db.weeklyMusicSelections || [])]
         .sort((a, b) =>
           b.periodStart !== a.periodStart
@@ -815,7 +812,6 @@ export function registerAuthorRoutes(app: express.Express): void {
     db.blogViews = {};
     db.radioPlayCounts = {};
     db.radioLastPlayedAt = {};
-    db.radioDailyPlaylists = {};
     db.weeklyMusicViews = {};
     db.weeklyMusicViewerIds = {};
     db.visitorIpHashes = [];
@@ -851,10 +847,12 @@ export function registerAuthorRoutes(app: express.Express): void {
     db.chatMeta = {
       pinnedMessage: null,
       slowModeSeconds: 0,
+      adminOnly: false,
       mutedUsers: {},
     };
-    db.adminNotificationState = { readIds: [] };
+    db.adminNotificationState = { readIds: [], deletedIds: [] };
     db.userReadNotificationIds = {};
+    db.userDeletedNotificationIds = {};
 
     db.guestAccounts = db.guestAccounts
       .filter((acc) => isAdminEmailAddress(acc.email))
@@ -2500,7 +2498,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     }> = [];
 
     for (const rawUrl of uniqueInputs) {
-      const resolved = await resolveSoundCloudTrackMetadata(rawUrl, 'indie');
+      const resolved = await resolveSoundCloudTrackMetadata(rawUrl);
       if (!resolved.ok) {
         res.status(400).json({ error: resolved.error });
         return;
@@ -2700,10 +2698,9 @@ export function registerAuthorRoutes(app: express.Express): void {
     }
   });
 
-  // Preview/extract tracks from a SoundCloud playlist or single track URL for Radio (Admin-only)
+  // Preview/extract tracks from a SoundCloud playlist or single track URL for Songs list (Admin-only)
   app.post('/api/author/radio/resolve-playlist', async (req: Request, res: Response) => {
-    const body = req.body as { url?: unknown; station?: unknown };
-    const station: RadioStationId = body.station === 'electronic' ? 'electronic' : 'indie';
+    const body = req.body as { url?: unknown };
     const rawUrl =
       typeof body.url === 'string' ? body.url.trim().split(/[\r\n]+/)[0]?.trim() || '' : '';
     if (!rawUrl) {
@@ -2721,7 +2718,7 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     const canonical = await resolveSoundCloudShortUrl(normalized);
     if (isSoundCloudPlaylistUrl(canonical)) {
-      const playlistRes = await resolveSoundCloudPlaylistTracks(canonical, station, 100);
+      const playlistRes = await resolveSoundCloudPlaylistTracks(canonical, 100);
       if (!playlistRes.ok) {
         res.status(400).json({ error: playlistRes.error });
         return;
@@ -2736,7 +2733,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       return;
     }
 
-    const resolvedTrack = await resolveSoundCloudTrackMetadata(canonical, station);
+    const resolvedTrack = await resolveSoundCloudTrackMetadata(canonical);
     if (!resolvedTrack.ok) {
       res.status(400).json({ error: resolvedTrack.error });
       return;
@@ -2750,11 +2747,10 @@ export function registerAuthorRoutes(app: express.Express): void {
     });
   });
 
-  // Add one or multiple SoundCloud tracks or full SoundCloud playlists to a radio station (Admin-only)
+  // Add one or multiple SoundCloud tracks or full SoundCloud playlists to the songs list (Admin-only)
   app.post('/api/author/radio/tracks', async (req: Request, res: Response) => {
     const db = ensureDatabase();
-    const body = req.body as { url?: unknown; urls?: unknown; station?: unknown };
-    const station: RadioStationId = body.station === 'electronic' ? 'electronic' : 'indie';
+    const body = req.body as { url?: unknown; urls?: unknown };
     const candidateInputs: string[] = [];
 
     if (typeof body.url === 'string' && body.url.trim()) {
@@ -2778,7 +2774,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     }
 
     if (db.radioTracks.length >= 200) {
-      res.status(400).json({ error: 'Список радіо заповнений (максимум 200 треків).' });
+      res.status(400).json({ error: 'Список пісень заповнений (максимум 200 треків).' });
       return;
     }
 
@@ -2813,7 +2809,6 @@ export function registerAuthorRoutes(app: express.Express): void {
         );
         const playlistRes = await resolveSoundCloudPlaylistTracks(
           canonical,
-          station,
           Math.min(100, remainingCapacity + 25)
         );
         if (!playlistRes.ok) {
@@ -2831,7 +2826,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     for (let i = 0; i < singleTrackUrls.length; i += 8) {
       const batch = singleTrackUrls.slice(i, i + 8);
       const batchResults = await Promise.all(
-        batch.map((trackUrl) => resolveSoundCloudTrackMetadata(trackUrl, station))
+        batch.map((trackUrl) => resolveSoundCloudTrackMetadata(trackUrl))
       );
       for (const result of batchResults) {
         if (!result.ok) {
@@ -2844,9 +2839,7 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     for (const resolvedTrack of resolvedTracksQueue) {
       const existing = db.radioTracks.find(
-        (t) =>
-          (t.station === 'electronic' ? 'electronic' : 'indie') === station &&
-          t.soundcloudUrl.toLowerCase() === resolvedTrack.soundcloudUrl.toLowerCase()
+        (t) => t.soundcloudUrl.toLowerCase() === resolvedTrack.soundcloudUrl.toLowerCase()
       );
       if (existing) {
         skippedDuplicates += 1;
@@ -2869,13 +2862,12 @@ export function registerAuthorRoutes(app: express.Express): void {
         appendSystemNewsMessage(db, {
           systemKind: 'new_song',
           dedupeKey: `new_song:${track.id}`,
-          text: `Нова пісня на радіо: «${track.title}»${artistLabel}`,
+          text: `Нова пісня: «${track.title}»${artistLabel}`,
           attachment: {
             type: 'radio',
             id: track.id,
             title: track.title.slice(0, 160),
-            subtitle: (track.artist || 'Радіо').slice(0, 100),
-            station: track.station === 'electronic' ? 'electronic' : 'indie',
+            subtitle: (track.artist || 'Пісні').slice(0, 100),
           },
         });
       } else if (addedTracks.length > 1) {
@@ -2883,35 +2875,28 @@ export function registerAuthorRoutes(app: express.Express): void {
         appendSystemNewsMessage(db, {
           systemKind: 'new_song',
           dedupeKey: `new_song:${first.id}`,
-          text: `На радіо додано ${addedTracks.length} нових пісень (зокрема «${first.title}»)`,
+          text: `Додано ${addedTracks.length} нових пісень (зокрема «${first.title}»)`,
           attachment: {
             type: 'radio',
             id: first.id,
             title: first.title.slice(0, 160),
-            subtitle: (first.artist || 'Радіо').slice(0, 100),
-            station: first.station === 'electronic' ? 'electronic' : 'indie',
+            subtitle: (first.artist || 'Пісні').slice(0, 100),
           },
         });
       }
     }
 
     res.status(mutated ? 201 : 200).json({
-      station,
       addedTracks,
       skippedDuplicates,
       playlistTitle: lastPlaylistTitle,
       playlistTrackAddedCount,
-      activatedTrackId:
-        activatedTrackId ||
-        db.radioTracks.find((t) => (t.station === 'electronic' ? 'electronic' : 'indie') === station)
-          ?.id ||
-        null,
-      radioTracks: buildRadioTracksWithRepertoire(db, true, null, true),
-      radioDailyPlaylists: buildRadioDailyPlaylistsMap(db),
+      activatedTrackId: activatedTrackId || db.radioTracks[0]?.id || null,
+      radioTracks: buildRadioTracks(db, true, null, true),
     });
   });
 
-  // Sync persisted radio tracks into server cache when hydrated from Firestore (Admin-only)
+  // Sync persisted tracks into server cache when hydrated from Firestore (Admin-only)
   app.put('/api/author/radio/tracks/sync', (req: Request, res: Response) => {
     const db = ensureDatabase();
     const { tracks } = req.body as { tracks?: unknown };
@@ -2949,92 +2934,50 @@ export function registerAuthorRoutes(app: express.Express): void {
         soundcloudUrl,
         embedTargetUrl,
         ...(artworkUrl ? { artworkUrl } : {}),
-        station: item.station === 'electronic' ? 'electronic' : 'indie',
         order: sanitized.length,
         addedAt: typeof item.addedAt === 'string' ? item.addedAt : new Date().toISOString(),
       });
     }
     db.radioTracks = sanitized;
-    const syncedIdSet = new Set(sanitized.map((t) => t.id));
-    if (db.radioDailyPlaylists && typeof db.radioDailyPlaylists === 'object') {
-      for (const playlist of Object.values(db.radioDailyPlaylists)) {
-        if (playlist && Array.isArray(playlist.trackIds)) {
-          playlist.trackIds = playlist.trackIds.filter((tid) => syncedIdSet.has(tid));
-        }
-      }
-    }
     saveDatabase(db, { slices: ['radio'] });
     res.json({
-      radioTracks: buildRadioTracksWithRepertoire(db, true, null, true),
-      radioDailyPlaylists: buildRadioDailyPlaylistsMap(db),
+      radioTracks: buildRadioTracks(db, true, null, true),
     });
   });
 
-  // Reorder SoundCloud tracks in the radio playlist or within a specific station (Admin-only)
+  // Reorder SoundCloud tracks in the unified songs playlist (Admin-only)
   app.put('/api/author/radio/tracks/reorder', (req: Request, res: Response) => {
     const db = ensureDatabase();
-    const { orderedIds, station } = req.body as { orderedIds?: unknown; station?: unknown };
+    const { orderedIds } = req.body as { orderedIds?: unknown };
     if (!Array.isArray(orderedIds)) {
       res.status(400).json({ error: 'Невірний формат списку треків.' });
       return;
     }
     const cleanIds = orderedIds.filter((id): id is string => typeof id === 'string');
-    const targetStation: RadioStationId | null =
-      station === 'indie' || station === 'electronic' ? station : null;
-
-    if (targetStation) {
-      const stationTracks = db.radioTracks.filter(
-        (t) => (t.station === 'electronic' ? 'electronic' : 'indie') === targetStation
-      );
-      const otherTracks = db.radioTracks.filter(
-        (t) => (t.station === 'electronic' ? 'electronic' : 'indie') !== targetStation
-      );
-      const byId = new Map(stationTracks.map((t) => [t.id, t]));
-      const reorderedStation: RadioTrack[] = [];
-      const seen = new Set<string>();
-      for (const id of cleanIds) {
-        const found = byId.get(id);
-        if (found && !seen.has(id)) {
-          reorderedStation.push(found);
-          seen.add(id);
-        }
+    const byId = new Map(db.radioTracks.map((t) => [t.id, t]));
+    const reordered: RadioTrack[] = [];
+    const seen = new Set<string>();
+    for (const id of cleanIds) {
+      const found = byId.get(id);
+      if (found && !seen.has(id)) {
+        reordered.push(found);
+        seen.add(id);
       }
-      for (const track of stationTracks) {
-        if (!seen.has(track.id)) {
-          reorderedStation.push(track);
-        }
-      }
-      db.radioTracks = [...reorderedStation, ...otherTracks].map((t, idx) => ({
-        ...t,
-        order: idx,
-      }));
-    } else {
-      const byId = new Map(db.radioTracks.map((t) => [t.id, t]));
-      const reordered: RadioTrack[] = [];
-      const seen = new Set<string>();
-      for (const id of cleanIds) {
-        const found = byId.get(id);
-        if (found && !seen.has(id)) {
-          reordered.push(found);
-          seen.add(id);
-        }
-      }
-      for (const track of db.radioTracks) {
-        if (!seen.has(track.id)) {
-          reordered.push(track);
-        }
-      }
-      db.radioTracks = reordered.map((t, idx) => ({ ...t, order: idx }));
     }
+    for (const track of db.radioTracks) {
+      if (!seen.has(track.id)) {
+        reordered.push(track);
+      }
+    }
+    db.radioTracks = reordered.map((t, idx) => ({ ...t, order: idx }));
 
     saveDatabase(db, { slices: ['radio'] });
     res.json({
-      radioTracks: buildRadioTracksWithRepertoire(db, true, null, true),
-      radioDailyPlaylists: buildRadioDailyPlaylistsMap(db),
+      radioTracks: buildRadioTracks(db, true, null, true),
     });
   });
 
-  // Remove a track from the radio playlist (Admin-only)
+  // Remove a track from the songs playlist (Admin-only)
   app.delete('/api/author/radio/tracks/:id', async (req: Request, res: Response) => {
     const db = ensureDatabase();
     const { id } = req.params;
@@ -3050,26 +2993,17 @@ export function registerAuthorRoutes(app: express.Express): void {
       if (db.radioLastPlayedAt && Object.prototype.hasOwnProperty.call(db.radioLastPlayedAt, id)) {
         delete db.radioLastPlayedAt[id];
       }
-      if (db.radioDailyPlaylists && typeof db.radioDailyPlaylists === 'object') {
-        for (const playlist of Object.values(db.radioDailyPlaylists)) {
-          if (playlist && Array.isArray(playlist.trackIds)) {
-            playlist.trackIds = playlist.trackIds.filter((tid) => tid !== id);
-          }
-        }
-      }
       saveDatabase(db, { slices: ['radio'] });
     }
 
     const token = extractBearerToken(req);
     const deletedInCloud = token ? await deleteRadioTrackInFirestore(id, token) : false;
-    const enrichedTracks = buildRadioTracksWithRepertoire(db, true, null, true);
-    const dailyPlaylists = buildRadioDailyPlaylistsMap(db);
+    const enrichedTracks = buildRadioTracks(db, true, null, true);
 
     if (!deletedLocally && !deletedInCloud) {
       res.json({
         deletedId: id,
         radioTracks: enrichedTracks,
-        radioDailyPlaylists: dailyPlaylists,
         alreadyAbsent: true,
       });
       return;
@@ -3078,7 +3012,6 @@ export function registerAuthorRoutes(app: express.Express): void {
     res.json({
       deletedId: id,
       radioTracks: enrichedTracks,
-      radioDailyPlaylists: dailyPlaylists,
     });
   });
 
@@ -3498,7 +3431,6 @@ export function registerAuthorRoutes(app: express.Express): void {
         );
         const playlistRes = await resolveSoundCloudPlaylistTracks(
           canonical,
-          'indie',
           Math.min(100, remainingCapacity + 25)
         );
         if (!playlistRes.ok) {
@@ -3515,7 +3447,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     for (let i = 0; i < singleTrackUrls.length; i += 8) {
       const batch = singleTrackUrls.slice(i, i + 8);
       const batchResults = await Promise.all(
-        batch.map((trackUrl) => resolveSoundCloudTrackMetadata(trackUrl, 'indie'))
+        batch.map((trackUrl) => resolveSoundCloudTrackMetadata(trackUrl))
       );
       for (const result of batchResults) {
         if (!result.ok) {
@@ -5082,19 +5014,100 @@ export function registerAuthorRoutes(app: express.Express): void {
     saveDatabase(db, { flushAsync: true, slices: ['meta'] });
     res.json({ ok: true, state: db.adminNotificationState });
   });
+
+  app.post('/api/author/notifications/delete', (req: Request, res: Response) => {
+    if (!verifySameOrigin(req)) {
+      res.status(403).json({ error: 'Запит з іншого домену відхилено.' });
+      return;
+    }
+
+    const db = ensureDatabase();
+    const body = (req.body || {}) as {
+      ids?: unknown;
+      deleteAll?: unknown;
+      upToIso?: unknown;
+    };
+
+    if (!db.adminNotificationState) {
+      db.adminNotificationState = { readIds: [], deletedIds: [] };
+    }
+    const existingReadSet = new Set(
+      Array.isArray(db.adminNotificationState.readIds) ? db.adminNotificationState.readIds : []
+    );
+    const existingDeletedSet = new Set(
+      Array.isArray(db.adminNotificationState.deletedIds) ? db.adminNotificationState.deletedIds : []
+    );
+
+    if (Array.isArray(body.ids)) {
+      for (const rawId of body.ids.slice(0, 200)) {
+        if (typeof rawId === 'string') {
+          const clean = rawId.trim().slice(0, 160);
+          if (clean) {
+            existingDeletedSet.add(clean);
+            existingReadSet.add(clean);
+          }
+        }
+      }
+    }
+
+    if (body.deleteAll === true) {
+      const currentPayload = buildAdminNotificationsPayload(db);
+      for (const item of currentPayload.notifications) {
+        existingDeletedSet.add(item.id);
+        existingReadSet.add(item.id);
+      }
+
+      const explicitIso =
+        typeof body.upToIso === 'string' && Number.isFinite(Date.parse(body.upToIso))
+          ? new Date(Date.parse(body.upToIso)).toISOString()
+          : undefined;
+      const latestItemMs = currentPayload.notifications.reduce((maxMs, item) => {
+        const ms = Date.parse(item.createdAt) || 0;
+        return ms > maxMs ? ms : maxMs;
+      }, 0);
+      const candidateIso =
+        explicitIso || (latestItemMs > 0 ? new Date(latestItemMs).toISOString() : undefined);
+
+      if (candidateIso) {
+        const prevMs = db.adminNotificationState.deletedAllBefore
+          ? Date.parse(db.adminNotificationState.deletedAllBefore)
+          : 0;
+        if (!Number.isFinite(prevMs) || Date.parse(candidateIso) > prevMs) {
+          db.adminNotificationState.deletedAllBefore = candidateIso;
+        }
+      }
+    }
+
+    db.adminNotificationState.readIds = Array.from(existingReadSet).slice(-300);
+    db.adminNotificationState.deletedIds = Array.from(existingDeletedSet).slice(-500);
+    saveDatabase(db, { flushAsync: true, slices: ['meta'] });
+    res.json({ ok: true, state: db.adminNotificationState });
+  });
 }
 
 export function buildAdminNotificationsPayload(
   db: SiteDatabase,
   nowMs = Date.now()
 ): AdminNotificationsResponse {
-  const notifState = db.adminNotificationState || { readIds: [] };
+  const notifState = db.adminNotificationState || { readIds: [], deletedIds: [] };
   const readIdsSet = new Set(Array.isArray(notifState.readIds) ? notifState.readIds : []);
+  const deletedIdsSet = new Set(Array.isArray(notifState.deletedIds) ? notifState.deletedIds : []);
   const readAllBeforeMs =
     notifState.readAllBefore && Number.isFinite(Date.parse(notifState.readAllBefore))
       ? Date.parse(notifState.readAllBefore)
       : 0;
+  const deletedAllBeforeMs =
+    notifState.deletedAllBefore && Number.isFinite(Date.parse(notifState.deletedAllBefore))
+      ? Date.parse(notifState.deletedAllBefore)
+      : 0;
   const legacyOrderCutoffMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+
+  const isItemDeleted = (id: string, createdAt: string): boolean => {
+    if (deletedIdsSet.has(id)) return true;
+    const createdMs = Date.parse(createdAt) || 0;
+    if (deletedAllBeforeMs > 0 && createdMs > 0 && createdMs <= deletedAllBeforeMs) return true;
+    return false;
+  };
 
   const isItemUnread = (id: string, createdAt: string, isPurchase: boolean): boolean => {
     if (readIdsSet.has(id)) return false;
@@ -5122,7 +5135,7 @@ export function buildAdminNotificationsPayload(
         (Date.parse(b.payment?.paidAt || b.createdAt) || 0) -
         (Date.parse(a.payment?.paidAt || a.createdAt) || 0)
     )
-    .slice(0, 50);
+    .slice(0, 100);
 
   for (const order of paidOrders) {
     const createdAt = order.payment?.paidAt || order.createdAt || new Date().toISOString();
@@ -5136,38 +5149,42 @@ export function buildAdminNotificationsPayload(
 
     if (proseItems.length > 0) {
       const id = `order-prose:${order.orderCode}`;
-      const titles = proseItems.map((item) => `«${item.title}»`).join(', ');
-      items.push({
-        id,
-        kind: 'prose_purchase',
-        indicatorColor: 'yellow',
-        title: 'Нова покупка у «Прозі»',
-        subtitle: titles,
-        meta: `${buyerLabel} · ${order.totalUah} ₴`,
-        createdAt,
-        unread: isItemUnread(id, createdAt, true),
-        orderCode: order.orderCode,
-      });
+      if (!isItemDeleted(id, createdAt)) {
+        const titles = proseItems.map((item) => `«${item.title}»`).join(', ');
+        items.push({
+          id,
+          kind: 'prose_purchase',
+          indicatorColor: 'yellow',
+          title: 'Нова покупка у «Прозі»',
+          subtitle: titles,
+          meta: `${buyerLabel} · ${order.totalUah} ₴`,
+          createdAt,
+          unread: isItemUnread(id, createdAt, true),
+          orderCode: order.orderCode,
+        });
+      }
     }
 
     if (storeItems.length > 0) {
       const id = `order-store:${order.orderCode}`;
-      const firstTitle = storeItems[0]?.title || 'Товар з крамниці';
-      const subtitle =
-        storeItems.length > 1
-          ? `«${firstTitle}» та ще ${storeItems.length - 1}`
-          : `«${firstTitle}»`;
-      items.push({
-        id,
-        kind: 'store_purchase',
-        indicatorColor: 'red',
-        title: 'Нова покупка у «Крамниці»',
-        subtitle,
-        meta: `${buyerLabel} · ${order.totalUah} ₴`,
-        createdAt,
-        unread: isItemUnread(id, createdAt, true),
-        orderCode: order.orderCode,
-      });
+      if (!isItemDeleted(id, createdAt)) {
+        const firstTitle = storeItems[0]?.title || 'Товар з крамниці';
+        const subtitle =
+          storeItems.length > 1
+            ? `«${firstTitle}» та ще ${storeItems.length - 1}`
+            : `«${firstTitle}»`;
+        items.push({
+          id,
+          kind: 'store_purchase',
+          indicatorColor: 'red',
+          title: 'Нова покупка у «Крамниці»',
+          subtitle,
+          meta: `${buyerLabel} · ${order.totalUah} ₴`,
+          createdAt,
+          unread: isItemUnread(id, createdAt, true),
+          orderCode: order.orderCode,
+        });
+      }
     }
   }
 
@@ -5175,6 +5192,7 @@ export function buildAdminNotificationsPayload(
     if (sub.status !== 'pending') continue;
     const createdAt = sub.updatedAt || sub.createdAt || new Date().toISOString();
     const id = `sub-poem:${sub.id}:${createdAt}`;
+    if (isItemDeleted(id, createdAt)) continue;
     items.push({
       id,
       kind: 'poem_submission',
@@ -5192,6 +5210,7 @@ export function buildAdminNotificationsPayload(
     if (sub.status !== 'pending') continue;
     const createdAt = sub.updatedAt || sub.createdAt || new Date().toISOString();
     const id = `sub-prose:${sub.id}:${createdAt}`;
+    if (isItemDeleted(id, createdAt)) continue;
     items.push({
       id,
       kind: 'prose_submission',

@@ -6,10 +6,10 @@ import {
   Home,
   MessageSquare,
   Mic,
+  Music,
   Package,
   PenTool,
   Plus,
-  Radio,
   RefreshCw,
   RotateCcw,
   Send,
@@ -30,8 +30,6 @@ import type {
   ProseSubmission,
   ProseTag,
   ProseWork,
-  RadioDailyPlaylist,
-  RadioStationId,
   RadioTrack,
   SocialLinkItem,
   StoreProduct,
@@ -196,8 +194,7 @@ interface AuthorStudioModalProps {
   radioTracks?: RadioTrack[];
   onRadioTracksChanged?: (
     tracks: RadioTrack[],
-    activateTrackId?: string | null,
-    station?: RadioStationId
+    activateTrackId?: string | null
   ) => void;
   uniqueVisitors: number;
 }
@@ -217,7 +214,7 @@ type StudioSection =
 const SECTION_TITLES: Record<StudioSection, string> = {
   works: 'Тексти й публікація',
   store: 'Крамниця',
-  radio: 'Радіостанція',
+  radio: 'Пісні',
   home: 'Головна сторінка',
   interviews: 'Розмови та інтервʼю',
   feedback: 'Відгуки про сайт',
@@ -290,9 +287,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
   const [proseTags, setProseTags] = useState<ProseTag[]>([]);
   const [blog, setBlog] = useState<BlogPost[]>([]);
   const [radioTracks, setRadioTracks] = useState<RadioTrack[]>([]);
-  const [radioDailyPlaylists, setRadioDailyPlaylists] = useState<
-    Partial<Record<RadioStationId, RadioDailyPlaylist>> | undefined
-  >(undefined);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [contactMessages, setContactMessages] = useState<ContactMessageRecord[]>([]);
   const [siteFeedback, setSiteFeedback] = useState<FeedbackRecord[]>([]);
@@ -350,22 +344,11 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                     likesCount: serverMatch.likesCount ?? t.likesCount ?? 0,
                     playsCount: serverMatch.playsCount ?? t.playsCount ?? 0,
                     ...(serverMatch.lastPlayedAt ? { lastPlayedAt: serverMatch.lastPlayedAt } : {}),
-                    ...(typeof serverMatch.inRepertoire === 'boolean'
-                      ? {
-                          inRepertoire: serverMatch.inRepertoire,
-                          repertoireBucket: serverMatch.repertoireBucket ?? null,
-                        }
-                      : {}),
                   }
                 : t;
             })
           : serverTracks;
       setRadioTracks(mergedTracks);
-      setRadioDailyPlaylists(
-        data.radioDailyPlaylists && typeof data.radioDailyPlaylists === 'object'
-          ? (data.radioDailyPlaylists as Partial<Record<RadioStationId, RadioDailyPlaylist>>)
-          : undefined
-      );
       setOrders(data.orders || []);
       if (typeof data.proseAuthDiscountPercent === 'number') {
         setProseAuthDiscountDraft(String(data.proseAuthDiscountPercent));
@@ -490,7 +473,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
           attentionCount: pendingSubmissionsCount > 0 ? pendingSubmissionsCount : undefined,
         },
         { id: 'store', label: 'Крамниця', icon: BookOpen },
-        { id: 'radio', label: 'Радіо', icon: Radio },
+        { id: 'radio', label: 'Пісні', icon: Music },
         { id: 'interviews', label: 'Розмови', icon: Mic },
       ],
     },
@@ -982,8 +965,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                 <StudioRadioTab
                   radioTracks={radioTracks}
                   setRadioTracks={setRadioTracks}
-                  radioDailyPlaylists={radioDailyPlaylists}
-                  onRadioDailyPlaylistsChange={setRadioDailyPlaylists}
                   getAuthHeaders={getAuthHeaders}
                   setFeedback={setFeedback}
                   onRadioTracksChanged={onRadioTracksChanged}
@@ -1172,7 +1153,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                     Буде очищено (незворотно):
                   </p>
                   <ul className="text-xs text-ink dark:text-cream-soft/90 space-y-1 list-disc pl-4">
-                    <li>Лайки віршів і радіо, оцінки й тижневі підсумки</li>
+                    <li>Лайки віршів і пісень, оцінки й тижневі підсумки</li>
                     <li>Коментарі, відгуки про твори та відгуки про сайт</li>
                     <li>Історія донатів і тестові замовлення</li>
                     <li>Глобальний чат, скарги та режим чату</li>
@@ -1188,7 +1169,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   </p>
                   <ul className="text-xs text-ink dark:text-cream-soft/90 space-y-1 list-disc pl-4">
                     <li>Усі вірші, проза, блоги, товари й файли</li>
-                    <li>Радіотреки та музичні добірки</li>
+                    <li>Список пісень та музичні добірки</li>
                     <li>Оформлення головної сторінки, знижки, тексти й фото</li>
                     <li>Інтеграції (Монобанк-банка, Telegram-бот, пошта)</li>
                     <li>Стан банок Монобанку без повторного дублювання старих донатів</li>

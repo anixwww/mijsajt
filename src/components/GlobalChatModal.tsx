@@ -4,8 +4,11 @@ import {
   Clock,
   CornerUpLeft,
   History,
+  Lock,
   LogIn,
+  Maximize2,
   MessagesSquare,
+  Minimize2,
   Pin,
   Search,
   Send,
@@ -25,9 +28,15 @@ import type {
   UserTopBadges,
 } from '../types.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
+import { useUiStore } from '../store/useUiStore.ts';
 import { useAllRadioTracks } from '../utils/radioSelectors.ts';
+import { shouldShowChatMessage, useChatSystemFilters } from '../utils/chatFeedSettings.ts';
 import { refreshCatalogForNewsMessageIfNeeded } from '../utils/chatPlayback.ts';
 import { triggerHapticFeedback, triggerLikeHapticFeedback } from '../utils/haptics.ts';
+import {
+  applyMentionToDraft,
+  useChatMentionAutocomplete,
+} from '../utils/useChatMentionAutocomplete.ts';
 import {
   clearAllChatMessagesInFirestore,
   clearCachedGlobalChatState,
@@ -49,6 +58,7 @@ import {
 import { ChatMessageRow, type ChatMessageRowData } from './chat/ChatMessageItem.tsx';
 import { ChatSearchBar } from './chat/ChatSearchBar.tsx';
 import { ChatModerationPanel } from './chat/ChatModerationPanel.tsx';
+import { UserRankBadges } from './UserRankBadges.tsx';
 
 interface GlobalChatModalProps {
   isOpen: boolean;
@@ -80,6 +90,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   }
 
   const catalog = useCatalogStore((s) => s.catalog);
+  const isFullscreen = useUiStore((s) => s.chatFullscreen);
+  const setChatFullscreen = useUiStore((s) => s.setChatFullscreen);
   const allRadioTracks = useAllRadioTracks();
 
   const [messages, setMessages] = useState<GlobalChatMessage[]>(
@@ -133,7 +145,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unreadWhileScrolled, setUnreadWhileScrolled] = useState(0);
   const [slowModeCooldownSec, setSlowModeCooldownSec] = useState(0);
-  const [mentionIndex, setMentionIndex] = useState(0);
+  const [draftCursorPos, setDraftCursorPos] = useState<number | null>(null);
 
   const [liveBadges, setLiveBadges] = useState<UserTopBadges | undefined>(guestUser?.badges);
   const [savedDonorText, setSavedDonorText] = useState(guestUser?.donorChatText || '');
@@ -158,14 +170,19 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const authorMetaByUidRef = useRef<Record<string, ChatAuthorMeta>>(
     initialCacheRef.current?.authorMetaByUid || {}
   );
+  const [chatFilters] = useChatSystemFilters();
+  const visibleMessages = useMemo(
+    () => messages.filter((m) => shouldShowChatMessage(m, chatFilters)),
+    [messages, chatFilters]
+  );
   const listRef = useRef<ListImperativeAPI | null>(null);
-  const messagesCountRef = useRef(messages.length);
-  messagesCountRef.current = messages.length;
+  const messagesCountRef = useRef(visibleMessages.length);
+  messagesCountRef.current = visibleMessages.length;
   const messagesRefSnapshot = useRef(messages);
   messagesRefSnapshot.current = messages;
   const dynamicRowHeight = useDynamicRowHeight({
     defaultRowHeight: 88,
-    key: `${isOpen ? 'open' : 'closed'}-${messages[0]?.id ?? 'empty'}`,
+    key: `${isOpen ? 'open' : 'closed'}-${visibleMessages[0]?.id ?? 'empty'}`,
   });
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
@@ -681,6 +698,11 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             return;
           }
 
+          if (payload.type === 'chat:muted-users' && payload.mutedUsers) {
+            setMutedUsers(payload.mutedUsers);
+            return;
+          }
+
           if (payload.type === 'chat:reports-updated' && typeof payload.unresolvedCount === 'number') {
             setUnresolvedReportsCount(payload.unresolvedCount);
             return;
@@ -1087,7 +1109,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
   const handleJumpToMessage = useCallback(
     (targetId: string) => {
-      const targetIndex = messages.findIndex((m) => m.id === targetId);
+      const targetIndex = visibleMessages.findIndex((m) => m.id === targetId);
       if (targetIndex >= 0 && listRef.current) {
         shouldAutoScrollRef.current = false;
         listRef.current.scrollToRow({
@@ -1102,15 +1124,15 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         }, 1800);
       }
     },
-    [listRef, messages]
+    [listRef, visibleMessages]
   );
 
   useEffect(() => {
-    if (!isOpen || messages.length === 0) return;
+    if (!isOpen || visibleMessages.length === 0) return;
     if (pendingHistoryAnchorIdRef.current) {
       const anchorId = pendingHistoryAnchorIdRef.current;
       pendingHistoryAnchorIdRef.current = null;
-      const anchorIdx = messages.findIndex((m) => m.id === anchorId);
+      const anchorIdx = visibleMessages.findIndex((m) => m.id === anchorId);
       if (anchorIdx > 0 && listRef.current) {
         const frameId = window.requestAnimationFrame(() => {
           listRef.current?.scrollToRow({
@@ -1128,13 +1150,13 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       scrollToBottomRef.current(false);
     });
     return () => window.cancelAnimationFrame(frameId);
-  }, [isOpen, messages, messages.length]);
+  }, [isOpen, visibleMessages, visibleMessages.length]);
 
   // Search matches
   const searchMatchIds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    return messages
+    return visibleMessages
       .filter(
         (m) =>
           m.text.toLowerCase().includes(q) ||
@@ -1142,7 +1164,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           Boolean(m.attachment?.title.toLowerCase().includes(q))
       )
       .map((m) => m.id);
-  }, [messages, searchQuery]);
+  }, [visibleMessages, searchQuery]);
 
   const activeSearchMatchId =
     searchMatchIds.length > 0
@@ -1164,43 +1186,50 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     [handleJumpToMessage, searchMatchCursor, searchMatchIds]
   );
 
-  // Recent participants for @mention autocomplete
-  const mentionQueryInfo = useMemo(() => {
-    const match = draft.match(/(?:^|\s)@([^\s@]{0,24})$/);
-    if (!match) return null;
-    return match[1].toLowerCase();
-  }, [draft]);
+  const isUserMutedActiveForMentions = Boolean(
+    !isAdmin &&
+      myMute &&
+      (!myMute.mutedUntil ||
+        (Number.isFinite(Date.parse(myMute.mutedUntil)) && Date.parse(myMute.mutedUntil) > Date.now()))
+  );
+  const isAdminOnlyLockedForMentions = Boolean(chatMeta.adminOnly && !isAdmin);
 
-  const mentionSuggestions = useMemo(() => {
-    if (mentionQueryInfo === null) return [];
-    const seen = new Set<string>();
-    const list: Array<{ uid: string; name: string; photoUrl?: string }> = [];
-    const myUid = guestUser?.uid;
-    const myFbUid = guestUser?.firebaseUid;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
-      if (!m.authorUid || !m.authorName) continue;
-      if (m.isSystem || m.authorUid === 'system_news') continue;
-      if (m.authorUid === myUid || (myFbUid && m.authorUid === myFbUid)) continue;
-      const key = m.authorName.trim().toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (!mentionQueryInfo || key.includes(mentionQueryInfo)) {
-        list.push({ uid: m.authorUid, name: m.authorName.trim(), photoUrl: m.authorPhotoUrl });
-      }
-      if (list.length >= 6) break;
-    }
-    return list;
-  }, [guestUser?.firebaseUid, guestUser?.uid, mentionQueryInfo, messages]);
+  // Database-backed + recent participants @mention autocomplete
+  const {
+    suggestions: mentionSuggestions,
+    activeIndex: mentionIndex,
+    setActiveIndex: setMentionIndex,
+  } = useChatMentionAutocomplete({
+    enabled:
+      isOpen &&
+      Boolean(guestUser) &&
+      !isUserMutedActiveForMentions &&
+      !isAdminOnlyLockedForMentions,
+    draft,
+    cursorPos: draftCursorPos,
+    messages,
+    currentUserUid: guestUser?.uid,
+    currentUserFirebaseUid: guestUser?.firebaseUid,
+    resolveToken: () => resolveToken(false),
+    limit: 8,
+  });
 
-  useEffect(() => {
-    setMentionIndex(0);
-  }, [mentionSuggestions.length, mentionQueryInfo]);
-
-  const applyMentionSuggestion = useCallback((name: string) => {
-    setDraft((prev) => prev.replace(/(^|\s)@([^\s@]{0,24})$/, `$1@${name} `).slice(0, 600));
-    inputRef.current?.focus();
-  }, []);
+  const applyMentionSuggestion = useCallback(
+    (name: string) => {
+      const cursor = inputRef.current?.selectionStart ?? draftCursorPos;
+      const { nextDraft, nextCursor } = applyMentionToDraft(name, draft, cursor);
+      setDraft(nextDraft);
+      setDraftCursorPos(nextCursor);
+      window.requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+    [draft, draftCursorPos]
+  );
 
 
 
@@ -1243,6 +1272,23 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         return;
       }
       setReplyingTo(msg);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    [guestUser, onClose, onOpenAuthModal]
+  );
+
+  const handleLongPressMessage = useCallback(
+    (msg: GlobalChatMessage) => {
+      if (!guestUser) {
+        onClose();
+        onOpenAuthModal();
+        return;
+      }
+      setReplyingTo(msg);
+      setActiveReactionPickerId(null);
+      setActiveMuteMenuId(null);
+      setConfirmDeleteId(null);
+      setActiveActionMenuId(msg.id);
       window.requestAnimationFrame(() => inputRef.current?.focus());
     },
     [guestUser, onClose, onOpenAuthModal]
@@ -1440,8 +1486,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     }
   }, [isAdmin, resolveToken]);
 
-  const handleSetSlowMode = useCallback(
-    async (seconds: number) => {
+  const handleSetSendMode = useCallback(
+    async (seconds: number, adminOnly: boolean) => {
       if (!isAdmin) return;
       try {
         const token = await resolveToken(true);
@@ -1452,7 +1498,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ seconds }),
+          body: JSON.stringify({ seconds, adminOnly }),
         });
         const data = (await res.json().catch(() => ({}))) as {
           chatMeta?: ChatMetaState;
@@ -1460,11 +1506,16 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         };
         if (res.ok && data.chatMeta) {
           setChatMeta(data.chatMeta);
+          saveCachedGlobalChatState(
+            messagesRefSnapshot.current,
+            authorMetaByUidRef.current,
+            data.chatMeta
+          );
         } else if (data.error) {
           setError(data.error);
         }
       } catch {
-        setError('Не вдалося оновити повільний режим.');
+        setError('Не вдалося оновити режим відправки.');
       }
     },
     [isAdmin, resolveToken]
@@ -1765,11 +1816,16 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       (!myMute.mutedUntil ||
         (Number.isFinite(Date.parse(myMute.mutedUntil)) && Date.parse(myMute.mutedUntil) > Date.now()))
   );
+  const isAdminOnlyLocked = Boolean(chatMeta.adminOnly && !isAdmin);
 
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!guestUser) {
       onOpenAuthModal();
+      return;
+    }
+    if (isAdminOnlyLocked) {
+      setError('Зараз у чаті ввімкнено режим відправки лише для адміністратора.');
       return;
     }
     if (isUserMutedActive) {
@@ -1944,7 +2000,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
   const chatRowProps = useMemo<ChatMessageRowData>(
     () => ({
-      messages,
+      messages: visibleMessages,
       guestUserUid: guestUser?.uid,
       guestUserFirebaseUid: guestUser?.firebaseUid,
       guestUserDisplayName: guestUser?.displayName,
@@ -1977,10 +2033,11 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       onMuteUser: (targetUid, displayName, minutes) =>
         void handleMuteUser(targetUid, displayName, minutes),
       onReportMessage: (msg) => void handleReportMessage(msg),
+      onLongPress: handleLongPressMessage,
       onOpenAttachment,
     }),
     [
-      messages,
+      visibleMessages,
       guestUser,
       isAdmin,
       confirmDeleteId,
@@ -2008,6 +2065,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       handleToggleMuteMenu,
       handleMuteUser,
       handleReportMessage,
+      handleLongPressMessage,
       onOpenAttachment,
     ]
   );
@@ -2025,19 +2083,26 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   if (!isOpen) return null;
 
   const slowModeSec = chatMeta.slowModeSeconds || 0;
+  const adminOnlyMode = Boolean(chatMeta.adminOnly);
   const activeMutedList = Object.values(mutedUsers);
 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-[2px] animate-fadeIn"
+      className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-[2px] animate-fadeIn ${
+        isFullscreen ? 'p-0' : 'p-0 sm:p-4'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="global-chat-title"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full sm:max-w-2xl bg-night-panel rounded-none sm:rounded-2xl border-0 sm:border sm:border-white/10 shadow-2xl overflow-hidden flex flex-col h-[100dvh] sm:h-[min(86dvh,760px)]"
+        className={`relative w-full bg-night-panel shadow-2xl overflow-hidden flex flex-col ${
+          isFullscreen
+            ? 'max-w-none rounded-none border-0 h-[100dvh]'
+            : 'sm:max-w-2xl rounded-none sm:rounded-2xl border-0 sm:border sm:border-white/10 h-[100dvh] sm:h-[min(86dvh,760px)]'
+        }`}
       >
         {/* Header */}
         <div className="px-4 sm:px-5 h-14 sm:h-[60px] flex items-center justify-between gap-2 bg-night-card/95 shrink-0 border-b border-white/8">
@@ -2067,7 +2132,14 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                       ? 'Перепідключення...'
                       : 'Підключення...'}
                 </span>
-                {slowModeSec > 0 && (
+                {adminOnlyMode && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-amber-300/95 ml-1">
+                    <span>·</span>
+                    <Lock className="w-3 h-3" />
+                    <span>Лише адмін</span>
+                  </span>
+                )}
+                {!adminOnlyMode && slowModeSec > 0 && (
                   <span className="inline-flex items-center gap-1 text-[11px] text-amber-300/90 ml-1 tabular-nums">
                     <span>·</span>
                     <Clock className="w-3 h-3" />
@@ -2121,6 +2193,27 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             )}
             <button
               type="button"
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.innerWidth < 640) {
+                  onClose();
+                } else {
+                  setChatFullscreen((prev) => !prev);
+                }
+              }}
+              aria-label={isFullscreen ? 'Згорнути повноекранний режим' : 'Повноекранний режим чату'}
+              title={isFullscreen ? 'Згорнути повноекранний режим' : 'Повноекранний режим чату'}
+              className={`${
+                isFullscreen ? 'flex' : 'hidden sm:flex'
+              } w-10 h-10 rounded-xl hover:bg-white/10 items-center justify-center text-paper/75 hover:text-paper transition-colors cursor-pointer`}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-[18px] h-[18px]" />
+              ) : (
+                <Maximize2 className="w-[18px] h-[18px]" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={onClose}
               className="w-10 h-10 rounded-xl hover:bg-white/10 flex items-center justify-center text-paper/75 hover:text-paper transition-colors cursor-pointer"
               aria-label="Закрити чат"
@@ -2152,12 +2245,14 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         {isAdmin && moderationPanelOpen && (
           <ChatModerationPanel
             slowModeSec={slowModeSec}
+            adminOnly={adminOnlyMode}
             clearingChat={clearingChat}
             confirmClearChat={confirmClearChat}
             activeMutedList={activeMutedList}
             reports={reports}
             unresolvedReportsCount={unresolvedReportsCount}
-            onSetSlowMode={(sec) => void handleSetSlowMode(sec)}
+            resolveModerationToken={() => resolveToken(true)}
+            onSetSendMode={(sec, onlyAdmin) => void handleSetSendMode(sec, onlyAdmin)}
             onRequestClearChat={() => setConfirmClearChat(true)}
             onCancelClearChat={() => setConfirmClearChat(false)}
             onConfirmClearChat={() => void handleClearAllChat()}
@@ -2237,24 +2332,26 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             </div>
           )}
 
-          {loadingInitial && messages.length === 0 ? (
+          {loadingInitial && visibleMessages.length === 0 ? (
             <div className="h-full p-4 flex items-center justify-center text-sm text-parchment animate-pulse">
               Завантаження чату...
             </div>
-          ) : messages.length === 0 ? (
+          ) : visibleMessages.length === 0 ? (
             <div className="h-full p-6 flex flex-col items-center justify-center text-center gap-2.5 text-parchment">
               <div className="w-12 h-12 rounded-2xl bg-white/[0.04] border border-white/10 flex items-center justify-center">
                 <MessagesSquare className="w-6 h-6 opacity-50" />
               </div>
               <p className="text-sm font-semibold text-paper">Поки немає повідомлень</p>
               <p className="text-xs text-parchment/80 max-w-xs leading-relaxed">
-                Напишіть першим, щоб почати розмову з читачами сайту.
+                {messages.length > 0
+                  ? 'Сповіщення приховані фільтрами. Напишіть повідомлення або змініть налаштування в меню.'
+                  : 'Напишіть першим, щоб почати розмову з читачами сайту.'}
               </p>
             </div>
           ) : (
             <List
               listRef={listRef}
-              rowCount={messages.length}
+              rowCount={visibleMessages.length}
               rowHeight={dynamicRowHeight}
               rowComponent={ChatMessageRow}
               rowProps={chatRowProps}
@@ -2265,7 +2362,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           )}
 
           {/* Jump to bottom button */}
-          {isScrolledUp && messages.length > 0 && (
+          {isScrolledUp && visibleMessages.length > 0 && (
             <button
               type="button"
               onClick={() => scrollToBottom(true)}
@@ -2333,32 +2430,50 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                   .
                 </span>
               </div>
+            ) : isAdminOnlyLocked ? (
+              <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200 flex items-center gap-2.5">
+                <Lock className="w-4 h-4 shrink-0" />
+                <span>Зараз у чаті ввімкнено режим відправки лише для адміністратора.</span>
+              </div>
             ) : (
               <form onSubmit={(e) => void handleSend(e)} className="relative space-y-2">
                 {/* @mention Autocomplete Popup */}
                 {mentionSuggestions.length > 0 && (
-                  <div className="absolute bottom-full left-0 right-0 mb-2 z-30 rounded-xl bg-night-deep border border-white/15 shadow-2xl overflow-hidden py-1">
+                  <div className="absolute bottom-full left-0 right-0 mb-2 z-30 rounded-xl bg-night-deep border border-white/15 shadow-2xl overflow-hidden py-1 max-h-60 overflow-y-auto">
                     {mentionSuggestions.map((person, idx) => (
                       <button
                         key={person.uid}
                         type="button"
-                        onClick={() => applyMentionSuggestion(person.name)}
-                        className={`w-full px-3.5 py-2 flex items-center gap-2.5 text-left text-xs sm:text-[13px] transition-colors cursor-pointer ${
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyMentionSuggestion(person.displayName);
+                        }}
+                        className={`w-full px-3.5 py-2 flex items-center justify-between gap-2.5 text-left text-xs sm:text-[13px] transition-colors cursor-pointer ${
                           idx === mentionIndex
                             ? 'bg-white/12 text-paper'
                             : 'text-cream hover:bg-white/[0.06]'
                         }`}
                       >
-                        <div className="w-6 h-6 rounded-full bg-night-elevated overflow-hidden flex items-center justify-center shrink-0">
-                          <ChatAvatar photoUrl={person.photoUrl} displayName={person.name} />
-                        </div>
-                        <span className="font-medium truncate">@{person.name}</span>
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-6 h-6 rounded-full bg-night-elevated overflow-hidden flex items-center justify-center shrink-0">
+                            <ChatAvatar photoUrl={person.photoUrl} displayName={person.displayName} />
+                          </span>
+                          <span className="font-medium truncate">@{person.displayName}</span>
+                        </span>
+                        <span className="flex items-center gap-1 shrink-0">
+                          {person.isAdmin && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-silver text-night font-semibold">
+                              Адмін
+                            </span>
+                          )}
+                          {!person.isAdmin && person.badges && (
+                            <UserRankBadges badges={person.badges} size="xs" />
+                          )}
+                        </span>
                       </button>
                     ))}
                   </div>
                 )}
-
-
 
                 {replyingTo && (
                   <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-night-deep border border-white/10">
@@ -2380,14 +2495,18 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                   </div>
                 )}
 
-
-
                 {/* Unified Input Dock */}
                 <div className="flex items-end gap-1.5 p-1.5 rounded-2xl bg-night-deep border border-white/10 focus-within:border-white/25 transition-colors">
                   <textarea
                     ref={inputRef}
                     value={draft}
-                    onChange={(e) => handleDraftChange(e.target.value)}
+                    onChange={(e) => {
+                      handleDraftChange(e.target.value);
+                      setDraftCursorPos(e.currentTarget.selectionStart);
+                    }}
+                    onClick={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
+                    onKeyUp={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
+                    onSelect={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
                     onKeyDown={(e) => {
                       if (mentionSuggestions.length > 0) {
                         if (e.key === 'ArrowDown') {
@@ -2405,7 +2524,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                         if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
                           e.preventDefault();
                           const chosen = mentionSuggestions[mentionIndex];
-                          if (chosen) applyMentionSuggestion(chosen.name);
+                          if (chosen) applyMentionSuggestion(chosen.displayName);
                           return;
                         }
                       }

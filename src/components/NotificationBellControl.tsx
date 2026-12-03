@@ -1,4 +1,4 @@
-import { Bell, CheckCheck, RefreshCw } from 'lucide-react';
+import { Bell, CheckCheck, RefreshCw, Trash2 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -66,10 +66,12 @@ export function NotificationBellControl({
   const adminNotifications = useUiStore((s) => s.adminNotifications);
   const adminUnreadCount = useUiStore((s) => s.adminUnreadNotificationsCount);
   const setAdminNotificationsState = useUiStore((s) => s.setAdminNotificationsState);
+  const removeAdminNotifications = useUiStore((s) => s.removeAdminNotifications);
 
   const userNotifications = useUiStore((s) => s.userNotifications);
   const userUnreadCount = useUiStore((s) => s.userUnreadNotificationsCount);
   const setUserNotificationsState = useUiStore((s) => s.setUserNotificationsState);
+  const removeUserNotifications = useUiStore((s) => s.removeUserNotifications);
 
   const setAuthorStudioTarget = useUiStore((s) => s.setAuthorStudioTarget);
   const setAuthorStudioOpen = useUiStore((s) => s.setAuthorStudioOpen);
@@ -340,11 +342,80 @@ export function NotificationBellControl({
     }
   };
 
+  const deleteAdminItems = useCallback(
+    async (ids?: string[], deleteAll = false) => {
+      const newestIso = adminNotifications[0]?.createdAt;
+      removeAdminNotifications(ids, deleteAll);
+
+      try {
+        const token = await getAdminToken?.();
+        if (!token) return;
+        await fetch('/api/author/notifications/delete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            ...(ids && ids.length > 0 ? { ids } : {}),
+            ...(deleteAll ? { deleteAll: true, upToIso: newestIso } : {}),
+          }),
+        });
+      } catch {
+        // Non-fatal
+      }
+    },
+    [adminNotifications, getAdminToken, removeAdminNotifications]
+  );
+
+  const deleteUserItems = useCallback(
+    async (ids?: string[], deleteAll = false) => {
+      const affectedFeedback = userNotifications.some(
+        (item) =>
+          item.kind === 'feedback_reply' &&
+          (deleteAll || (ids && ids.includes(item.id)))
+      );
+      removeUserNotifications(ids, deleteAll);
+      if (affectedFeedback) {
+        markFeedbackRepliesRead();
+      }
+
+      try {
+        const token = guestUser?.uid ? await getGuestToken?.().catch(() => null) : null;
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Feedback-Client-Id': getOrCreateFeedbackClientId(),
+        };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        await fetch('/api/user/notifications/delete', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({
+            ...(ids && ids.length > 0 ? { ids } : {}),
+            ...(deleteAll ? { deleteAll: true } : {}),
+          }),
+        });
+      } catch {
+        // Non-fatal
+      }
+    },
+    [userNotifications, guestUser?.uid, getGuestToken, removeUserNotifications, markFeedbackRepliesRead]
+  );
+
   const handleMarkAllRead = () => {
     if (isAdmin) {
       void markAdminItemsRead(undefined, true);
     } else {
       void markUserItemsRead(undefined, true);
+    }
+  };
+
+  const handleDeleteAll = () => {
+    if (isAdmin) {
+      void deleteAdminItems(undefined, true);
+    } else {
+      void deleteUserItems(undefined, true);
     }
   };
 
@@ -419,7 +490,7 @@ export function NotificationBellControl({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
                 {activeUnreadCount > 0 && (
                   <button
                     type="button"
@@ -429,6 +500,17 @@ export function NotificationBellControl({
                   >
                     <CheckCheck className="w-3.5 h-3.5" strokeWidth={1.9} />
                     <span>Прочитати все</span>
+                  </button>
+                )}
+                {activeItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteAll}
+                    title="Видалити всі сповіщення"
+                    aria-label="Видалити всі сповіщення"
+                    className="p-1.5 rounded-lg text-ink-muted dark:text-parchment hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" strokeWidth={1.9} />
                   </button>
                 )}
                 <button
@@ -463,75 +545,107 @@ export function NotificationBellControl({
                 </div>
               ) : isAdmin ? (
                 (activeItems as AdminNotificationItem[]).map((item) => (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    onClick={() => handleClickAdminItem(item)}
-                    className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors cursor-pointer flex items-start gap-2.5 ${
+                    className={`group flex items-start gap-1 rounded-xl transition-colors ${
                       item.unread
                         ? 'bg-paper-warm/90 dark:bg-night-card hover:bg-paper-sand/80 dark:hover:bg-night-elevated ring-1 ring-black/[0.06] dark:ring-white/[0.09]'
                         : 'hover:bg-paper-warm/60 dark:hover:bg-night-surface opacity-75 hover:opacity-100'
                     }`}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${RED_INDICATOR_DOT_CLASS}`}
-                    />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                          {item.title}
+                    <button
+                      type="button"
+                      onClick={() => handleClickAdminItem(item)}
+                      className="min-w-0 flex-1 text-left pl-3 pr-1 py-2.5 flex items-start gap-2.5 cursor-pointer"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${RED_INDICATOR_DOT_CLASS}`}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                            {item.title}
+                          </p>
+                          <span className="text-[10px] text-ink-muted dark:text-parchment tabular-nums shrink-0">
+                            {formatShortRelativeDate(item.createdAt)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-ink dark:text-cream/90 line-clamp-2 leading-snug">
+                          {item.subtitle}
                         </p>
-                        <span className="text-[10px] text-ink-muted dark:text-parchment tabular-nums shrink-0">
-                          {formatShortRelativeDate(item.createdAt)}
-                        </span>
+                        {item.meta && (
+                          <p className="text-[10.5px] text-ink-muted dark:text-parchment truncate">
+                            {item.meta}
+                          </p>
+                        )}
                       </div>
-                      <p className="text-[11px] text-ink dark:text-cream/90 line-clamp-2 leading-snug">
-                        {item.subtitle}
-                      </p>
-                      {item.meta && (
-                        <p className="text-[10.5px] text-ink-muted dark:text-parchment truncate">
-                          {item.meta}
-                        </p>
-                      )}
-                    </div>
-                  </button>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteAdminItems([item.id], false);
+                      }}
+                      title="Видалити сповіщення"
+                      aria-label="Видалити сповіщення"
+                      className="shrink-0 mt-1.5 mr-1.5 p-1.5 rounded-lg text-ink-muted/65 dark:text-parchment/55 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.85} />
+                    </button>
+                  </div>
                 ))
               ) : (
                 (activeItems as UserNotificationItem[]).map((item) => (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    onClick={() => handleClickUserItem(item)}
-                    className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors cursor-pointer flex items-start gap-2.5 ${
+                    className={`group flex items-start gap-1 rounded-xl transition-colors ${
                       item.unread
                         ? 'bg-paper-warm/90 dark:bg-night-card hover:bg-paper-sand/80 dark:hover:bg-night-elevated ring-1 ring-black/[0.06] dark:ring-white/[0.09]'
                         : 'hover:bg-paper-warm/60 dark:hover:bg-night-surface opacity-75 hover:opacity-100'
                     }`}
                   >
-                    <span
-                      aria-hidden="true"
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${RED_INDICATOR_DOT_CLASS}`}
-                    />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                          {item.title}
+                    <button
+                      type="button"
+                      onClick={() => handleClickUserItem(item)}
+                      className="min-w-0 flex-1 text-left pl-3 pr-1 py-2.5 flex items-start gap-2.5 cursor-pointer"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 ${RED_INDICATOR_DOT_CLASS}`}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                            {item.title}
+                          </p>
+                          <span className="text-[10px] text-ink-muted dark:text-parchment tabular-nums shrink-0">
+                            {formatShortRelativeDate(item.createdAt)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-ink dark:text-cream/90 line-clamp-1 leading-snug">
+                          {item.subtitle}
                         </p>
-                        <span className="text-[10px] text-ink-muted dark:text-parchment tabular-nums shrink-0">
-                          {formatShortRelativeDate(item.createdAt)}
-                        </span>
+                        {item.replyText && (
+                          <p className="text-[11px] text-ink-muted dark:text-parchment line-clamp-2 leading-snug italic">
+                            «{item.replyText}»
+                          </p>
+                        )}
                       </div>
-                      <p className="text-[11px] text-ink dark:text-cream/90 line-clamp-1 leading-snug">
-                        {item.subtitle}
-                      </p>
-                      {item.replyText && (
-                        <p className="text-[11px] text-ink-muted dark:text-parchment line-clamp-2 leading-snug italic">
-                          «{item.replyText}»
-                        </p>
-                      )}
-                    </div>
-                  </button>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteUserItems([item.id], false);
+                      }}
+                      title="Видалити сповіщення"
+                      aria-label="Видалити сповіщення"
+                      className="shrink-0 mt-1.5 mr-1.5 p-1.5 rounded-lg text-ink-muted/65 dark:text-parchment/55 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.85} />
+                    </button>
+                  </div>
                 ))
               )}
             </div>

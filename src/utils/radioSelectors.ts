@@ -1,64 +1,79 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
-import { useRadioStore } from '../store/useRadioStore.ts';
-import type {
-  GuestUser,
-  RadioDailyPlaylist,
-  RadioStationId,
-  RadioTrack,
-} from '../types.ts';
 import {
-  annotateAllRadioTracksWithRepertoire,
-  getAllStationTracksOrdered,
-  getRadioDailyDateKey,
-  getSavedRadioTracks,
-  selectRadioStationRepertoire,
-} from './radioRepertoire.ts';
+  useRadioStore,
+  type RadioListSort,
+  type RadioPlaybackScope,
+} from '../store/useRadioStore.ts';
+import type { GuestUser, RadioTrack } from '../types.ts';
+import { getSavedRadioTracks } from './radioFavorites.ts';
 
-export function useRadioDailyDateKey(): string {
-  const [dateKey, setDateKey] = useState<string>(() => getRadioDailyDateKey());
+function getTrackAddedTimestamp(track: RadioTrack): number {
+  if (!track.addedAt) return 0;
+  const parsed = Date.parse(track.addedAt);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
-  useEffect(() => {
-    const syncDateKey = () => {
-      const next = getRadioDailyDateKey();
-      setDateKey((prev) => (prev === next ? prev : next));
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        syncDateKey();
-      }
-    };
-    const intervalId = window.setInterval(syncDateKey, 60_000);
-    window.addEventListener('focus', syncDateKey);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener('focus', syncDateKey);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-  }, []);
-
-  return dateKey;
+export function sortUnifiedRadioTracks(
+  tracks: RadioTrack[],
+  sortMode: RadioListSort = 'newest'
+): RadioTrack[] {
+  return [...tracks].sort((a, b) => {
+    if (sortMode === 'likes') {
+      const likesDiff = Number(b.likesCount || 0) - Number(a.likesCount || 0);
+      if (likesDiff !== 0) return likesDiff;
+    }
+    const timeDiff = getTrackAddedTimestamp(b) - getTrackAddedTimestamp(a);
+    if (timeDiff !== 0) return timeDiff;
+    const orderDiff = (b.order ?? 0) - (a.order ?? 0);
+    if (orderDiff !== 0) return orderDiff;
+    return a.id.localeCompare(b.id);
+  });
 }
 
 export function buildAllRadioTracks(
   firestoreRadioTracks: RadioTrack[] | null,
   hasHydratedFirestoreRadio: boolean,
   serverTracks: RadioTrack[],
-  guestUser: GuestUser | null,
-  dateKey: string = getRadioDailyDateKey(),
-  serverDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>
+  guestUser: GuestUser | null
 ): RadioTrack[] {
+  const byId = new Map<string, RadioTrack>();
+  for (const track of serverTracks) {
+    if (track?.id) byId.set(track.id, track);
+  }
+  if (Array.isArray(firestoreRadioTracks)) {
+    for (const track of firestoreRadioTracks) {
+      if (!track?.id) continue;
+      const existing = byId.get(track.id);
+      byId.set(track.id, {
+        ...(existing || {}),
+        ...track,
+        likesCount:
+          typeof track.likesCount === 'number'
+            ? track.likesCount
+            : (existing?.likesCount ?? 0),
+        ...(typeof track.playsCount === 'number'
+          ? { playsCount: track.playsCount }
+          : typeof existing?.playsCount === 'number'
+            ? { playsCount: existing.playsCount }
+            : {}),
+      });
+    }
+  }
+
+  const baseTracks =
+    byId.size > 0
+      ? Array.from(byId.values())
+      : firestoreRadioTracks !== null &&
+        (firestoreRadioTracks.length > 0 || hasHydratedFirestoreRadio)
+        ? firestoreRadioTracks
+        : serverTracks;
+
   const serverById = new Map(serverTracks.map((t) => [t.id, t]));
   const likedSet = new Set(guestUser?.likedRadioTrackIds ?? []);
-  const baseTracks =
-    firestoreRadioTracks !== null &&
-    (firestoreRadioTracks.length > 0 || hasHydratedFirestoreRadio)
-      ? firestoreRadioTracks
-      : serverTracks;
 
-  const annotatedInput = baseTracks.map((track) => {
+  return baseTracks.map((track) => {
     const serverTrack = serverById.get(track.id);
     const likesCount =
       typeof track.likesCount === 'number'
@@ -76,69 +91,43 @@ export function buildAllRadioTracks(
         ? likedSet.has(track.id)
         : Boolean(track.isLiked ?? serverTrack?.isLiked)
       : false;
-    const hasServerRepertoire =
-      serverTrack !== undefined && typeof serverTrack.inRepertoire === 'boolean';
     return {
       ...track,
       likesCount,
       isLiked,
       ...(playsCount !== undefined ? { playsCount } : {}),
       ...(lastPlayedAt ? { lastPlayedAt } : {}),
-      ...(hasServerRepertoire
-        ? {
-            inRepertoire: serverTrack.inRepertoire,
-            repertoireBucket: serverTrack.repertoireBucket ?? null,
-          }
-        : {}),
     };
   });
-
-  return annotateAllRadioTracksWithRepertoire(
-    annotatedInput,
-    dateKey,
-    serverDailyPlaylists
-  );
 }
 
 export function resolveActiveRadioTrack(
   guestUser: GuestUser | null,
-  radioPlaybackScope: 'repertoire' | 'wave' | 'saved',
+  radioPlaybackScope: RadioPlaybackScope,
   savedRadioTracks: RadioTrack[],
   radioTracks: RadioTrack[],
-  stationAllTracks: RadioTrack[],
   allRadioTracks: RadioTrack[],
-  radioCurrentTrackId: string | null,
-  activeRadioStation: RadioStationId
+  radioCurrentTrackId: string | null
 ): RadioTrack | null {
   if (!guestUser) return null;
   const preferredList =
     radioPlaybackScope === 'saved' && savedRadioTracks.length > 0
       ? savedRadioTracks
-      : radioPlaybackScope === 'wave' && stationAllTracks.length > 0
-        ? stationAllTracks
-        : radioTracks;
+      : radioTracks;
   if (radioCurrentTrackId) {
     const inPreferred = preferredList.find((t) => t.id === radioCurrentTrackId);
     if (inPreferred) return inPreferred;
     const inAll = allRadioTracks.find((t) => t.id === radioCurrentTrackId);
-    if (
-      inAll &&
-      (radioPlaybackScope === 'saved' || (inAll.station || 'indie') === activeRadioStation)
-    ) {
-      return inAll;
-    }
+    if (inAll) return inAll;
   }
-  return preferredList[0] ?? radioTracks[0] ?? stationAllTracks[0] ?? null;
+  return preferredList[0] ?? radioTracks[0] ?? null;
 }
 
-export function useAllRadioTracks(dateKeyOverride?: string): RadioTrack[] {
+export function useAllRadioTracks(): RadioTrack[] {
   const firestoreRadioTracks = useRadioStore((s) => s.firestoreRadioTracks);
   const hasHydratedFirestoreRadio = useRadioStore((s) => s.hasHydratedFirestoreRadio);
   const serverTracks = useCatalogStore((s) => s.catalog?.radioTracks);
-  const serverDailyPlaylists = useCatalogStore((s) => s.catalog?.radioDailyPlaylists);
   const guestUser = useAuthStore((s) => s.guestUser);
-  const liveDateKey = useRadioDailyDateKey();
-  const dateKey = dateKeyOverride ?? liveDateKey;
 
   return useMemo(
     () =>
@@ -146,31 +135,20 @@ export function useAllRadioTracks(dateKeyOverride?: string): RadioTrack[] {
         firestoreRadioTracks,
         hasHydratedFirestoreRadio,
         serverTracks ?? [],
-        guestUser,
-        dateKey,
-        serverDailyPlaylists
+        guestUser
       ),
-    [
-      firestoreRadioTracks,
-      hasHydratedFirestoreRadio,
-      serverTracks,
-      guestUser,
-      dateKey,
-      serverDailyPlaylists,
-    ]
+    [firestoreRadioTracks, hasHydratedFirestoreRadio, serverTracks, guestUser]
   );
 }
 
 export function useRadioDerivedState() {
-  const dailyDateKey = useRadioDailyDateKey();
-  const allRadioTracks = useAllRadioTracks(dailyDateKey);
+  const allRadioTracks = useAllRadioTracks();
   const guestUser = useAuthStore((s) => s.guestUser);
-  const activeRadioStation = useRadioStore((s) => s.activeRadioStation);
   const radioPlaybackScope = useRadioStore((s) => s.radioPlaybackScope);
+  const radioListSort = useRadioStore((s) => s.radioListSort);
   const radioCurrentTrackId = useRadioStore((s) => s.radioCurrentTrackId);
   const firestoreWeeklyMusic = useRadioStore((s) => s.firestoreWeeklyMusic);
   const serverWeeklyMusic = useCatalogStore((s) => s.catalog?.weeklyMusicSelections);
-  const serverDailyPlaylists = useCatalogStore((s) => s.catalog?.radioDailyPlaylists);
   const catalogPoems = useCatalogStore((s) => s.catalog?.poems);
 
   const effectiveWeeklySelections = useMemo(() => {
@@ -181,28 +159,9 @@ export function useRadioDerivedState() {
     return firestoreWeeklyMusic;
   }, [firestoreWeeklyMusic, serverWeeklyMusic]);
 
-  const activeServerDailyPlaylist = serverDailyPlaylists?.[activeRadioStation];
-
-  const radioTracks = useMemo(
-    () =>
-      selectRadioStationRepertoire(
-        allRadioTracks,
-        activeRadioStation,
-        dailyDateKey,
-        activeServerDailyPlaylist
-      ).repertoireTracks,
-    [allRadioTracks, activeRadioStation, dailyDateKey, activeServerDailyPlaylist]
-  );
-
-  const stationAllTracks = useMemo(
-    () =>
-      getAllStationTracksOrdered(
-        allRadioTracks,
-        activeRadioStation,
-        dailyDateKey,
-        activeServerDailyPlaylist
-      ),
-    [allRadioTracks, activeRadioStation, dailyDateKey, activeServerDailyPlaylist]
+  const unifiedTracks = useMemo(
+    () => sortUnifiedRadioTracks(allRadioTracks, radioListSort),
+    [allRadioTracks, radioListSort]
   );
 
   const savedRadioTracks = useMemo(
@@ -222,30 +181,24 @@ export function useRadioDerivedState() {
         guestUser,
         radioPlaybackScope,
         savedRadioTracks,
-        radioTracks,
-        stationAllTracks,
+        unifiedTracks,
         allRadioTracks,
-        radioCurrentTrackId,
-        activeRadioStation
+        radioCurrentTrackId
       ),
     [
       guestUser,
       radioPlaybackScope,
       savedRadioTracks,
-      radioTracks,
-      stationAllTracks,
+      unifiedTracks,
       allRadioTracks,
       radioCurrentTrackId,
-      activeRadioStation,
     ]
   );
 
   return {
     allRadioTracks,
-    radioTracks,
-    stationAllTracks,
+    radioTracks: unifiedTracks,
     savedRadioTracks,
     activeRadioTrack,
   };
 }
-

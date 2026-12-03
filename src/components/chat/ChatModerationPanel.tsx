@@ -1,16 +1,18 @@
-import { memo } from 'react';
-import { Clock, Trash2, X } from 'lucide-react';
-import type { ChatMutedUserEntry, ChatReportRecord } from '../../types.ts';
-import { SLOW_MODE_OPTIONS } from './chatHelpers.tsx';
+import { memo, useEffect, useState } from 'react';
+import { Clock, Lock, Search, Trash2, VolumeX, X } from 'lucide-react';
+import type { ChatMentionUser, ChatMutedUserEntry, ChatReportRecord } from '../../types.ts';
+import { ChatAvatar, SLOW_MODE_OPTIONS } from './chatHelpers.tsx';
 
 interface ChatModerationPanelProps {
   slowModeSec: number;
+  adminOnly: boolean;
   clearingChat: boolean;
   confirmClearChat: boolean;
   activeMutedList: ChatMutedUserEntry[];
   reports: ChatReportRecord[];
   unresolvedReportsCount: number;
-  onSetSlowMode: (seconds: number) => void;
+  resolveModerationToken: () => Promise<string | null>;
+  onSetSendMode: (seconds: number, adminOnly: boolean) => void;
   onRequestClearChat: () => void;
   onCancelClearChat: () => void;
   onConfirmClearChat: () => void;
@@ -23,12 +25,14 @@ interface ChatModerationPanelProps {
 
 export const ChatModerationPanel = memo(function ChatModerationPanel({
   slowModeSec,
+  adminOnly,
   clearingChat,
   confirmClearChat,
   activeMutedList,
   reports,
   unresolvedReportsCount,
-  onSetSlowMode,
+  resolveModerationToken,
+  onSetSendMode,
   onRequestClearChat,
   onCancelClearChat,
   onConfirmClearChat,
@@ -38,8 +42,50 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
   onMuteUser,
   onClose,
 }: ChatModerationPanelProps) {
+  const [userQuery, setUserQuery] = useState('');
+  const [userResults, setUserResults] = useState<ChatMentionUser[]>([]);
+  const [searchingUsers, setSearchingUsers] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setSearchingUsers(true);
+        try {
+          const token = await resolveModerationToken();
+          if (!token || cancelled) return;
+          const res = await fetch(
+            `/api/chat/users?q=${encodeURIComponent(userQuery.trim())}&limit=8`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+              signal: controller.signal,
+            }
+          );
+          if (!res.ok || cancelled) return;
+          const data = (await res.json()) as { users?: ChatMentionUser[] };
+          if (!cancelled && Array.isArray(data.users)) {
+            setUserResults(data.users);
+          }
+        } catch {
+          // Ignore abort / network errors
+        } finally {
+          if (!cancelled) setSearchingUsers(false);
+        }
+      })();
+    }, userQuery.trim() ? 140 : 0);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [resolveModerationToken, userQuery]);
+
+  const mutedUidSet = new Set(activeMutedList.map((entry) => entry.uid));
+
   return (
-    <div className="px-4 sm:px-5 py-3.5 bg-night-deep border-b border-white/10 shrink-0 space-y-4 max-h-72 overflow-y-auto">
+    <div className="px-4 sm:px-5 py-3.5 bg-night-deep border-b border-white/10 shrink-0 space-y-4 max-h-80 overflow-y-auto">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-semibold uppercase tracking-wider text-parchment/80">
           Керування чатом
@@ -54,28 +100,43 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
         </button>
       </div>
 
-      {/* Slow Mode & Clear Chat */}
+      {/* Send Mode (Free / Slow-mode / Admin-only) & Clear Chat */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-medium text-paper flex items-center gap-1.5 whitespace-nowrap">
             <Clock className="w-3.5 h-3.5 text-silver" />
-            Повільний режим
+            Режим відправки
           </span>
-          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.04] border border-white/10">
-            {SLOW_MODE_OPTIONS.map((sec) => (
-              <button
-                key={sec}
-                type="button"
-                onClick={() => onSetSlowMode(sec)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                  slowModeSec === sec
-                    ? 'bg-silver text-night'
-                    : 'text-parchment hover:text-paper hover:bg-white/[0.06]'
-                }`}
-              >
-                {sec === 0 ? 'Вимк.' : `${sec}с`}
-              </button>
-            ))}
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.04] border border-white/10 flex-wrap">
+            {SLOW_MODE_OPTIONS.map((sec) => {
+              const active = !adminOnly && slowModeSec === sec;
+              return (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() => onSetSendMode(sec, false)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    active
+                      ? 'bg-silver text-night'
+                      : 'text-parchment hover:text-paper hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {sec === 0 ? 'Всі' : `${sec}с`}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => onSetSendMode(slowModeSec, !adminOnly)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                adminOnly
+                  ? 'bg-amber-400 text-night font-semibold'
+                  : 'text-amber-200 hover:bg-amber-400/15'
+              }`}
+            >
+              <Lock className="w-3 h-3" />
+              <span>Лише адмін</span>
+            </button>
           </div>
         </div>
 
@@ -109,6 +170,94 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
               <span>{clearingChat ? 'Очищення...' : 'Підтвердити'}</span>
             </button>
           </div>
+        )}
+      </div>
+
+      {/* Quick User Search & Mute */}
+      <div className="space-y-2">
+        <p className="text-xs font-semibold text-parchment flex items-center gap-1.5">
+          <VolumeX className="w-3.5 h-3.5 text-amber-300" />
+          <span>Блокування учасника</span>
+        </p>
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-parchment/60 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={userQuery}
+            onChange={(e) => setUserQuery(e.target.value)}
+            placeholder="Пошук читача за іменем..."
+            className="w-full pl-8 pr-8 py-1.5 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-paper placeholder:text-parchment/50 focus:outline-none focus:border-silver/50"
+          />
+          {userQuery && (
+            <button
+              type="button"
+              onClick={() => setUserQuery('')}
+              aria-label="Очистити пошук"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-parchment/70 hover:text-paper cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+        {searchingUsers ? (
+          <p className="text-[11px] text-parchment/60">Пошук...</p>
+        ) : (
+          userResults.filter((u) => !u.isAdmin).length > 0 && (
+            <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+              {userResults
+                .filter((u) => !u.isAdmin)
+                .slice(0, 6)
+                .map((person) => {
+                  const isMuted = mutedUidSet.has(person.uid);
+                  return (
+                    <div
+                      key={person.uid}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.04] border border-white/5 text-xs"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="w-5 h-5 rounded-full bg-night-elevated overflow-hidden flex items-center justify-center shrink-0">
+                          <ChatAvatar photoUrl={person.photoUrl} displayName={person.displayName} />
+                        </span>
+                        <span className="text-paper truncate">{person.displayName}</span>
+                      </span>
+                      {isMuted ? (
+                        <button
+                          type="button"
+                          onClick={() => onUnmuteUser(person.uid, person.displayName)}
+                          className="text-xs font-medium text-emerald-300 hover:underline shrink-0 cursor-pointer whitespace-nowrap"
+                        >
+                          Зняти мут
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onMuteUser(person.uid, person.displayName, 15)}
+                            className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-[11px] cursor-pointer"
+                          >
+                            15 хв
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onMuteUser(person.uid, person.displayName, 60)}
+                            className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-[11px] cursor-pointer"
+                          >
+                            1 год
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onMuteUser(person.uid, person.displayName, 0)}
+                            className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11px] cursor-pointer"
+                          >
+                            Назавжди
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          )
         )}
       </div>
 

@@ -1,19 +1,8 @@
 import { create } from 'zustand';
-import type { RadioStationId, RadioTrack, WeeklyMusicSelection } from '../types.ts';
+import type { RadioTrack, WeeklyMusicSelection } from '../types.ts';
 
-export const RADIO_ENABLED_STORAGE_KEY = 'dankiv_radio_enabled_v1';
 const RADIO_VOLUME_STORAGE_KEY = 'dankiv_radio_volume_v1';
 const RADIO_MUTED_STORAGE_KEY = 'dankiv_radio_muted_v1';
-
-function readInitialRadioEnabled(): boolean {
-  try {
-    const saved = localStorage.getItem(RADIO_ENABLED_STORAGE_KEY);
-    if (saved !== null) return saved === 'true';
-    return true;
-  } catch {
-    return true;
-  }
-}
 
 function readInitialRadioVolume(): number {
   try {
@@ -35,7 +24,8 @@ function readInitialRadioMuted(): boolean {
   }
 }
 
-export type RadioPlaybackScope = 'repertoire' | 'wave' | 'saved';
+export type RadioPlaybackScope = 'all' | 'saved';
+export type RadioListSort = 'newest' | 'likes';
 
 export interface RadioHandlers {
   selectTrack: (trackId: string, autoPlay?: boolean, scope?: RadioPlaybackScope) => void;
@@ -45,13 +35,11 @@ export interface RadioHandlers {
   seekTo: (ms: number) => void;
   setVolume: (vol: number) => void;
   toggleMute: () => void;
-  changeStation: (station: RadioStationId) => void;
   changePlaybackScope: (scope: RadioPlaybackScope) => void;
   pauseRadio: () => void;
   notifyTracksUpdated: (
     nextAllTracks: RadioTrack[],
-    activateTrackId?: string | null,
-    targetStation?: RadioStationId
+    activateTrackId?: string | null
   ) => void;
 }
 
@@ -65,13 +53,11 @@ export type PendingRadioAction =
   | { type: 'nextTrack' }
   | { type: 'prevTrack' }
   | { type: 'togglePlay' }
-  | { type: 'changeStation'; station: RadioStationId }
   | { type: 'changePlaybackScope'; scope: RadioPlaybackScope }
   | {
       type: 'notifyTracksUpdated';
       nextAllTracks: RadioTrack[];
       activateTrackId?: string | null;
-      targetStation?: RadioStationId;
     };
 
 let pendingRadioActionsQueue: PendingRadioAction[] = [];
@@ -93,8 +79,8 @@ interface RadioState {
   firestoreRadioTracks: RadioTrack[] | null;
   hasHydratedFirestoreRadio: boolean;
   firestoreWeeklyMusic: WeeklyMusicSelection[] | null;
-  activeRadioStation: RadioStationId;
   radioPlaybackScope: RadioPlaybackScope;
+  radioListSort: RadioListSort;
   radioCurrentTrackId: string | null;
   radioIsPlaying: boolean;
   radioIsLoadingTrack: boolean;
@@ -105,9 +91,6 @@ interface RadioState {
   radioPlayerError: string | null;
   radioBootstrapSrc: string | null;
   radioShowDirectEmbed: boolean;
-  radioEnabled: boolean;
-  radioMinimizedEligible: boolean;
-  radioListenersCount: number;
   likingTrackId: string | null;
   trackLikeAnim: {
     trackId: string;
@@ -122,8 +105,8 @@ interface RadioState {
   ) => void;
   setHasHydratedFirestoreRadio: (hydrated: boolean) => void;
   setFirestoreWeeklyMusic: (selections: WeeklyMusicSelection[] | null) => void;
-  setActiveRadioStation: (station: RadioStationId) => void;
   setRadioPlaybackScope: (scope: RadioPlaybackScope) => void;
+  setRadioListSort: (sort: RadioListSort) => void;
   setRadioCurrentTrackId: (id: string | null) => void;
   setRadioIsPlaying: (playing: boolean) => void;
   setRadioIsLoadingTrack: (loading: boolean) => void;
@@ -134,9 +117,6 @@ interface RadioState {
   setRadioPlayerError: (err: string | null) => void;
   setRadioBootstrapSrc: (src: string | null) => void;
   setRadioShowDirectEmbed: (show: boolean | ((prev: boolean) => boolean)) => void;
-  setRadioEnabled: (enabled: boolean) => void;
-  setRadioMinimizedEligible: (eligible: boolean) => void;
-  setRadioListenersCount: (count: number) => void;
   setLikingTrackId: (trackId: string | null) => void;
   triggerTrackLikeAnim: (
     trackId: string,
@@ -151,8 +131,8 @@ export const useRadioStore = create<RadioState>((set) => ({
   firestoreRadioTracks: null,
   hasHydratedFirestoreRadio: false,
   firestoreWeeklyMusic: null,
-  activeRadioStation: 'indie',
-  radioPlaybackScope: 'repertoire',
+  radioPlaybackScope: 'all',
+  radioListSort: 'newest',
   radioCurrentTrackId: null,
   radioIsPlaying: false,
   radioIsLoadingTrack: false,
@@ -163,9 +143,6 @@ export const useRadioStore = create<RadioState>((set) => ({
   radioPlayerError: null,
   radioBootstrapSrc: null,
   radioShowDirectEmbed: false,
-  radioEnabled: readInitialRadioEnabled(),
-  radioMinimizedEligible: false,
-  radioListenersCount: 0,
   likingTrackId: null,
   trackLikeAnim: null,
   handlers: {
@@ -173,7 +150,6 @@ export const useRadioStore = create<RadioState>((set) => ({
       pendingRadioActionsQueue.push({ type: 'selectTrack', trackId, autoPlay, scope });
       set((state) => ({
         radioEngineRequested: true,
-        ...(autoPlay ? { radioMinimizedEligible: true } : {}),
         ...(scope ? { radioPlaybackScope: scope } : {}),
         radioCurrentTrackId: trackId,
         radioIsLoadingTrack: autoPlay ? true : state.radioIsLoadingTrack,
@@ -181,17 +157,16 @@ export const useRadioStore = create<RadioState>((set) => ({
     },
     nextTrack: () => {
       pendingRadioActionsQueue.push({ type: 'nextTrack' });
-      set({ radioEngineRequested: true, radioMinimizedEligible: true, radioIsLoadingTrack: true });
+      set({ radioEngineRequested: true, radioIsLoadingTrack: true });
     },
     prevTrack: () => {
       pendingRadioActionsQueue.push({ type: 'prevTrack' });
-      set({ radioEngineRequested: true, radioMinimizedEligible: true, radioIsLoadingTrack: true });
+      set({ radioEngineRequested: true, radioIsLoadingTrack: true });
     },
     togglePlay: () => {
       pendingRadioActionsQueue.push({ type: 'togglePlay' });
       set((state) => ({
         radioEngineRequested: true,
-        radioMinimizedEligible: true,
         radioIsLoadingTrack: !(state.radioIsPlaying || state.radioIsLoadingTrack),
       }));
     },
@@ -220,14 +195,6 @@ export const useRadioStore = create<RadioState>((set) => ({
         return { radioIsMuted: nextMuted };
       });
     },
-    changeStation: (station) => {
-      pendingRadioActionsQueue.push({ type: 'changeStation', station });
-      set((state) => ({
-        radioEngineRequested: true,
-        radioPlaybackScope: state.radioPlaybackScope === 'saved' ? 'repertoire' : state.radioPlaybackScope,
-        activeRadioStation: station,
-      }));
-    },
     changePlaybackScope: (scope) => {
       pendingRadioActionsQueue.push({ type: 'changePlaybackScope', scope });
       set({
@@ -237,16 +204,15 @@ export const useRadioStore = create<RadioState>((set) => ({
     },
     pauseRadio: () => {
       pendingRadioActionsQueue = pendingRadioActionsQueue.filter(
-        (action) => action.type === 'notifyTracksUpdated' || action.type === 'changeStation'
+        (action) => action.type === 'notifyTracksUpdated'
       );
       set({ radioIsPlaying: false, radioIsLoadingTrack: false });
     },
-    notifyTracksUpdated: (nextAllTracks, activateTrackId, targetStation) => {
+    notifyTracksUpdated: (nextAllTracks, activateTrackId) => {
       pendingRadioActionsQueue.push({
         type: 'notifyTracksUpdated',
         nextAllTracks,
         activateTrackId,
-        targetStation,
       });
       set({ radioEngineRequested: true });
     },
@@ -261,8 +227,8 @@ export const useRadioStore = create<RadioState>((set) => ({
     })),
   setHasHydratedFirestoreRadio: (hasHydratedFirestoreRadio) => set({ hasHydratedFirestoreRadio }),
   setFirestoreWeeklyMusic: (firestoreWeeklyMusic) => set({ firestoreWeeklyMusic }),
-  setActiveRadioStation: (activeRadioStation) => set({ activeRadioStation }),
   setRadioPlaybackScope: (radioPlaybackScope) => set({ radioPlaybackScope }),
+  setRadioListSort: (radioListSort) => set({ radioListSort }),
   setRadioCurrentTrackId: (radioCurrentTrackId) => set({ radioCurrentTrackId }),
   setRadioIsPlaying: (radioIsPlaying) => set({ radioIsPlaying }),
   setRadioIsLoadingTrack: (radioIsLoadingTrack) => set({ radioIsLoadingTrack }),
@@ -294,22 +260,6 @@ export const useRadioStore = create<RadioState>((set) => ({
       radioShowDirectEmbed:
         typeof show === 'function' ? show(state.radioShowDirectEmbed) : show,
     })),
-  setRadioEnabled: (radioEnabled) => {
-    try {
-      localStorage.setItem(RADIO_ENABLED_STORAGE_KEY, radioEnabled ? 'true' : 'false');
-    } catch {
-      // Ignore storage errors
-    }
-    set((state) => ({
-      radioEnabled,
-      radioMinimizedEligible: radioEnabled ? state.radioMinimizedEligible : false,
-    }));
-  },
-  setRadioMinimizedEligible: (radioMinimizedEligible) => set({ radioMinimizedEligible }),
-  setRadioListenersCount: (count) => {
-    const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
-    set((state) => (state.radioListenersCount === normalized ? state : { radioListenersCount: normalized }));
-  },
   setLikingTrackId: (likingTrackId) => set({ likingTrackId }),
   triggerTrackLikeAnim: (trackId, phase, aliasTrackId) =>
     set((state) => ({

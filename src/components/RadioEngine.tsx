@@ -12,7 +12,7 @@ import {
 } from '../store/useRadioStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import { useWeeklyMusicStore } from '../store/useWeeklyMusicStore.ts';
-import type { RadioDailyPlaylist, RadioStationId, RadioTrack } from '../types.ts';
+import type { RadioTrack } from '../types.ts';
 import {
   hasRadioTelemetryWaveform,
   setRadioTelemetryWaveform,
@@ -22,13 +22,7 @@ import {
   subscribeRadioTracks,
   syncLegacyServerTracksToFirestore,
 } from '../utils/radioFirestore.ts';
-import {
-  annotateAllRadioTracksWithRepertoire,
-  getAllStationTracksOrdered,
-  getRadioDailyDateKey,
-  selectRadioStationRepertoire,
-} from '../utils/radioRepertoire.ts';
-import { useRadioDerivedState } from '../utils/radioSelectors.ts';
+import { sortUnifiedRadioTracks, useRadioDerivedState } from '../utils/radioSelectors.ts';
 import {
   fetchSoundCloudWaveform,
   getSoundCloudPlayerSrc,
@@ -85,7 +79,6 @@ export const RadioEngine = memo(function RadioEngine({
   const updateRadioTrackPlaysInCatalog = useCatalogStore((s) => s.updateRadioTrackPlaysInCatalog);
 
   const firestoreRadioTracks = useRadioStore((s) => s.firestoreRadioTracks);
-  const activeRadioStation = useRadioStore((s) => s.activeRadioStation);
   const radioPlaybackScope = useRadioStore((s) => s.radioPlaybackScope);
   const radioCurrentTrackId = useRadioStore((s) => s.radioCurrentTrackId);
   const radioIsPlaying = useRadioStore((s) => s.radioIsPlaying);
@@ -93,14 +86,12 @@ export const RadioEngine = memo(function RadioEngine({
   const radioDurationMs = useRadioStore((s) => s.radioDurationMs);
   const radioVolume = useRadioStore((s) => s.radioVolume);
   const radioIsMuted = useRadioStore((s) => s.radioIsMuted);
-  const radioEnabled = useRadioStore((s) => s.radioEnabled);
   const radioBootstrapSrc = useRadioStore((s) => s.radioBootstrapSrc);
   const radioShowDirectEmbed = useRadioStore((s) => s.radioShowDirectEmbed);
 
   const requestRadioEngine = useRadioStore((s) => s.requestRadioEngine);
   const setFirestoreRadioTracks = useRadioStore((s) => s.setFirestoreRadioTracks);
   const setHasHydratedFirestoreRadio = useRadioStore((s) => s.setHasHydratedFirestoreRadio);
-  const setActiveRadioStation = useRadioStore((s) => s.setActiveRadioStation);
   const setRadioPlaybackScope = useRadioStore((s) => s.setRadioPlaybackScope);
   const setRadioCurrentTrackId = useRadioStore((s) => s.setRadioCurrentTrackId);
   const setRadioIsPlaying = useRadioStore((s) => s.setRadioIsPlaying);
@@ -112,10 +103,9 @@ export const RadioEngine = memo(function RadioEngine({
   const setRadioPlayerError = useRadioStore((s) => s.setRadioPlayerError);
   const setRadioBootstrapSrc = useRadioStore((s) => s.setRadioBootstrapSrc);
   const setRadioShowDirectEmbed = useRadioStore((s) => s.setRadioShowDirectEmbed);
-  const setRadioMinimizedEligible = useRadioStore((s) => s.setRadioMinimizedEligible);
   const setHandlers = useRadioStore((s) => s.setHandlers);
 
-  const { allRadioTracks, radioTracks, stationAllTracks, savedRadioTracks, activeRadioTrack } =
+  const { allRadioTracks, radioTracks, savedRadioTracks, activeRadioTrack } =
     useRadioDerivedState();
 
   const isGuestAuthenticated = Boolean(guestUser);
@@ -135,12 +125,8 @@ export const RadioEngine = memo(function RadioEngine({
   allRadioTracksRef.current = allRadioTracks;
   const radioTracksRef = useRef<RadioTrack[]>(radioTracks);
   radioTracksRef.current = radioTracks;
-  const stationAllTracksRef = useRef<RadioTrack[]>(stationAllTracks);
-  stationAllTracksRef.current = stationAllTracks;
   const savedRadioTracksRef = useRef<RadioTrack[]>(savedRadioTracks);
   savedRadioTracksRef.current = savedRadioTracks;
-  const activeRadioStationRef = useRef<RadioStationId>(activeRadioStation);
-  activeRadioStationRef.current = activeRadioStation;
   const radioPlaybackScopeRef = useRef<RadioPlaybackScope>(radioPlaybackScope);
   radioPlaybackScopeRef.current = radioPlaybackScope;
   const radioIsPlayingRef = useRef(radioIsPlaying);
@@ -154,7 +140,6 @@ export const RadioEngine = memo(function RadioEngine({
   const radioIsMutedRef = useRef(radioIsMuted);
   radioIsMutedRef.current = radioIsMuted;
   const userInitiatedPauseRef = useRef(false);
-  const hasAutoStartedSectionRef = useRef(false);
   const lastPlayAttemptAtRef = useRef(0);
   const lastSeekAtRef = useRef(0);
   const playConfirmedProgressRef = useRef(false);
@@ -235,14 +220,13 @@ export const RadioEngine = memo(function RadioEngine({
         res && res.ok
           ? (res.json() as Promise<{
               tracks?: RadioTrack[];
-              dailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
             }>)
           : null
       )
       .then((data) => {
         if (!active || !data || !Array.isArray(data.tracks)) return;
         adminPlaysHydratedRef.current = true;
-        setRadioTracksInCatalog(data.tracks, data.dailyPlaylists);
+        setRadioTracksInCatalog(data.tracks);
       })
       .catch(() => {});
     return () => {
@@ -297,14 +281,7 @@ export const RadioEngine = memo(function RadioEngine({
     if (scope === 'saved') {
       return savedRadioTracksRef.current;
     }
-    if (scope === 'wave') {
-      return stationAllTracksRef.current.length > 0
-        ? stationAllTracksRef.current
-        : radioTracksRef.current;
-    }
-    return radioTracksRef.current.length > 0
-      ? radioTracksRef.current
-      : stationAllTracksRef.current;
+    return radioTracksRef.current;
   }, []);
 
   const getTrackEmbedTarget = useCallback((track?: RadioTrack | null): string | null => {
@@ -371,7 +348,6 @@ export const RadioEngine = memo(function RadioEngine({
     updateRadioTelemetryPlayback({
       isPlaying: Boolean(guestUser && radioIsPlaying),
       trackId: activeRadioTrack?.id ?? null,
-      trackStation: activeRadioTrack?.station ?? activeRadioStation,
       durationMs: radioDurationMs,
       volume: radioVolume,
       isMuted: radioIsMuted,
@@ -380,8 +356,6 @@ export const RadioEngine = memo(function RadioEngine({
     guestUser,
     radioIsPlaying,
     activeRadioTrack?.id,
-    activeRadioTrack?.station,
-    activeRadioStation,
     radioDurationMs,
     radioVolume,
     radioIsMuted,
@@ -594,7 +568,6 @@ export const RadioEngine = memo(function RadioEngine({
       const target =
         savedRadioTracksRef.current.find((t) => t.id === trackId) ??
         allRadioTracksRef.current.find((t) => t.id === trackId) ??
-        stationAllTracksRef.current.find((t) => t.id === trackId) ??
         radioTracksRef.current.find((t) => t.id === trackId);
       if (!target) return false;
 
@@ -605,10 +578,6 @@ export const RadioEngine = memo(function RadioEngine({
       radioCurrentTrackIdRef.current = target.id;
       setRadioCurrentTrackId(target.id);
       setRadioPlayerError(null);
-      if (scope !== 'saved' && target.station && target.station !== activeRadioStationRef.current) {
-        setActiveRadioStation(target.station);
-        activeRadioStationRef.current = target.station;
-      }
 
       const targetUrl = getTrackEmbedTarget(target);
       if (targetUrl) {
@@ -635,7 +604,6 @@ export const RadioEngine = memo(function RadioEngine({
       getTrackEmbedTarget,
       bootstrapRadioIframe,
       loadTrackIntoWidget,
-      setActiveRadioStation,
       setRadioPlaybackScope,
       setRadioCurrentTrackId,
       setRadioIsLoadingTrack,
@@ -797,7 +765,6 @@ export const RadioEngine = memo(function RadioEngine({
       setRadioCurrentTrackId(targetTrack.id);
     }
 
-    setRadioMinimizedEligible(true);
     consecutiveErrorsRef.current = 0;
     playBounceRetryRef.current = 0;
     userInitiatedPauseRef.current = false;
@@ -833,7 +800,6 @@ export const RadioEngine = memo(function RadioEngine({
     setRadioCurrentTrackId,
     setRadioIsPlaying,
     setRadioIsLoadingTrack,
-    setRadioMinimizedEligible,
     setRadioPlayerError,
   ]);
 
@@ -892,99 +858,6 @@ export const RadioEngine = memo(function RadioEngine({
     });
   }, [setRadioIsMuted]);
 
-  const runRadioStationChange = useCallback(
-    (nextStation: RadioStationId, forceSync = false): boolean => {
-      if (!isGuestAuthenticated) return false;
-      const nextScope: RadioPlaybackScope =
-        radioPlaybackScopeRef.current === 'saved' ? 'repertoire' : radioPlaybackScopeRef.current;
-      setRadioPlaybackScope(nextScope);
-      radioPlaybackScopeRef.current = nextScope;
-
-      if (!forceSync && nextStation === activeRadioStationRef.current) return true;
-      activeRadioStationRef.current = nextStation;
-      setActiveRadioStation(nextStation);
-      setRadioPlayerError(null);
-      consecutiveErrorsRef.current = 0;
-
-      if (allRadioTracksRef.current.length === 0) {
-        return false;
-      }
-
-      const dailyPlaylists = useCatalogStore.getState().catalog?.radioDailyPlaylists;
-      const dateKey = getRadioDailyDateKey();
-      const stationPlaylist = dailyPlaylists?.[nextStation];
-      const nextList =
-        nextScope === 'wave'
-          ? getAllStationTracksOrdered(
-              allRadioTracksRef.current,
-              nextStation,
-              dateKey,
-              stationPlaylist
-            )
-          : selectRadioStationRepertoire(
-              allRadioTracksRef.current,
-              nextStation,
-              dateKey,
-              stationPlaylist
-            ).repertoireTracks;
-
-      if (nextList.length === 0) {
-        if (radioWidgetRef.current && radioWidgetReadyRef.current) {
-          radioWidgetRef.current.pause();
-        }
-        radioPendingAutoPlayRef.current = false;
-        radioCurrentTrackIdRef.current = null;
-        setRadioCurrentTrackId(null);
-        setRadioIsPlaying(false);
-        setRadioIsLoadingTrack(false);
-        setRadioPositionMs(0);
-        setRadioDurationMs(0);
-        return true;
-      }
-
-      const firstTrack = nextList[0];
-      radioCurrentTrackIdRef.current = firstTrack.id;
-      setRadioCurrentTrackId(firstTrack.id);
-
-      // Preserve play vs pause state cleanly when switching waves
-      const shouldAutoPlay = Boolean(
-        isGuestAuthenticated &&
-          (radioIsPlayingRef.current || (activeSection === 'radio' && !userInitiatedPauseRef.current))
-      );
-      const targetUrl = getTrackEmbedTarget(firstTrack);
-      if (isGuestAuthenticated && targetUrl) {
-        if (!radioBootstrapSrcRef.current) {
-          bootstrapRadioIframe(targetUrl, shouldAutoPlay);
-          return true;
-        }
-        loadTrackIntoWidget(targetUrl, shouldAutoPlay);
-      }
-      return true;
-    },
-    [
-      activeSection,
-      isGuestAuthenticated,
-      getTrackEmbedTarget,
-      bootstrapRadioIframe,
-      loadTrackIntoWidget,
-      setActiveRadioStation,
-      setRadioCurrentTrackId,
-      setRadioDurationMs,
-      setRadioIsLoadingTrack,
-      setRadioIsPlaying,
-      setRadioPlaybackScope,
-      setRadioPlayerError,
-      setRadioPositionMs,
-    ]
-  );
-
-  const handleRadioStationChange = useCallback(
-    (nextStation: RadioStationId) => {
-      void runRadioStationChange(nextStation);
-    },
-    [runRadioStationChange]
-  );
-
   const runRadioScopeChange = useCallback(
     (nextScope: RadioPlaybackScope, forceSync = false): boolean => {
       if (!isGuestAuthenticated) return false;
@@ -1039,52 +912,27 @@ export const RadioEngine = memo(function RadioEngine({
   );
 
   const handleRadioTracksUpdated = useCallback(
-    (
-      nextAllTracks: RadioTrack[],
-      activateTrackId?: string | null,
-      targetStation?: RadioStationId
-    ) => {
-      if (targetStation) {
-        activeRadioStationRef.current = targetStation;
-        setActiveRadioStation(targetStation);
-      }
-      const dailyPlaylists = useCatalogStore.getState().catalog?.radioDailyPlaylists;
-      const dateKey = getRadioDailyDateKey();
-      const annotated = annotateAllRadioTracksWithRepertoire(
-        nextAllTracks,
-        dateKey,
-        dailyPlaylists
-      );
+    (nextAllTracks: RadioTrack[], activateTrackId?: string | null) => {
       legacyRadioSeededRef.current = true;
       hadFirestoreRadioTracksRef.current = true;
       setHasHydratedFirestoreRadio(true);
       radioCloudMutationUntilRef.current = Date.now() + 5000;
-      serverRadioSyncedRef.current = annotated
-        .map((t) => `${t.id}:${t.station || 'indie'}:${t.order ?? 0}`)
+      serverRadioSyncedRef.current = nextAllTracks
+        .map((t) => `${t.id}:${t.order ?? 0}`)
         .join('|');
-      setFirestoreRadioTracks((prev) => (prev !== null ? annotated : prev));
-      setRadioTracksInCatalog(annotated, dailyPlaylists);
-      allRadioTracksRef.current = annotated;
-      const effectiveStation = targetStation ?? activeRadioStationRef.current;
-      const stationPlaylist = dailyPlaylists?.[effectiveStation];
-      radioTracksRef.current = selectRadioStationRepertoire(
-        annotated,
-        effectiveStation,
-        dateKey,
-        stationPlaylist
-      ).repertoireTracks;
-      stationAllTracksRef.current = getAllStationTracksOrdered(
-        annotated,
-        effectiveStation,
-        dateKey,
-        stationPlaylist
+      setFirestoreRadioTracks((prev) => (prev !== null ? nextAllTracks : prev));
+      setRadioTracksInCatalog(nextAllTracks);
+      allRadioTracksRef.current = nextAllTracks;
+      const unified = sortUnifiedRadioTracks(
+        nextAllTracks,
+        useRadioStore.getState().radioListSort
       );
+      radioTracksRef.current = unified;
       if (activateTrackId && isGuestAuthenticated) {
-        const target = annotated.find((t) => t.id === activateTrackId);
+        const target = nextAllTracks.find((t) => t.id === activateTrackId);
         if (target) {
-          const scopeToUse: RadioPlaybackScope = target.inRepertoire ? 'repertoire' : 'wave';
-          setRadioPlaybackScope(scopeToUse);
-          radioPlaybackScopeRef.current = scopeToUse;
+          setRadioPlaybackScope('all');
+          radioPlaybackScopeRef.current = 'all';
           radioCurrentTrackIdRef.current = target.id;
           setRadioCurrentTrackId(target.id);
           setRadioPlayerError(null);
@@ -1106,7 +954,6 @@ export const RadioEngine = memo(function RadioEngine({
       getTrackEmbedTarget,
       bootstrapRadioIframe,
       loadTrackIntoWidget,
-      setActiveRadioStation,
       setFirestoreRadioTracks,
       setHasHydratedFirestoreRadio,
       setRadioCurrentTrackId,
@@ -1143,8 +990,8 @@ export const RadioEngine = memo(function RadioEngine({
       if (typeof MediaMetadata !== 'undefined') {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: activeRadioTrack.title,
-          artist: activeRadioTrack.artist || 'Андрій Даньків — Радіо',
-          album: activeRadioTrack.station === 'electronic' ? 'Електроніка' : 'Інді',
+          artist: activeRadioTrack.artist || 'Андрій Даньків — Пісні',
+          album: 'Музичний список',
           ...(activeRadioTrack.artworkUrl
             ? {
                 artwork: [
@@ -1185,7 +1032,6 @@ export const RadioEngine = memo(function RadioEngine({
       seekTo: handleRadioSeekTo,
       setVolume: handleRadioVolumeChange,
       toggleMute: handleRadioToggleMute,
-      changeStation: handleRadioStationChange,
       changePlaybackScope: handleRadioScopeChange,
       pauseRadio: handlePauseRadio,
       notifyTracksUpdated: handleRadioTracksUpdated,
@@ -1201,7 +1047,6 @@ export const RadioEngine = memo(function RadioEngine({
     handleRadioSeekTo,
     handleRadioVolumeChange,
     handleRadioToggleMute,
-    handleRadioStationChange,
     handleRadioScopeChange,
     handlePauseRadio,
     handleRadioTracksUpdated,
@@ -1221,9 +1066,7 @@ export const RadioEngine = memo(function RadioEngine({
     const failed: PendingRadioAction[] = [];
     for (const action of pending) {
       let executed = true;
-      if (action.type === 'changeStation') {
-        executed = runRadioStationChange(action.station, true);
-      } else if (action.type === 'changePlaybackScope') {
+      if (action.type === 'changePlaybackScope') {
         executed = runRadioScopeChange(action.scope, true);
       } else if (action.type === 'selectTrack') {
         executed = runRadioSelectTrack(action.trackId, action.autoPlay, action.scope);
@@ -1234,11 +1077,7 @@ export const RadioEngine = memo(function RadioEngine({
       } else if (action.type === 'togglePlay') {
         executed = runRadioTogglePlay();
       } else if (action.type === 'notifyTracksUpdated') {
-        handleRadioTracksUpdated(
-          action.nextAllTracks,
-          action.activateTrackId,
-          action.targetStation
-        );
+        handleRadioTracksUpdated(action.nextAllTracks, action.activateTrackId);
         executed = true;
       }
       if (!executed) {
@@ -1252,7 +1091,6 @@ export const RadioEngine = memo(function RadioEngine({
     isGuestAuthenticated,
     allRadioTracks,
     savedRadioTracks,
-    runRadioStationChange,
     runRadioScopeChange,
     runRadioSelectTrack,
     runAdvanceQueueTrack,
@@ -1323,10 +1161,10 @@ export const RadioEngine = memo(function RadioEngine({
       return;
     }
     const firestoreKey = firestoreRadioTracks
-      .map((t) => `${t.id}:${t.station}:${t.order ?? 0}`)
+      .map((t) => `${t.id}:${t.order ?? 0}`)
       .join('|');
     const serverKey = serverTracks
-      .map((t) => `${t.id}:${t.station || 'indie'}:${t.order ?? 0}`)
+      .map((t) => `${t.id}:${t.order ?? 0}`)
       .join('|');
     if (
       (firestoreRadioTracks.length > 0 || hadFirestoreRadioTracksRef.current) &&
@@ -1348,13 +1186,12 @@ export const RadioEngine = memo(function RadioEngine({
             res.ok
               ? (res.json() as Promise<{
                   radioTracks?: RadioTrack[];
-                  radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
                 }>)
               : null
           )
           .then((data) => {
-            if (data?.radioTracks && data.radioDailyPlaylists) {
-              setRadioTracksInCatalog(data.radioTracks, data.radioDailyPlaylists);
+            if (data?.radioTracks) {
+              setRadioTracksInCatalog(data.radioTracks);
             }
           })
           .catch(() => {});
@@ -1383,11 +1220,9 @@ export const RadioEngine = memo(function RadioEngine({
       radioLoadedUrlRef.current = null;
       radioPendingAutoPlayRef.current = false;
       radioBootstrapInFlightRef.current = false;
-      hasAutoStartedSectionRef.current = false;
       userInitiatedPauseRef.current = false;
       setRadioBootstrapSrc(null);
       setRadioShowDirectEmbed(false);
-      setRadioMinimizedEligible(false);
       setRadioIsPlaying(false);
       setRadioIsLoadingTrack(false);
       setRadioPositionMs(0);
@@ -1399,9 +1234,7 @@ export const RadioEngine = memo(function RadioEngine({
     const activeScopeList =
       radioPlaybackScope === 'saved'
         ? savedRadioTracks
-        : radioPlaybackScope === 'wave' && stationAllTracks.length > 0
-          ? stationAllTracks
-          : radioTracks;
+        : radioTracks;
 
     if (activeScopeList.length === 0) {
       if (radioPlaybackScope === 'saved' && radioIsPlayingRef.current) {
@@ -1439,7 +1272,6 @@ export const RadioEngine = memo(function RadioEngine({
   }, [
     isGuestAuthenticated,
     radioTracks,
-    stationAllTracks,
     savedRadioTracks,
     radioPlaybackScope,
     radioCurrentTrackId,
@@ -1455,7 +1287,6 @@ export const RadioEngine = memo(function RadioEngine({
     setRadioPlayerError,
     setRadioPositionMs,
     setRadioShowDirectEmbed,
-    setRadioMinimizedEligible,
   ]);
 
   // Loading watchdog: auto-skip broken track if ether is active, else recover cleanly
@@ -1493,58 +1324,14 @@ export const RadioEngine = memo(function RadioEngine({
     const targetUrl = getTrackEmbedTarget(activeRadioTrack);
     if (!isGuestAuthenticated || radioBootstrapSrc || !targetUrl) return;
     if (activeSection !== 'radio' && !radioPendingAutoPlayRef.current) return;
-    const shouldAutoPlay =
-      radioPendingAutoPlayRef.current ||
-      (activeSection === 'radio' &&
-        radioEnabled &&
-        !hasAutoStartedSectionRef.current &&
-        !userInitiatedPauseRef.current);
-    if (activeSection === 'radio' && shouldAutoPlay) {
-      hasAutoStartedSectionRef.current = true;
-    }
-    bootstrapRadioIframe(targetUrl, shouldAutoPlay);
+    bootstrapRadioIframe(targetUrl, radioPendingAutoPlayRef.current);
   }, [
     isGuestAuthenticated,
     radioBootstrapSrc,
     activeRadioTrack,
     activeSection,
-    radioEnabled,
     getTrackEmbedTarget,
     bootstrapRadioIframe,
-  ]);
-
-  // Only auto-start on initial entry into #radio when enabled and user hasn't paused
-  useEffect(() => {
-    if (activeSection !== 'radio' || !isGuestAuthenticated || !radioEnabled) return;
-    if (hasAutoStartedSectionRef.current || userInitiatedPauseRef.current || radioIsPlayingRef.current) {
-      return;
-    }
-    const target = activeRadioTrack;
-    const targetUrl = getTrackEmbedTarget(target);
-    if (!targetUrl) return;
-
-    hasAutoStartedSectionRef.current = true;
-    radioPendingAutoPlayRef.current = true;
-    const widget = radioWidgetRef.current;
-    if (widget && radioWidgetReadyRef.current && radioLoadedUrlRef.current === targetUrl) {
-      lastPlayAttemptAtRef.current = Date.now();
-      playConfirmedProgressRef.current = false;
-      setRadioIsLoadingTrack(true);
-      widget.play();
-    } else if (!radioBootstrapSrcRef.current) {
-      bootstrapRadioIframe(targetUrl, true);
-    } else if (radioLoadedUrlRef.current !== targetUrl) {
-      loadTrackIntoWidget(targetUrl, true);
-    }
-  }, [
-    activeSection,
-    isGuestAuthenticated,
-    radioEnabled,
-    activeRadioTrack,
-    getTrackEmbedTarget,
-    bootstrapRadioIframe,
-    loadTrackIntoWidget,
-    setRadioIsLoadingTrack,
   ]);
 
   useEffect(() => {
@@ -1611,7 +1398,6 @@ export const RadioEngine = memo(function RadioEngine({
           radioPendingAutoPlayRef.current = false;
           userInitiatedPauseRef.current = false;
           useWeeklyMusicStore.getState().handlers.pause();
-          setRadioMinimizedEligible(true);
           setRadioIsLoadingTrack(false);
           setRadioIsPlaying(true);
           setRadioPlayerError(null);
@@ -1859,7 +1645,6 @@ export const RadioEngine = memo(function RadioEngine({
     setRadioPlayerError,
     setRadioPositionMs,
     setRadioShowDirectEmbed,
-    setRadioMinimizedEligible,
   ]);
 
   if (!guestUser || !radioBootstrapSrc) return null;
@@ -1889,7 +1674,7 @@ export const RadioEngine = memo(function RadioEngine({
       <iframe
         ref={radioIframeRef}
         id={RADIO_IFRAME_ID}
-        title="Радіостанція SoundCloud"
+        title="Плеєр SoundCloud"
         src={radioBootstrapSrc}
         allow="autoplay; encrypted-media; fullscreen"
         tabIndex={radioShowDirectEmbed ? 0 : -1}

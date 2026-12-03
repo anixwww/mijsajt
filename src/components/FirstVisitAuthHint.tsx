@@ -1,4 +1,4 @@
-import { LogIn, MessagesSquare, Radio, Trophy, X } from 'lucide-react';
+import { LogIn, MessagesSquare, Music, Trophy, X } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useCallback, useEffect, useState } from 'react';
 import type { GuestUser, RememberedGuestHint } from '../types.ts';
@@ -103,7 +103,7 @@ export function FirstVisitAuthHint({
                   </p>
                   <p className="text-[11px] sm:text-xs text-parchment leading-relaxed">
                     Авторизація відкриє доступ до{' '}
-                    <span className="text-paper font-medium">радіо</span>,{' '}
+                    <span className="text-paper font-medium">списку пісень</span>,{' '}
                     <span className="text-paper font-medium">глобального чату</span>{' '}
                     та участі в{' '}
                     <span className="text-paper font-medium">рейтингу</span>.
@@ -124,8 +124,8 @@ export function FirstVisitAuthHint({
             <div className="flex items-center justify-between gap-2 pt-0.5">
               <div className="flex items-center gap-2 text-[11px] text-parchment min-w-0">
                 <span className="inline-flex items-center gap-1">
-                  <Radio className="w-3 h-3 text-[#C4B5FD]" />
-                  <span>Радіо</span>
+                  <Music className="w-3 h-3 text-[#C4B5FD]" />
+                  <span>Пісні</span>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1">
