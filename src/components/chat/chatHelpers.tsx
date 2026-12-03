@@ -4,7 +4,6 @@ import {
   FileText,
   Heart,
   MessageSquare,
-  Music,
   ShoppingBag,
   Sparkles,
   User,
@@ -179,17 +178,17 @@ export function renderHighlightedText(
 }
 
 export function AttachmentBadgeIcon({ type }: { type: ChatAttachmentType }) {
-  if (type === 'poem') return <BookOpen className="w-4 h-4 shrink-0 text-amber-300" />;
-  if (type === 'prose') return <FileText className="w-4 h-4 shrink-0 text-sky-300" />;
-  if (type === 'product') return <ShoppingBag className="w-4 h-4 shrink-0 text-violet-300" />;
-  return <Music className="w-4 h-4 shrink-0 text-emerald-300" />;
+  if (type === 'poem') return <BookOpen className="w-4 h-4 shrink-0 text-amber-500 dark:text-amber-300" />;
+  if (type === 'prose') return <FileText className="w-4 h-4 shrink-0 text-sky-600 dark:text-sky-300" />;
+  if (type === 'product') return <ShoppingBag className="w-4 h-4 shrink-0 text-violet-600 dark:text-violet-300" />;
+  return <Sparkles className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-300" />;
 }
 
 export function getAttachmentTypeLabel(type: ChatAttachmentType): string {
   if (type === 'poem') return 'Вірш';
   if (type === 'prose') return 'Проза';
   if (type === 'product') return 'Крамниця';
-  return 'Пісня';
+  return 'Допис';
 }
 
 export function SystemNewsIcon({
@@ -199,9 +198,6 @@ export function SystemNewsIcon({
   kind?: ChatSystemNewsKind;
   className?: string;
 }) {
-  if (kind === 'new_song') {
-    return <Music className={`${className} text-emerald-500 dark:text-emerald-300`} />;
-  }
   if (kind === 'new_poem') {
     return <BookOpen className={`${className} text-amber-600 dark:text-amber-300`} />;
   }

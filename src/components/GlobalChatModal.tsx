@@ -18,7 +18,6 @@ import {
 } from 'lucide-react';
 import { List, useDynamicRowHeight, type ListImperativeAPI } from 'react-window';
 import type {
-  ChatAttachmentType,
   ChatMessageAttachment,
   ChatMetaState,
   ChatMutedUserEntry,
@@ -27,9 +26,7 @@ import type {
   GuestUser,
   UserTopBadges,
 } from '../types.ts';
-import { useCatalogStore } from '../store/useCatalogStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
-import { useAllRadioTracks } from '../utils/radioSelectors.ts';
 import { shouldShowChatMessage, useChatSystemFilters } from '../utils/chatFeedSettings.ts';
 import { refreshCatalogForNewsMessageIfNeeded } from '../utils/chatPlayback.ts';
 import { triggerHapticFeedback, triggerLikeHapticFeedback } from '../utils/haptics.ts';
@@ -50,11 +47,7 @@ import {
   subscribeGlobalChatMessages,
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
-import {
-  AttachmentBadgeIcon,
-  ChatAvatar,
-  getAttachmentTypeLabel,
-} from './chat/chatHelpers.tsx';
+import { ChatAvatar } from './chat/chatHelpers.tsx';
 import { ChatMessageRow, type ChatMessageRowData } from './chat/ChatMessageItem.tsx';
 import { ChatSearchBar } from './chat/ChatSearchBar.tsx';
 import { ChatModerationPanel } from './chat/ChatModerationPanel.tsx';
@@ -89,10 +82,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     initialCacheRef.current = getCachedGlobalChatState();
   }
 
-  const catalog = useCatalogStore((s) => s.catalog);
   const isFullscreen = useUiStore((s) => s.chatFullscreen);
   const setChatFullscreen = useUiStore((s) => s.setChatFullscreen);
-  const allRadioTracks = useAllRadioTracks();
 
   const [messages, setMessages] = useState<GlobalChatMessage[]>(
     () => initialCacheRef.current?.messages || []
@@ -1277,22 +1268,12 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     [guestUser, onClose, onOpenAuthModal]
   );
 
-  const handleLongPressMessage = useCallback(
-    (msg: GlobalChatMessage) => {
-      if (!guestUser) {
-        onClose();
-        onOpenAuthModal();
-        return;
-      }
-      setReplyingTo(msg);
-      setActiveReactionPickerId(null);
-      setActiveMuteMenuId(null);
-      setConfirmDeleteId(null);
-      setActiveActionMenuId(msg.id);
-      window.requestAnimationFrame(() => inputRef.current?.focus());
-    },
-    [guestUser, onClose, onOpenAuthModal]
-  );
+  const handleLongPressMessage = useCallback((msg: GlobalChatMessage) => {
+    setActiveReactionPickerId(null);
+    setActiveMuteMenuId(null);
+    setConfirmDeleteId(null);
+    setActiveActionMenuId(msg.id);
+  }, []);
 
   const handleToggleActionMenu = useCallback((id: string) => {
     setActiveActionMenuId((prev) => (prev === id ? null : id));
@@ -2115,7 +2096,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                 id="global-chat-title"
                 className="text-[15px] sm:text-base font-bold text-paper tracking-tight truncate"
               >
-                Глобальний чат
+                Чат
               </h2>
               <p className="text-[11px] sm:text-xs text-parchment/85 flex items-center gap-1.5 truncate">
                 <span

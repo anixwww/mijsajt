@@ -73,7 +73,6 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
               prose: prev.prose,
               blog: prev.blog,
               products: prev.products,
-              radioTracks: prev.radioTracks,
               recentFeedback: prev.recentFeedback,
             };
           }
@@ -259,10 +258,6 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
         setCatalogMe(data);
         if (Array.isArray(data.purchasedAccess) && data.purchasedAccess.length > 0) {
           useCartStore.getState().mergeUnlocked(data.purchasedAccess);
-        }
-        if (data.radioHydratedChanged) {
-          catalogPromiseRef.current = null;
-          void fetchCatalog();
         }
       } catch {
         // Ignore transient personal overlay fetch errors

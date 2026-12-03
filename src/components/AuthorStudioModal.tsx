@@ -6,7 +6,6 @@ import {
   Home,
   MessageSquare,
   Mic,
-  Music,
   Package,
   PenTool,
   Plus,
@@ -30,7 +29,6 @@ import type {
   ProseSubmission,
   ProseTag,
   ProseWork,
-  RadioTrack,
   SocialLinkItem,
   StoreProduct,
 } from '../types.ts';
@@ -59,7 +57,6 @@ function clearClientActivityCaches(): void {
       ? {
           ...prev,
           likedPoemIds: [],
-          likedRadioTrackIds: [],
           purchasesCount: 0,
           totalTimeSeconds: 0,
           donorChatText: undefined,
@@ -122,9 +119,6 @@ const StudioWorksTab = lazy(() =>
 );
 const StudioStoreTab = lazy(() =>
   import('./studio/StudioStoreTab.tsx').then((m) => ({ default: m.StudioStoreTab }))
-);
-const StudioRadioTab = lazy(() =>
-  import('./studio/StudioRadioTab.tsx').then((m) => ({ default: m.StudioRadioTab }))
 );
 const StudioHomeTab = lazy(() =>
   import('./studio/StudioHomeTab.tsx').then((m) => ({ default: m.StudioHomeTab }))
@@ -191,18 +185,12 @@ interface AuthorStudioModalProps {
   onHomeRepeatersUpdated?: (next: HomeRepeatersConfig) => void;
   showVisitorCounter?: boolean;
   onShowVisitorCounterUpdated?: (show: boolean) => void;
-  radioTracks?: RadioTrack[];
-  onRadioTracksChanged?: (
-    tracks: RadioTrack[],
-    activateTrackId?: string | null
-  ) => void;
   uniqueVisitors: number;
 }
 
 type StudioSection =
   | 'works'
   | 'store'
-  | 'radio'
   | 'home'
   | 'interviews'
   | 'feedback'
@@ -214,7 +202,6 @@ type StudioSection =
 const SECTION_TITLES: Record<StudioSection, string> = {
   works: 'Тексти й публікація',
   store: 'Крамниця',
-  radio: 'Пісні',
   home: 'Головна сторінка',
   interviews: 'Розмови та інтервʼю',
   feedback: 'Відгуки про сайт',
@@ -264,8 +251,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
   onHomeRepeatersUpdated,
   showVisitorCounter,
   onShowVisitorCounterUpdated,
-  radioTracks: externalRadioTracks,
-  onRadioTracksChanged,
   uniqueVisitors,
 }: AuthorStudioModalProps) {
   const [section, setSection] = useState<StudioSection>('works');
@@ -286,7 +271,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
   const [prose, setProse] = useState<ProseWork[]>([]);
   const [proseTags, setProseTags] = useState<ProseTag[]>([]);
   const [blog, setBlog] = useState<BlogPost[]>([]);
-  const [radioTracks, setRadioTracks] = useState<RadioTrack[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [contactMessages, setContactMessages] = useState<ContactMessageRecord[]>([]);
   const [siteFeedback, setSiteFeedback] = useState<FeedbackRecord[]>([]);
@@ -332,23 +316,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
       setProse(data.prose || []);
       setProseTags(Array.isArray(data.proseTags) ? data.proseTags : []);
       setBlog(data.blog || []);
-      const serverTracks: RadioTrack[] = Array.isArray(data.radioTracks) ? data.radioTracks : [];
-      const serverTrackById = new Map(serverTracks.map((t) => [t.id, t]));
-      const mergedTracks =
-        externalRadioTracks && externalRadioTracks.length > 0
-          ? externalRadioTracks.map((t) => {
-              const serverMatch = serverTrackById.get(t.id);
-              return serverMatch
-                ? {
-                    ...t,
-                    likesCount: serverMatch.likesCount ?? t.likesCount ?? 0,
-                    playsCount: serverMatch.playsCount ?? t.playsCount ?? 0,
-                    ...(serverMatch.lastPlayedAt ? { lastPlayedAt: serverMatch.lastPlayedAt } : {}),
-                  }
-                : t;
-            })
-          : serverTracks;
-      setRadioTracks(mergedTracks);
       setOrders(data.orders || []);
       if (typeof data.proseAuthDiscountPercent === 'number') {
         setProseAuthDiscountDraft(String(data.proseAuthDiscountPercent));
@@ -473,7 +440,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
           attentionCount: pendingSubmissionsCount > 0 ? pendingSubmissionsCount : undefined,
         },
         { id: 'store', label: 'Крамниця', icon: BookOpen },
-        { id: 'radio', label: 'Пісні', icon: Music },
         { id: 'interviews', label: 'Розмови', icon: Mic },
       ],
     },
@@ -961,17 +927,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                 />
               )}
 
-              {section === 'radio' && (
-                <StudioRadioTab
-                  radioTracks={radioTracks}
-                  setRadioTracks={setRadioTracks}
-                  getAuthHeaders={getAuthHeaders}
-                  setFeedback={setFeedback}
-                  onRadioTracksChanged={onRadioTracksChanged}
-                  onCatalogUpdated={onCatalogUpdated}
-                />
-              )}
-
               {section === 'interviews' && (
                 <StudioHomeTab
                   heroLeadText={heroLeadText}
@@ -1153,11 +1108,11 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                     Буде очищено (незворотно):
                   </p>
                   <ul className="text-xs text-ink dark:text-cream-soft/90 space-y-1 list-disc pl-4">
-                    <li>Лайки віршів і пісень, оцінки й тижневі підсумки</li>
+                    <li>Лайки віршів, оцінки й тижневі підсумки</li>
                     <li>Коментарі, відгуки про твори та відгуки про сайт</li>
                     <li>Історія донатів і тестові замовлення</li>
-                    <li>Глобальний чат, скарги та режим чату</li>
-                    <li>Перегляди, прослуховування й уся аналітика візитів</li>
+                    <li>Чат, скарги та режим чату</li>
+                    <li>Перегляди й уся аналітика візитів</li>
                     <li>Заявки читачів, звернення й профілі тестових користувачів</li>
                   </ul>
                 </div>
@@ -1169,7 +1124,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   </p>
                   <ul className="text-xs text-ink dark:text-cream-soft/90 space-y-1 list-disc pl-4">
                     <li>Усі вірші, проза, блоги, товари й файли</li>
-                    <li>Список пісень та музичні добірки</li>
                     <li>Оформлення головної сторінки, знижки, тексти й фото</li>
                     <li>Інтеграції (Монобанк-банка, Telegram-бот, пошта)</li>
                     <li>Стан банок Монобанку без повторного дублювання старих донатів</li>

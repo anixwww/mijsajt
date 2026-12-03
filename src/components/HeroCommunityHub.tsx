@@ -11,45 +11,32 @@ import {
 } from 'react';
 import {
   ArrowUpRight,
-  Check,
-  ChevronDown,
   Clock,
   CornerUpLeft,
   Crown,
-  Filter,
   Heart,
   Lock,
   Maximize2,
   MessageSquare,
   Minus,
-  Music,
-  Pause,
   Pin,
   PinOff,
-  Play,
-  Search,
   SendHorizontal,
-  Shield,
   Trash2,
   VolumeX,
   X,
 } from 'lucide-react';
 import type {
-  ChatMentionUser,
   ChatMessageAttachment,
   ChatMetaState,
   ChatMutedUserEntry,
   GlobalChatMessage,
   GuestUser,
-  RadioTrack,
   UserLeaderboardResponse,
   UserTopBadges,
 } from '../types.ts';
 import { useAuthStore } from '../store/useAuthStore.ts';
-import { useRadioStore } from '../store/useRadioStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
-import { useToggleTrackLike } from '../hooks/useToggleTrackLike.ts';
-import { AllSongsModal } from './AllSongsModal.tsx';
 import {
   clearCachedGlobalChatState,
   deleteChatMessageDirectInFirestore,
@@ -63,13 +50,11 @@ import {
 } from '../utils/chatFirestore.ts';
 import {
   ensureCatalogItemReady,
-  playOrToggleChatRadioAttachment,
   refreshCatalogForNewsMessageIfNeeded,
 } from '../utils/chatPlayback.ts';
 import { shouldShowChatMessage, useChatSystemFilters } from '../utils/chatFeedSettings.ts';
 import { triggerHapticFeedback } from '../utils/haptics.ts';
 import { LEADERBOARD_REFRESH_EVENT } from '../utils/pendingPayments.ts';
-import { sortUnifiedRadioTracks, useRadioDerivedState } from '../utils/radioSelectors.ts';
 import { fetchJsonWithRetry } from '../utils/safeFetchJson.ts';
 import {
   applyMentionToDraft,
@@ -81,7 +66,6 @@ import {
   formatMessageTime,
   getAttachmentTypeLabel,
   renderHighlightedText,
-  SLOW_MODE_OPTIONS,
   SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
@@ -94,9 +78,6 @@ interface HeroCommunityHubProps {
   getAdminToken?: (forceRefresh?: boolean) => Promise<string | null>;
   onOpenChat?: () => void;
   onOpenLeaderboard: () => void;
-  onOpenRadio: () => void;
-  onOpenWeeklyMusic?: () => void;
-  onOpenLikedRadio?: () => void;
 }
 
 function formatPointsLabel(points: number): string {
@@ -109,61 +90,6 @@ function formatPointsLabel(points: number): string {
   return `${abs} балів`;
 }
 
-
-
-function TrackMiniArtwork({ artworkUrl, isActive, isPlaying }: {
-  artworkUrl?: string;
-  isActive: boolean;
-  isPlaying: boolean;
-}) {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [artworkUrl]);
-
-  return (
-    <span className="relative w-7 h-7 rounded-md bg-ink/8 dark:bg-white/8 inline-flex items-center justify-center overflow-hidden text-ink-muted dark:text-silver shrink-0">
-      {artworkUrl && !failed ? (
-        <img
-          src={artworkUrl}
-          alt=""
-          width={28}
-          height={28}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          className="w-full h-full object-cover"
-        />
-      ) : (
-        <Music className="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
-      )}
-      <span
-        aria-hidden="true"
-        className={`absolute inset-0 bg-black/45 text-white flex items-center justify-center transition-opacity ${
-          isActive
-            ? 'opacity-100'
-            : 'opacity-0 group-hover/song:opacity-100 group-focus-visible/song:opacity-100'
-        }`}
-      >
-        {isActive && isPlaying ? (
-          <Pause className="w-3 h-3 fill-current" />
-        ) : (
-          <Play className="w-3 h-3 fill-current translate-x-[0.5px]" />
-        )}
-      </span>
-    </span>
-  );
-}
-
-function getRankNumberClass(rank: number): string {
-  if (rank === 1) return 'text-amber-600 dark:text-amber-300 font-semibold';
-  if (rank === 2) return 'text-slate-600 dark:text-slate-200 font-semibold';
-  if (rank === 3) return 'text-orange-700 dark:text-orange-300 font-semibold';
-  return 'text-ink-muted/80 dark:text-parchment/60 font-normal';
-}
-
 export const HeroCommunityHub = memo(function HeroCommunityHub({
   guestUser,
   isAdmin,
@@ -172,41 +98,11 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   getAdminToken,
   onOpenChat,
   onOpenLeaderboard,
-  onOpenRadio,
-  onOpenWeeklyMusic,
-  onOpenLikedRadio,
 }: HeroCommunityHubProps) {
   const chatModalOpen = useUiStore((s) => s.chatOpen);
   const setChatFullscreen = useUiStore((s) => s.setChatFullscreen);
   const setActiveSection = useUiStore((s) => s.setActiveSection);
   const setDeepLinkItemId = useUiStore((s) => s.setDeepLinkItemId);
-  const selectRadioTrack = useRadioStore((s) => s.handlers.selectTrack);
-  const toggleRadioPlay = useRadioStore((s) => s.handlers.togglePlay);
-  const radioListSort = useRadioStore((s) => s.radioListSort);
-  const setRadioListSort = useRadioStore((s) => s.setRadioListSort);
-  const radioCurrentTrackId = useRadioStore((s) => s.radioCurrentTrackId);
-  const radioIsPlaying = useRadioStore((s) => s.radioIsPlaying);
-  const { allRadioTracks, savedRadioTracks } = useRadioDerivedState();
-  const { likingTrackId, isTrackLiked, toggleTrackLike } = useToggleTrackLike(getGuestToken);
-  const [songTab, setSongTab] = useState<'all' | 'liked'>('all');
-  const [allSongsModalOpen, setAllSongsModalOpen] = useState(false);
-  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
-  const filterMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!filterMenuOpen) return;
-    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
-      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
-        setFilterMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('touchstart', handleClickOutside);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('touchstart', handleClickOutside);
-    };
-  }, [filterMenuOpen]);
 
   const initialCache = useMemo(() => getCachedGlobalChatState(), []);
   const [messages, setMessages] = useState<GlobalChatMessage[]>(initialCache.messages);
@@ -218,14 +114,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const [adminNotice, setAdminNotice] = useState<string | null>(null);
   const [slowModeCooldownSec, setSlowModeCooldownSec] = useState(0);
   const [myMute, setMyMute] = useState<ChatMutedUserEntry | null>(null);
-  const [mutedUsers, setMutedUsers] = useState<Record<string, ChatMutedUserEntry>>({});
   const [replyingTo, setReplyingTo] = useState<GlobalChatMessage | null>(null);
   const [longPressMenuId, setLongPressMenuId] = useState<string | null>(null);
+  const [muteMenuId, setMuteMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [adminPanelOpen, setAdminPanelOpen] = useState(false);
-  const [adminUserQuery, setAdminUserQuery] = useState('');
-  const [adminUserResults, setAdminUserResults] = useState<ChatMentionUser[]>([]);
-  const [searchingAdminUsers, setSearchingAdminUsers] = useState(false);
   const [liveBadges, setLiveBadges] = useState<UserTopBadges | undefined>(guestUser.badges);
   const [savedDonorText, setSavedDonorText] = useState<string>(guestUser.donorChatText || '');
   const [chatFilters] = useChatSystemFilters();
@@ -233,14 +125,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     if (typeof window === 'undefined') return false;
     try {
       return localStorage.getItem('dankiv_hero_chat_minimized') === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [songsMinimized, setSongsMinimized] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return localStorage.getItem('dankiv_hero_songs_minimized') === 'true';
     } catch {
       return false;
     }
@@ -495,9 +379,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         if (json.myMute !== undefined) {
           setMyMute(json.myMute);
         }
-        if (json.mutedUsers) {
-          setMutedUsers(json.mutedUsers);
-        }
       } catch {
         // Ignore transient network errors
       } finally {
@@ -587,20 +468,12 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
               if (payload.myMute !== undefined) {
                 setMyMute(payload.myMute);
               }
-              if (payload.mutedUsers) {
-                setMutedUsers(payload.mutedUsers);
-              }
             }
             return;
           }
 
           if (payload.type === 'chat:self-mute') {
             setMyMute(payload.myMute ?? null);
-            return;
-          }
-
-          if (payload.type === 'chat:muted-users' && payload.mutedUsers) {
-            setMutedUsers(payload.mutedUsers);
             return;
           }
 
@@ -625,6 +498,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             setMessages([]);
             setReplyingTo(null);
             setLongPressMenuId(null);
+            setMuteMenuId(null);
             setConfirmDeleteId(null);
             const nextMeta: ChatMetaState = payload.chatMeta || {
               pinnedMessage: null,
@@ -876,131 +750,17 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     [draft, draftCursorPos]
   );
 
-  // Sync moderation details & DB user list when inline admin panel is open
-  useEffect(() => {
-    if (!showChat || chatMinimized || !adminPanelOpen || !isAdmin) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const token = await resolveToken(true);
-        if (!token || cancelled) return;
-        const res = await fetch('/api/chat/moderation', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as {
-          chatMeta?: ChatMetaState;
-          mutedUsers?: Record<string, ChatMutedUserEntry>;
-        };
-        if (cancelled) return;
-        if (data.chatMeta) {
-          chatMetaRef.current = data.chatMeta;
-          setChatMeta(data.chatMeta);
-        }
-        if (data.mutedUsers) {
-          setMutedUsers(data.mutedUsers);
-        }
-      } catch {
-        // Ignore transient moderation fetch error
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [adminPanelOpen, chatMinimized, isAdmin, resolveToken, showChat]);
-
-  useEffect(() => {
-    if (!showChat || chatMinimized || !adminPanelOpen || !isAdmin) return;
-    let cancelled = false;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        setSearchingAdminUsers(true);
-        try {
-          const token = await resolveToken(true);
-          if (!token || cancelled) return;
-          const q = adminUserQuery.trim();
-          const res = await fetch(
-            `/api/chat/users?q=${encodeURIComponent(q)}&limit=8`,
-            {
-              headers: { Authorization: `Bearer ${token}` },
-              signal: controller.signal,
-            }
-          );
-          if (!res.ok || cancelled) return;
-          const data = (await res.json()) as { users?: ChatMentionUser[] };
-          if (!cancelled && Array.isArray(data.users)) {
-            setAdminUserResults(data.users);
-          }
-        } catch {
-          // Ignore abort / network errors
-        } finally {
-          if (!cancelled) setSearchingAdminUsers(false);
-        }
-      })();
-    }, adminUserQuery.trim() ? 140 : 0);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [adminPanelOpen, adminUserQuery, chatMinimized, isAdmin, resolveToken, showChat]);
-
   const showAdminFlash = useCallback((msg: string) => {
     setAdminNotice(msg);
     window.setTimeout(() => setAdminNotice(null), 2400);
   }, []);
-
-  const handleSetSendMode = useCallback(
-    async (seconds: number, adminOnly: boolean) => {
-      if (!isAdmin) return;
-      setChatError(null);
-      try {
-        const token = await resolveToken(true);
-        if (!token) return;
-        const res = await fetch('/api/chat/moderation/slow-mode', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ seconds, adminOnly }),
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          chatMeta?: ChatMetaState;
-          error?: string;
-        };
-        if (res.ok && data.chatMeta) {
-          chatMetaRef.current = data.chatMeta;
-          setChatMeta(data.chatMeta);
-          saveCachedGlobalChatState(
-            messagesRefSnapshot.current,
-            authorMetaByUidRef.current,
-            data.chatMeta
-          );
-          showAdminFlash(
-            data.chatMeta.adminOnly
-              ? 'Режим чату: пише лише адміністратор'
-              : data.chatMeta.slowModeSeconds
-                ? `Інтервал відправки: ${data.chatMeta.slowModeSeconds} с`
-                : 'Вільний режим відправки увімкнено'
-          );
-        } else if (data.error) {
-          setChatError(data.error);
-        }
-      } catch {
-        setChatError('Не вдалося змінити режим відправки.');
-      }
-    },
-    [isAdmin, resolveToken, showAdminFlash]
-  );
 
   const handleMuteUser = useCallback(
     async (targetUid: string, displayName: string, durationMinutes: number, unmute = false) => {
       if (!isAdmin) return;
       setChatError(null);
       setLongPressMenuId(null);
+      setMuteMenuId(null);
       try {
         const token = await resolveToken(true);
         if (!token) return;
@@ -1018,15 +778,11 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
           }),
         });
         const data = (await res.json().catch(() => ({}))) as {
-          mutedUsers?: Record<string, ChatMutedUserEntry>;
           error?: string;
         };
         if (!res.ok) {
           setChatError(data.error || 'Не вдалося оновити блокування.');
           return;
-        }
-        if (data.mutedUsers) {
-          setMutedUsers(data.mutedUsers);
         }
         showAdminFlash(
           unmute
@@ -1140,9 +896,16 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     longPressOriginRef.current = null;
   }, []);
 
-  const activateMessageReply = useCallback((msg: GlobalChatMessage) => {
-    setReplyingTo(msg);
+  const openMessageActionMenu = useCallback((msg: GlobalChatMessage) => {
     setLongPressMenuId(msg.id);
+    setMuteMenuId(null);
+    setConfirmDeleteId(null);
+  }, []);
+
+  const handleReplyMessage = useCallback((msg: GlobalChatMessage) => {
+    setReplyingTo(msg);
+    setLongPressMenuId(null);
+    setMuteMenuId(null);
     setConfirmDeleteId(null);
     window.requestAnimationFrame(() => chatInputRef.current?.focus());
   }, []);
@@ -1159,10 +922,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         longPressTimerRef.current = null;
         longPressOriginRef.current = null;
         triggerHapticFeedback(14);
-        activateMessageReply(msg);
+        openMessageActionMenu(msg);
       }, 420);
     },
-    [activateMessageReply, cancelMessageLongPress]
+    [cancelMessageLongPress, openMessageActionMenu]
   );
 
   const handleMessagePointerMove = useCallback(
@@ -1178,6 +941,18 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   );
 
   useEffect(() => cancelMessageLongPress, [cancelMessageLongPress]);
+
+  useEffect(() => {
+    if (!longPressMenuId && !muteMenuId && !confirmDeleteId) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setLongPressMenuId(null);
+      setMuteMenuId(null);
+      setConfirmDeleteId(null);
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [confirmDeleteId, longPressMenuId, muteMenuId]);
 
   const handleSend = async (e: FormEvent) => {
     e.preventDefault();
@@ -1359,21 +1134,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
-      void playOrToggleChatRadioAttachment(attachment);
     },
     [setActiveSection, setDeepLinkItemId]
-  );
-
-  const handlePlaySong = useCallback(
-    (track: RadioTrack) => {
-      const scope = songTab === 'liked' ? 'saved' : 'all';
-      if (radioCurrentTrackId === track.id) {
-        toggleRadioPlay();
-        return;
-      }
-      selectRadioTrack(track.id, true, scope);
-    },
-    [radioCurrentTrackId, selectRadioTrack, songTab, toggleRadioPlay]
   );
 
   const handleChatScroll = useCallback(() => {
@@ -1409,18 +1171,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     });
   }, []);
 
-  const handleToggleSongsMinimized = useCallback(() => {
-    setSongsMinimized((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('dankiv_hero_songs_minimized', next ? 'true' : 'false');
-      } catch {
-        // Ignore storage error
-      }
-      return next;
-    });
-  }, []);
-
   const handleOpenFullscreenChat = useCallback(() => {
     setChatFullscreen(true);
     onOpenChat?.();
@@ -1432,13 +1182,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     const raf = window.requestAnimationFrame(scrollChatToBottom);
     return () => window.cancelAnimationFrame(raf);
   }, [chatMinimized, showChat, scrollChatToBottom]);
-
-  const displayedSongs = useMemo(() => {
-    const source = songTab === 'liked' ? savedRadioTracks : allRadioTracks;
-    return sortUnifiedRadioTracks(source, radioListSort);
-  }, [songTab, savedRadioTracks, allRadioTracks, radioListSort]);
-
-  const homeSongs = useMemo(() => displayedSongs.slice(0, 10), [displayedSongs]);
 
   // Combine Top 3 Activity and Top 20 Donors for the marquee items (section label once, followed by list)
   const marqueeItems = useMemo(() => {
@@ -1550,58 +1293,38 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
       </button>
     ) : null;
 
-  const hasMinimizedPanel = showChat ? chatMinimized || songsMinimized : songsMinimized;
+  const hasMinimizedChat = Boolean(showChat && chatMinimized);
 
-  const minimizedDockElement = hasMinimizedPanel ? (
+  const minimizedDockElement = hasMinimizedChat ? (
     <div className="flex items-center justify-end gap-1.5">
-      {songsMinimized && (
-        <button
-          type="button"
-          onClick={handleToggleSongsMinimized}
-          aria-expanded={false}
-          aria-label="Розгорнути список пісень"
-          title={`Розгорнути список пісень (${displayedSongs.length})`}
-          className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl bg-paper-sand/85 dark:bg-white/[0.06] border border-ink/12 dark:border-white/12 text-pine-night dark:text-cream hover:text-pine dark:hover:text-emerald-300 hover:bg-ink/[0.08] dark:hover:bg-white/[0.11] shadow-xs transition-all cursor-pointer active:scale-95"
-        >
-          <Music className="w-4 h-4" strokeWidth={1.9} />
-          {radioIsPlaying && (
-            <span
-              aria-hidden="true"
-              className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"
-            />
-          )}
-        </button>
-      )}
-      {showChat && chatMinimized && (
-        <button
-          type="button"
-          onClick={handleToggleChatMinimized}
-          aria-expanded={false}
-          aria-label="Розгорнути глобальний чат"
-          title={
-            latestChatPreview
-              ? `Розгорнути чат · ${latestChatPreview}`
-              : 'Розгорнути глобальний чат'
-          }
-          className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl bg-paper-sand/85 dark:bg-white/[0.06] border border-ink/12 dark:border-white/12 text-pine-night dark:text-cream hover:text-pine dark:hover:text-emerald-300 hover:bg-ink/[0.08] dark:hover:bg-white/[0.11] shadow-xs transition-all cursor-pointer active:scale-95"
-        >
-          <MessageSquare className="w-4 h-4" strokeWidth={1.9} />
-          <span
-            aria-hidden="true"
-            className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"
-          />
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={handleToggleChatMinimized}
+        aria-expanded={false}
+        aria-label="Розгорнути чат"
+        title={
+          latestChatPreview
+            ? `Розгорнути чат · ${latestChatPreview}`
+            : 'Розгорнути чат'
+        }
+        className="relative inline-flex items-center justify-center w-9 h-9 rounded-xl bg-paper-sand/85 dark:bg-night-card border border-ink/12 dark:border-white/12 text-pine-night dark:text-cream hover:text-pine dark:hover:text-paper hover:bg-white dark:hover:bg-night-elevated shadow-xs transition-all cursor-pointer active:scale-95"
+      >
+        <MessageSquare className="w-4 h-4" strokeWidth={1.9} />
+        <span
+          aria-hidden="true"
+          className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"
+        />
+      </button>
     </div>
   ) : null;
 
+  if (!showChat) {
+    return null;
+  }
+
   return (
-    <div
-      className={`relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 ${
-        showChat ? 'pt-3 sm:pt-4 pb-6 sm:pb-8' : 'pt-6 sm:pt-7 pb-2'
-      }`}
-    >
-      {showChat && hasMinimizedPanel && (
+    <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-3 sm:pt-4 pb-6 sm:pb-8">
+      {hasMinimizedChat && (
         <div className="mb-2.5 flex flex-col gap-1.5">
           {marqueeElement && (
             <div className="min-h-[26px] flex items-center">{marqueeElement}</div>
@@ -1610,1006 +1333,584 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         </div>
       )}
 
-      {!showChat && songsMinimized && (
-        <div className="mb-2">{minimizedDockElement}</div>
-      )}
-
-      <div
-        className={
-          showChat && !chatMinimized && !songsMinimized
-            ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-7 lg:gap-10 items-start'
-            : 'w-full flex flex-col gap-5'
-        }
-      >
-        {/* Global Chat (with semi-transparent Top-20 Donors & Top-3 Activity marquee right above it) */}
-        {showChat && !chatMinimized && (
-        <div className="min-w-0 flex flex-col">
-          {!hasMinimizedPanel && marqueeElement && (
-            <div className="mb-1.5 min-h-[26px] flex items-center">{marqueeElement}</div>
+      {!chatMinimized && (
+        <div className="w-full flex flex-col">
+          {marqueeElement && (
+            <div className="mb-2 min-h-[26px] flex items-center">{marqueeElement}</div>
           )}
 
-            <div className="border-t border-ink/10 dark:border-white/10 pt-1.5">
-              {/* Top Bar inside Chat Field (status left, admin + fullscreen + minimize right) */}
-              <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-ink/[0.06] dark:border-white/[0.06]">
+          <div className="rounded-2xl bg-paper/80 dark:bg-night-panel/90 backdrop-blur-sm border border-ink/10 dark:border-white/10 shadow-[0_12px_32px_-22px_rgba(17,30,22,0.22)] dark:shadow-[0_16px_36px_-22px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col">
+            {/* Unified Chat Header */}
+            <div className="px-3.5 sm:px-4 h-12 flex items-center justify-between gap-2 bg-paper-sand/65 dark:bg-night-card/85 border-b border-ink/8 dark:border-white/8">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-ink/[0.06] dark:bg-white/[0.06] border border-ink/8 dark:border-white/8 flex items-center justify-center text-pine dark:text-silver shrink-0">
+                  <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.9} />
+                </div>
                 <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[13px] sm:text-sm font-bold text-pine-night dark:text-paper tracking-tight truncate">
+                    Чат
+                  </span>
                   <span
                     aria-hidden="true"
-                    className="w-1.5 h-1.5 rounded-full bg-emerald-500/85 shrink-0"
+                    className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
                   />
-                  <span className="text-[11.5px] font-semibold text-pine-night/85 dark:text-cream/85 truncate">
-                    Глобальний чат
-                  </span>
                   {chatMeta.adminOnly ? (
-                    <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
-                      <Lock className="w-2.5 h-2.5" />
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300/95 shrink-0">
+                      <Lock className="w-3 h-3" />
                       <span>Лише адмін</span>
                     </span>
                   ) : (chatMeta.slowModeSeconds || 0) > 0 ? (
-                    <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 tabular-nums shrink-0">
-                      <Clock className="w-2.5 h-2.5" />
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300/90 tabular-nums shrink-0">
+                      <Clock className="w-3 h-3" />
                       <span>{chatMeta.slowModeSeconds}с</span>
                     </span>
                   ) : null}
                 </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => setAdminPanelOpen((prev) => !prev)}
-                      aria-expanded={adminPanelOpen}
-                      aria-label="Керування чатом для адміністратора"
-                      title="Керування чатом (режим і блокування)"
-                      className={`relative shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors cursor-pointer ${
-                        adminPanelOpen
-                          ? 'text-pine dark:text-emerald-300 bg-ink/[0.08] dark:bg-white/[0.12]'
-                          : 'text-ink-muted/75 dark:text-parchment/65 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/[0.08]'
-                      }`}
-                    >
-                      <Shield className="w-3.5 h-3.5" strokeWidth={1.9} />
-                      {(chatMeta.adminOnly || (chatMeta.slowModeSeconds || 0) > 0) && (
-                        <span
-                          className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
-                            chatMeta.adminOnly ? 'bg-amber-500' : 'bg-emerald-500'
-                          }`}
-                        />
-                      )}
-                    </button>
-                  )}
-
-                  {onOpenChat && (
-                    <button
-                      type="button"
-                      onClick={handleOpenFullscreenChat}
-                      aria-label="Розгорнути чат на весь екран"
-                      title="Повноекранний режим чату"
-                      className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg text-ink-muted/75 dark:text-parchment/65 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.9} />
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={handleToggleChatMinimized}
-                    aria-expanded={true}
-                    aria-label="Згорнути чат до піктограми"
-                    title="Згорнути чат"
-                    className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-lg text-ink-muted/75 dark:text-parchment/65 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
-                  >
-                    <Minus className="w-3.5 h-3.5" strokeWidth={2} />
-                  </button>
-                </div>
               </div>
 
-              {/* Compact Inline Admin Moderation Bar */}
-              {isAdmin && adminPanelOpen && (
-                <div className="mb-2 p-2.5 rounded-xl bg-ink/[0.035] dark:bg-white/[0.045] border border-ink/10 dark:border-white/10 space-y-2.5 text-xs">
-                  {/* Send Mode */}
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-pine-night dark:text-cream">
-                      <Clock className="w-3.5 h-3.5 text-pine dark:text-silver" />
-                      Режим відправки:
-                    </span>
-                    <div className="inline-flex items-center gap-1 flex-wrap">
-                      {SLOW_MODE_OPTIONS.map((sec) => {
-                        const active = !chatMeta.adminOnly && (chatMeta.slowModeSeconds || 0) === sec;
-                        return (
-                          <button
-                            key={sec}
-                            type="button"
-                            onClick={() => void handleSetSendMode(sec, false)}
-                            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer tabular-nums ${
-                              active
-                                ? 'bg-pine text-paper dark:bg-silver dark:text-night font-semibold'
-                                : 'bg-ink/[0.06] dark:bg-white/[0.08] text-ink-muted dark:text-parchment hover:text-pine-night dark:hover:text-paper'
-                            }`}
-                          >
-                            {sec === 0 ? 'Всі' : `${sec}с`}
-                          </button>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleSetSendMode(
-                            chatMeta.slowModeSeconds || 0,
-                            !Boolean(chatMeta.adminOnly)
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                          chatMeta.adminOnly
-                            ? 'bg-amber-500 text-night font-semibold'
-                            : 'bg-ink/[0.06] dark:bg-white/[0.08] text-amber-800 dark:text-amber-200 hover:bg-amber-500/20'
-                        }`}
-                      >
-                        <Lock className="w-3 h-3" />
-                        <span>Лише адмін</span>
-                      </button>
-                    </div>
-                  </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {onOpenChat && (
+                  <button
+                    type="button"
+                    onClick={handleOpenFullscreenChat}
+                    aria-label="Розгорнути чат на весь екран"
+                    title="Повноекранний режим чату"
+                    className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-xl text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-paper hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Maximize2 className="w-4 h-4" strokeWidth={1.9} />
+                  </button>
+                )}
 
-                  {/* Quick User Search & Mute / Active Muted List */}
-                  <div className="space-y-1.5 pt-1 border-t border-ink/8 dark:border-white/8">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-ink-muted dark:text-parchment/60 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={adminUserQuery}
-                        onChange={(e) => setAdminUserQuery(e.target.value)}
-                        placeholder="Знайти читача для блокування в чаті..."
-                        className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-white/70 dark:bg-night-deep/80 border border-ink/10 dark:border-white/10 text-xs text-pine-night dark:text-paper placeholder:text-ink-muted/65 dark:placeholder:text-parchment/50 focus:outline-none focus:border-pine/50 dark:focus:border-silver/50"
-                      />
-                      {adminUserQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setAdminUserQuery('')}
-                          aria-label="Очистити пошук читача"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted dark:text-parchment/70 hover:text-pine-night dark:hover:text-paper cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {searchingAdminUsers ? (
-                      <p className="text-[11px] text-ink-muted dark:text-parchment/60 px-1">
-                        Пошук...
-                      </p>
-                    ) : (
-                      adminUserResults.filter((u) => !u.isAdmin).length > 0 && (
-                        <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
-                          {adminUserResults
-                            .filter((u) => !u.isAdmin)
-                            .slice(0, 5)
-                            .map((person) => {
-                              const isAlreadyMuted = Boolean(mutedUsers[person.uid]);
-                              return (
-                                <div
-                                  key={person.uid}
-                                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white/50 dark:bg-white/[0.04]"
-                                >
-                                  <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className="w-5 h-5 rounded-full overflow-hidden bg-ink/10 dark:bg-white/10 flex items-center justify-center shrink-0">
-                                      <ChatAvatar
-                                        photoUrl={person.photoUrl}
-                                        displayName={person.displayName}
-                                      />
-                                    </span>
-                                    <span className="truncate text-[11.5px] font-medium text-pine-night dark:text-cream">
-                                      {person.displayName}
-                                    </span>
-                                  </span>
-                                  {isAlreadyMuted ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void handleMuteUser(person.uid, person.displayName, 0, true)
-                                      }
-                                      className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium cursor-pointer shrink-0"
-                                    >
-                                      Розблокувати
-                                    </button>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleMuteUser(person.uid, person.displayName, 15)
-                                        }
-                                        className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 text-[10.5px] cursor-pointer"
-                                      >
-                                        15хв
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleMuteUser(person.uid, person.displayName, 60)
-                                        }
-                                        className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 text-[10.5px] cursor-pointer"
-                                      >
-                                        1год
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleMuteUser(person.uid, person.displayName, 0)
-                                        }
-                                        className="px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 text-[10.5px] cursor-pointer"
-                                      >
-                                        ∞
-                                      </button>
-                                    </span>
-                                  )}
-                                </div>
-                              );
-                            })}
-                        </div>
-                      )
-                    )}
-
-                    {Object.values(mutedUsers).length > 0 && (
-                      <div className="pt-1 flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[11px] text-ink-muted dark:text-parchment/70">
-                          Заблоковані:
-                        </span>
-                        {Object.values(mutedUsers).map((entry) => (
-                          <button
-                            key={entry.uid}
-                            type="button"
-                            onClick={() =>
-                              void handleMuteUser(entry.uid, entry.displayName || 'Читач', 0, true)
-                            }
-                            title="Натисніть, щоб розблокувати"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/12 hover:bg-emerald-500/15 text-[11px] text-rose-800 dark:text-rose-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
-                          >
-                            <VolumeX className="w-3 h-3" />
-                            <span className="truncate max-w-[120px]">
-                              {entry.displayName || entry.uid}
-                            </span>
-                            <X className="w-3 h-3 opacity-75" />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {adminNotice && (
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
-                      {adminNotice}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {/* Active Send-Mode / Pinned Status Banner */}
-              {(chatMeta.pinnedMessage || (chatMeta.adminOnly && !isAdmin)) && (
-                <div className="mb-1.5 space-y-1">
-                  {chatMeta.pinnedMessage && (
-                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const targetEl = document.getElementById(
-                            `hero-chat-msg-${chatMeta.pinnedMessage!.id}`
-                          );
-                          targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        }}
-                        className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
-                      >
-                        <Pin className="w-3 h-3 text-amber-600 dark:text-amber-300 shrink-0" />
-                        <span className="font-semibold text-amber-800 dark:text-amber-200 shrink-0">
-                          {chatMeta.pinnedMessage.authorName}:
-                        </span>
-                        <span className="truncate text-pine-night/90 dark:text-cream/90">
-                          {chatMeta.pinnedMessage.text}
-                        </span>
-                      </button>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => void handleTogglePin(null)}
-                          aria-label="Відкріпити повідомлення"
-                          className="p-0.5 text-ink-muted hover:text-pine-night dark:text-parchment/70 dark:hover:text-paper cursor-pointer shrink-0"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="border-b border-ink/10 dark:border-white/10">
-                <div
-                  ref={listContainerRef}
-                  onScroll={handleChatScroll}
-                  aria-label="Глобальний чат"
-                  className="h-[280px] sm:h-[320px] overflow-y-auto overscroll-contain py-3 pr-1 space-y-2.5 [mask-image:linear-gradient(to_bottom,transparent_0%,rgba(0,0,0,0.4)_5%,rgba(0,0,0,0.85)_10%,black_15%,black_100%)] [-webkit-mask-image:linear-gradient(to_bottom,transparent_0%,rgba(0,0,0,0.4)_5%,rgba(0,0,0,0.85)_10%,black_15%,black_100%)]"
+                <button
+                  type="button"
+                  onClick={handleToggleChatMinimized}
+                  aria-expanded={true}
+                  aria-label="Згорнути чат до піктограми"
+                  title="Згорнути чат"
+                  className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-xl text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-paper hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
                 >
-                {loadingChat && visibleMessages.length === 0 ? (
-                  <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/60">
-                    Завантаження повідомлень...
-                  </p>
-                ) : visibleMessages.length === 0 ? (
-                  <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/60 px-3">
-                    {messages.length > 0
-                      ? 'Сповіщення приховані фільтрами. Напишіть повідомлення або змініть налаштування в меню.'
-                      : 'Поки тихо. Напишіть перше повідомлення.'}
-                  </p>
-                ) : (
-                  visibleMessages.map((msg) => {
-                    const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
-                    const isOwn =
-                      !isSystemMsg &&
-                      (msg.authorUid === guestUser.uid ||
-                        (Boolean(guestUser.firebaseUid) && msg.authorUid === guestUser.firebaseUid));
-                    const canDelete = isOwn || isAdmin;
-                    const isPinnedMsg = chatMeta.pinnedMessage?.id === msg.id;
-                    const showQuickStrip = longPressMenuId === msg.id || confirmDeleteId === msg.id;
-                    const isRadioAttachmentPlaying =
-                      msg.attachment?.type === 'radio' &&
-                      radioCurrentTrackId === msg.attachment.id &&
-                      radioIsPlaying;
-                    return (
-                      <div
-                        id={`hero-chat-msg-${msg.id}`}
-                        key={msg.id}
-                        onPointerDown={(e) => handleMessagePointerDown(e, msg)}
-                        onPointerMove={handleMessagePointerMove}
-                        onPointerUp={cancelMessageLongPress}
-                        onPointerCancel={cancelMessageLongPress}
-                        onContextMenu={(e) => {
-                          const target = e.target as HTMLElement | null;
-                          if (target?.closest('button, a, input, textarea')) return;
-                          e.preventDefault();
-                          triggerHapticFeedback(12);
-                          activateMessageReply(msg);
-                        }}
-                        className={`group/msg flex items-start gap-2.5 min-w-0 rounded-lg px-1 py-0.5 transition-colors select-text ${
-                          showQuickStrip
-                            ? 'bg-ink/[0.045] dark:bg-white/[0.05]'
-                            : 'hover:bg-ink/[0.025] dark:hover:bg-white/[0.025]'
+                  <Minus className="w-4 h-4" strokeWidth={2} />
+                </button>
+              </div>
+            </div>
+
+            {/* Pinned Message Banner */}
+            {chatMeta.pinnedMessage && (
+              <div className="px-3.5 sm:px-4 py-2 bg-paper-sand/45 dark:bg-night-elevated/75 border-b border-ink/8 dark:border-white/10 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetEl = document.getElementById(
+                      `hero-chat-msg-${chatMeta.pinnedMessage!.id}`
+                    );
+                    targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }}
+                  className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                >
+                  <span className="w-6 h-6 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                    <Pin className="w-3 h-3 rotate-45" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 truncate">
+                      Закріплене повідомлення · {chatMeta.pinnedMessage.authorName}
+                    </p>
+                    <p className="text-xs text-pine-night/90 dark:text-cream/95 truncate">
+                      {chatMeta.pinnedMessage.text}
+                    </p>
+                  </div>
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePin(null)}
+                    aria-label="Відкріпити повідомлення"
+                    title="Відкріпити"
+                    className="w-7 h-7 rounded-lg text-ink-muted hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/70 dark:hover:text-paper dark:hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Message Feed */}
+            <div
+              ref={listContainerRef}
+              onScroll={handleChatScroll}
+              aria-label="Чат"
+              className="h-[280px] sm:h-[320px] overflow-y-auto overscroll-contain px-2 sm:px-3 py-2.5 space-y-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {loadingChat && visibleMessages.length === 0 ? (
+                <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/70 animate-pulse">
+                  Завантаження чату...
+                </p>
+              ) : visibleMessages.length === 0 ? (
+                <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/70 px-3">
+                  {messages.length > 0
+                    ? 'Сповіщення приховані фільтрами. Напишіть повідомлення або змініть налаштування в меню.'
+                    : 'Поки тихо. Напишіть перше повідомлення.'}
+                </p>
+              ) : (
+                visibleMessages.map((msg) => {
+                  const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
+                  const isOwn =
+                    !isSystemMsg &&
+                    (msg.authorUid === guestUser.uid ||
+                      (Boolean(guestUser.firebaseUid) && msg.authorUid === guestUser.firebaseUid));
+                  const isAdminMsg = Boolean(msg.isAdmin) && !isSystemMsg;
+                  const canDelete = isOwn || isAdmin;
+                  const isPinnedMsg = chatMeta.pinnedMessage?.id === msg.id;
+                  const isConfirmingDelete = confirmDeleteId === msg.id;
+                  const isMuteOpen = muteMenuId === msg.id;
+                  const showActionStrip =
+                    longPressMenuId === msg.id || isConfirmingDelete || isMuteOpen;
+                  return (
+                    <div
+                      id={`hero-chat-msg-${msg.id}`}
+                      key={msg.id}
+                      onPointerDown={(e) => handleMessagePointerDown(e, msg)}
+                      onPointerMove={handleMessagePointerMove}
+                      onPointerUp={cancelMessageLongPress}
+                      onPointerCancel={cancelMessageLongPress}
+                      onContextMenu={(e) => {
+                        const target = e.target as HTMLElement | null;
+                        if (target?.closest('button, a, input, textarea')) return;
+                        e.preventDefault();
+                        triggerHapticFeedback(12);
+                        openMessageActionMenu(msg);
+                      }}
+                      className={`group/msg relative flex items-start gap-2.5 min-w-0 rounded-xl px-2.5 py-2 transition-colors select-text ${
+                        showActionStrip
+                          ? 'bg-ink/[0.05] dark:bg-white/[0.055]'
+                          : isSystemMsg
+                            ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.025] dark:hover:bg-white/[0.045]'
+                            : isOwn && !isAdminMsg
+                              ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.03] dark:hover:bg-white/[0.055]'
+                              : 'hover:bg-ink/[0.035] dark:hover:bg-white/[0.035]'
+                      }`}
+                    >
+                      <span
+                        className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
+                          isSystemMsg
+                            ? 'bg-amber-500/12 dark:bg-white/[0.06]'
+                            : 'bg-ink/[0.06] dark:bg-night-elevated'
                         }`}
                       >
-                        <span
-                          className={`w-6 h-6 rounded-full flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
-                            isSystemMsg
-                              ? 'bg-amber-500/12 dark:bg-white/10'
-                              : 'bg-ink/8 dark:bg-white/10'
-                          }`}
-                        >
-                          {isSystemMsg ? (
-                            <SystemNewsIcon kind={msg.systemKind} className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
-                          )}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-1.5 min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap text-xs leading-tight min-w-0">
-                              <span
-                                className={`font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
-                                  isSystemMsg
-                                    ? 'text-amber-700 dark:text-amber-300'
-                                    : msg.isAdmin
-                                    ? 'text-amber-700 dark:text-amber-300'
-                                    : isOwn
-                                    ? 'text-pine dark:text-emerald-300'
-                                    : 'text-pine-night dark:text-cream'
-                                }`}
-                              >
-                                {msg.authorName}
-                              </span>
-                              {!isSystemMsg && (
-                                <>
-                                  {msg.isAdmin && (
-                                    <Crown
-                                      className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0"
-                                      aria-label="Автор"
-                                    />
-                                  )}
-                                  <UserRankBadges badges={msg.authorBadges} size="xs" />
-                                </>
-                              )}
-                              {isPinnedMsg && (
-                                <Pin className="w-2.5 h-2.5 text-amber-600 dark:text-amber-300 shrink-0" />
-                              )}
-                              <span className="text-[11px] text-ink-muted/75 dark:text-parchment/55 tabular-nums">
-                                · {formatMessageTime(msg.createdAt)}
-                              </span>
-                            </div>
+                        {isSystemMsg ? (
+                          <SystemNewsIcon kind={msg.systemKind} className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
+                        )}
+                      </span>
 
-                            <button
-                              type="button"
-                              onClick={() => activateMessageReply(msg)}
-                              aria-label={`Відповісти ${msg.authorName}`}
-                              title="Відповісти (або утримуйте повідомлення)"
-                              className="opacity-0 group-hover/msg:opacity-100 focus:opacity-100 p-1 rounded text-ink-muted/70 hover:text-pine-night dark:text-parchment/55 dark:hover:text-paper transition-opacity cursor-pointer shrink-0"
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap text-xs leading-tight min-w-0">
+                            <span
+                              className={`text-[13px] font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
+                                isSystemMsg
+                                  ? 'text-amber-700 dark:text-amber-200'
+                                  : isOwn
+                                    ? 'text-pine dark:text-paper'
+                                    : 'text-pine-night dark:text-cream'
+                              }`}
                             >
-                              <CornerUpLeft className="w-3 h-3" />
-                            </button>
+                              {msg.authorName}
+                            </span>
+                            {!isSystemMsg && (
+                              <>
+                                {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
+                                {isAdminMsg && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
+                                    Адмін
+                                  </span>
+                                )}
+                              </>
+                            )}
+                            {isPinnedMsg && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
+                                <Pin className="w-2.5 h-2.5" />
+                                Закріплено
+                              </span>
+                            )}
+                            <span className="text-[11px] text-ink-muted/75 dark:text-parchment/60 tabular-nums whitespace-nowrap">
+                              {formatMessageTime(msg.createdAt)}
+                              {msg.editedAt ? ' · ред.' : ''}
+                            </span>
                           </div>
 
-                          {msg.replyTo && (
-                            <p className="mt-0.5 text-[11px] text-ink-muted dark:text-parchment/60 truncate">
-                              ↳ {msg.replyTo.authorName}: {msg.replyTo.text}
-                            </p>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleReplyMessage(msg)}
+                            aria-label={`Відповісти ${msg.authorName}`}
+                            title="Відповісти"
+                            className="opacity-0 group-hover/msg:opacity-100 focus:opacity-100 w-7 h-7 rounded-md flex items-center justify-center text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/65 dark:hover:text-paper dark:hover:bg-white/10 transition-all cursor-pointer shrink-0"
+                          >
+                            <CornerUpLeft className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
 
-                          {isSystemMsg && (msg.attachment || msg.systemKind === 'donation') ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (msg.attachment) {
-                                  handleAttachmentClick(msg.attachment);
-                                } else {
-                                  onOpenLeaderboard();
-                                }
-                              }}
-                              className="mt-0.5 block w-full text-left text-[13.5px] leading-snug text-ink/90 dark:text-cream/90 hover:text-amber-800 dark:hover:text-amber-200 hover:underline decoration-amber-600/50 dark:decoration-amber-300/50 underline-offset-2 break-words whitespace-pre-wrap transition-colors cursor-pointer"
-                            >
-                              {renderHighlightedText(msg.text, '', guestUser.displayName)}
-                            </button>
-                          ) : (
-                            <p className="mt-0.5 text-[13.5px] leading-snug text-ink/90 dark:text-cream/90 break-words whitespace-pre-wrap">
-                              {renderHighlightedText(msg.text, '', guestUser.displayName)}
-                            </p>
-                          )}
+                        {msg.replyTo && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetEl = document.getElementById(
+                                `hero-chat-msg-${msg.replyTo!.id}`
+                              );
+                              targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            }}
+                            className="w-full text-left px-2.5 py-1.5 rounded-lg bg-ink/[0.04] hover:bg-ink/[0.07] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] border border-ink/10 dark:border-white/10 transition-colors cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1 text-[10px] font-semibold text-pine dark:text-silver truncate">
+                              <CornerUpLeft className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                              <span className="truncate">{msg.replyTo.authorName}</span>
+                            </span>
+                            <span className="block text-[11px] text-ink-muted dark:text-parchment/85 truncate">
+                              {msg.replyTo.text}
+                            </span>
+                          </button>
+                        )}
 
-                          {msg.attachment && (
-                            msg.attachment.type === 'radio' ? (
-                              <button
-                                type="button"
-                                onClick={() => handleAttachmentClick(msg.attachment!)}
-                                className={`mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer max-w-full ${
-                                  isRadioAttachmentPlaying
-                                    ? 'bg-pine text-paper dark:bg-emerald-400/20 dark:text-emerald-200 border border-pine/25 dark:border-emerald-400/35'
-                                    : 'bg-ink/[0.06] hover:bg-ink/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-pine-night dark:text-cream border border-ink/10 dark:border-white/10'
-                                }`}
-                              >
-                                {isRadioAttachmentPlaying ? (
-                                  <Pause className="w-3.5 h-3.5 fill-current shrink-0" />
-                                ) : (
-                                  <Play className="w-3.5 h-3.5 fill-current shrink-0 translate-x-[0.5px]" />
-                                )}
-                                <span className="shrink-0">
-                                  {isRadioAttachmentPlaying ? 'Пауза' : 'Слухати'}
-                                </span>
-                                <span className="truncate opacity-85">
-                                  · {msg.attachment.title}
-                                </span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleAttachmentClick(msg.attachment!)}
-                                className="mt-1 inline-flex items-center gap-1.5 text-xs text-pine dark:text-emerald-300 hover:underline underline-offset-2 cursor-pointer max-w-full"
-                              >
+                        {isSystemMsg &&
+                        ((msg.attachment && (msg.attachment.type as string) !== 'radio') ||
+                          msg.systemKind === 'donation') ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (msg.attachment && (msg.attachment.type as string) !== 'radio') {
+                                handleAttachmentClick(msg.attachment);
+                              } else {
+                                onOpenLeaderboard();
+                              }
+                            }}
+                            className="block w-full text-left text-[13px] sm:text-sm leading-relaxed text-ink/90 dark:text-cream/95 hover:text-amber-800 dark:hover:text-amber-200 hover:underline decoration-amber-600/50 dark:decoration-amber-300/55 underline-offset-2 break-words whitespace-pre-wrap transition-colors cursor-pointer"
+                          >
+                            {renderHighlightedText(msg.text, '', guestUser.displayName)}
+                          </button>
+                        ) : (
+                          <p className="text-[13px] sm:text-sm leading-relaxed text-ink/90 dark:text-cream/95 break-words whitespace-pre-wrap">
+                            {renderHighlightedText(msg.text, '', guestUser.displayName)}
+                          </p>
+                        )}
+
+                        {msg.attachment && (msg.attachment.type as string) !== 'radio' && (
+                          <button
+                            type="button"
+                            onClick={() => handleAttachmentClick(msg.attachment!)}
+                            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-ink/[0.035] border border-ink/10 hover:border-ink/20 hover:bg-ink/[0.06] dark:bg-white/[0.04] dark:border-white/10 dark:hover:border-white/25 dark:hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="w-7 h-7 rounded-lg bg-ink/[0.05] dark:bg-white/[0.06] flex items-center justify-center shrink-0">
                                 <AttachmentBadgeIcon type={msg.attachment.type} />
-                                <span className="truncate">
-                                  {getAttachmentTypeLabel(msg.attachment.type)}: {msg.attachment.title}
-                                </span>
-                                <ArrowUpRight className="w-3 h-3 shrink-0 opacity-75" />
-                              </button>
-                            )
-                          )}
+                              </span>
+                              <div className="min-w-0">
+                                <p className="text-[10px] uppercase tracking-wider text-ink-muted dark:text-parchment/75 truncate">
+                                  {getAttachmentTypeLabel(msg.attachment.type)}
+                                  {msg.attachment.subtitle ? ` · ${msg.attachment.subtitle}` : ''}
+                                </p>
+                                <p className="text-xs font-medium text-pine-night dark:text-paper truncate">
+                                  {msg.attachment.title}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-pine dark:text-silver shrink-0 whitespace-nowrap">
+                              <span>Відкрити</span>
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                            </span>
+                          </button>
+                        )}
 
-                          {/* Long-press Quick Action Bar (Reply + Admin/Owner actions) */}
-                          {showQuickStrip && (
-                            <div className="mt-1.5 flex items-center gap-1 flex-wrap text-[11px]">
-                              {confirmDeleteId === msg.id ? (
-                                <>
-                                  <span className="text-rose-600 dark:text-rose-300 font-medium mr-0.5">
-                                    Видалити?
-                                  </span>
+                        {/* Long-press Action Bar (Reply + Admin moderation / Owner delete) */}
+                        {showActionStrip && (
+                          <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+                            {isConfirmingDelete ? (
+                              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                                <span className="text-rose-700 dark:text-rose-200 mr-1">
+                                  Видалити повідомлення?
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteMessage(msg.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-semibold cursor-pointer whitespace-nowrap"
+                                >
+                                  Видалити
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2.5 py-1 rounded-lg bg-ink/10 hover:bg-ink/15 dark:bg-white/10 dark:hover:bg-white/15 text-pine-night dark:text-paper cursor-pointer whitespace-nowrap"
+                                >
+                                  Скасувати
+                                </button>
+                              </div>
+                            ) : isMuteOpen && isAdmin ? (
+                              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                                <span className="text-ink-muted dark:text-parchment mr-0.5">
+                                  Мут для {msg.authorName}:
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleMuteUser(msg.authorUid, msg.authorName, 15)
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap"
+                                >
+                                  15 хв
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleMuteUser(msg.authorUid, msg.authorName, 60)
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap"
+                                >
+                                  1 год
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleMuteUser(msg.authorUid, msg.authorName, 0)
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 cursor-pointer whitespace-nowrap"
+                                >
+                                  Назавжди
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setMuteMenuId(null)}
+                                  aria-label="Закрити меню муту"
+                                  className="p-1 rounded-lg text-ink-muted hover:bg-ink/10 dark:text-parchment dark:hover:bg-white/10 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleReplyMessage(msg)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-ink/[0.08] hover:bg-ink/[0.14] dark:bg-white/[0.08] dark:hover:bg-white/15 text-xs font-medium text-pine-night dark:text-paper transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  <CornerUpLeft className="w-3.5 h-3.5" />
+                                  <span>Відповісти</span>
+                                </button>
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleTogglePin(msg)}
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap ${
+                                      isPinnedMsg
+                                        ? 'bg-amber-500/18 text-amber-800 dark:bg-amber-400/15 dark:text-amber-200'
+                                        : 'bg-ink/[0.06] hover:bg-ink/[0.12] dark:bg-white/[0.06] dark:hover:bg-white/12 text-pine-night dark:text-paper'
+                                    }`}
+                                  >
+                                    {isPinnedMsg ? (
+                                      <PinOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Pin className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{isPinnedMsg ? 'Відкріпити' : 'Закріпити'}</span>
+                                  </button>
+                                )}
+                                {isAdmin && !isOwn && !isAdminMsg && !isSystemMsg && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setMuteMenuId(msg.id)}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-ink/[0.06] hover:bg-amber-500/20 dark:bg-white/[0.06] dark:hover:bg-amber-500/20 text-xs text-amber-800 dark:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    <VolumeX className="w-3.5 h-3.5" />
+                                    <span>Обмежити</span>
+                                  </button>
+                                )}
+                                {canDelete && (
                                   <button
                                     type="button"
                                     onClick={() => void handleDeleteMessage(msg.id)}
-                                    className="px-2 py-0.5 rounded bg-rose-500 text-white font-semibold cursor-pointer"
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-xs text-rose-700 dark:text-rose-200 transition-colors cursor-pointer whitespace-nowrap"
                                   >
-                                    Так
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Видалити</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="px-2 py-0.5 rounded bg-ink/10 dark:bg-white/10 text-pine-night dark:text-cream cursor-pointer"
-                                  >
-                                    Ні
-                                  </button>
-                                </>
-                              ) : (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => activateMessageReply(msg)}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-ink/[0.07] dark:bg-white/10 text-pine-night dark:text-paper cursor-pointer"
-                                  >
-                                    <CornerUpLeft className="w-3 h-3" />
-                                    <span>Відповісти</span>
-                                  </button>
-                                  {isAdmin && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleTogglePin(msg)}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-200 cursor-pointer"
-                                    >
-                                      {isPinnedMsg ? (
-                                        <PinOff className="w-3 h-3" />
-                                      ) : (
-                                        <Pin className="w-3 h-3" />
-                                      )}
-                                      <span>{isPinnedMsg ? 'Відкріпити' : 'Закріпити'}</span>
-                                    </button>
-                                  )}
-                                  {isAdmin && !isOwn && !msg.isAdmin && !isSystemMsg && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleMuteUser(msg.authorUid, msg.authorName, 15)
-                                        }
-                                        className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer"
-                                      >
-                                        Блок 15хв
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleMuteUser(msg.authorUid, msg.authorName, 60)
-                                        }
-                                        className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer"
-                                      >
-                                        1год
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleMuteUser(msg.authorUid, msg.authorName, 0)
-                                        }
-                                        className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 cursor-pointer"
-                                      >
-                                        ∞
-                                      </button>
-                                    </>
-                                  )}
-                                  {canDelete && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeleteMessage(msg.id)}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-200 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                      <span>Видалити</span>
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => setLongPressMenuId(null)}
-                                    aria-label="Сховати дії"
-                                    className="p-0.5 text-ink-muted dark:text-parchment/60 hover:text-pine-night dark:hover:text-paper cursor-pointer ml-auto"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          )}
-                        </div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setLongPressMenuId(null);
+                                    setMuteMenuId(null);
+                                    setConfirmDeleteId(null);
+                                  }}
+                                  aria-label="Сховати дії"
+                                  className="ml-auto p-1 rounded-lg text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.08] dark:text-parchment/70 dark:hover:text-paper dark:hover:bg-white/10 transition-colors cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    );
-                  })
-                )}
-                </div>
-              </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
 
-              {isAdminOnlyLocked && (
-                <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11.5px] text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  <span>Зараз у чаті ввімкнено режим: писати може лише адміністратор.</span>
+            {/* Composer Dock */}
+            <div className="px-3 sm:px-4 py-2.5 bg-paper-sand/65 dark:bg-night-card/85 border-t border-ink/8 dark:border-white/8 space-y-2">
+              {adminNotice && (
+                <div className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/20 text-emerald-800 dark:text-emerald-200 text-xs text-center">
+                  {adminNotice}
                 </div>
               )}
 
-              {replyingTo && (
-                <div className="mt-2 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-ink/[0.045] dark:bg-white/[0.06] border border-ink/10 dark:border-white/10">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[11px] font-semibold text-pine dark:text-emerald-300 flex items-center gap-1 truncate">
-                      <CornerUpLeft className="w-3 h-3 shrink-0" />
-                      <span>Відповідь {replyingTo.authorName}</span>
-                    </p>
-                    <p className="text-[11px] text-ink-muted dark:text-parchment/75 truncate">
-                      {replyingTo.text}
-                    </p>
-                  </div>
+              {chatError && (
+                <div className="px-3 py-1.5 rounded-xl bg-rose-500/12 border border-rose-500/20 text-rose-700 dark:text-rose-200 text-xs flex items-center justify-between gap-2">
+                  <span className="flex-1 text-center">{chatError}</span>
                   <button
                     type="button"
-                    onClick={() => setReplyingTo(null)}
-                    aria-label="Скасувати відповідь"
-                    className="p-1 text-ink-muted hover:text-pine-night dark:text-parchment/70 dark:hover:text-paper cursor-pointer shrink-0"
+                    onClick={() => setChatError(null)}
+                    aria-label="Сховати помилку"
+                    className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               )}
 
-              <form
-                onSubmit={handleSend}
-                className="relative pt-2 flex items-center gap-2"
-              >
-                {mentionSuggestions.length > 0 && (
-                  <div className="absolute bottom-full left-0 right-0 mb-1.5 z-30 rounded-xl bg-paper dark:bg-night-panel border border-ink/12 dark:border-white/15 shadow-2xl overflow-hidden py-1 max-h-52 overflow-y-auto">
-                    {mentionSuggestions.map((person, idx) => (
-                      <button
-                        key={person.uid}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          handleApplyMention(person.displayName);
-                        }}
-                        className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
-                          idx === mentionIndex
-                            ? 'bg-ink/[0.08] dark:bg-white/12 text-pine-night dark:text-paper'
-                            : 'text-ink-muted dark:text-cream hover:bg-ink/[0.04] dark:hover:bg-white/[0.06]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className="w-5 h-5 rounded-full bg-ink/10 dark:bg-night-elevated overflow-hidden flex items-center justify-center shrink-0">
-                            <ChatAvatar
-                              photoUrl={person.photoUrl}
-                              displayName={person.displayName}
-                            />
-                          </span>
-                          <span className="font-medium truncate">@{person.displayName}</span>
-                        </span>
-                        <span className="flex items-center gap-1 shrink-0">
-                          {person.isAdmin && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-200 font-semibold">
-                              Адмін
-                            </span>
-                          )}
-                          {!person.isAdmin && person.badges && (
-                            <UserRankBadges badges={person.badges} size="xs" />
-                          )}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <input
-                  ref={chatInputRef}
-                  type="text"
-                  value={draft}
-                  onChange={(e) => {
-                    setDraft(e.target.value.slice(0, 600));
-                    setDraftCursorPos(e.currentTarget.selectionStart);
-                  }}
-                  onClick={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
-                  onKeyUp={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
-                  onSelect={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
-                  onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
-                    if (mentionSuggestions.length > 0) {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setMentionIndex((i) => (i + 1) % mentionSuggestions.length);
-                        return;
-                      }
-                      if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        setMentionIndex(
-                          (i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length
-                        );
-                        return;
-                      }
-                      if (e.key === 'Tab' || e.key === 'Enter') {
-                        e.preventDefault();
-                        const chosen = mentionSuggestions[mentionIndex];
-                        if (chosen) handleApplyMention(chosen.displayName);
-                        return;
-                      }
-                    }
-                  }}
-                  placeholder={
-                    isAdminOnlyLocked
-                      ? 'Пише лише адміністратор'
-                      : isUserMutedActive
-                      ? 'Можливість писати тимчасово обмежено'
-                      : slowModeCooldownSec > 0 && !isAdmin
-                      ? `Зачекайте ${slowModeCooldownSec} с...`
-                      : replyingTo
-                      ? `Відповідь ${replyingTo.authorName}...`
-                      : 'Написати в чат (або @імʼя)...'
-                  }
-                  disabled={isComposerLocked}
-                  maxLength={600}
-                  className="min-w-0 flex-1 bg-transparent border-0 py-2 text-sm text-pine-night dark:text-cream placeholder:text-ink-muted/65 dark:placeholder:text-parchment/50 focus:outline-none disabled:opacity-55"
-                />
-                <button
-                  type="submit"
-                  disabled={!draft.trim() || isComposerLocked || (slowModeCooldownSec > 0 && !isAdmin)}
-                  aria-label="Надіслати повідомлення"
-                  className="inline-flex items-center justify-center w-9 h-9 text-pine-night dark:text-cream hover:text-pine dark:hover:text-emerald-300 disabled:opacity-35 transition-colors cursor-pointer disabled:cursor-default shrink-0"
-                >
-                  <SendHorizontal className="w-4 h-4" strokeWidth={1.9} />
-                </button>
-              </form>
-
-              {chatError && (
-                <p className="mt-1 text-xs text-red-600 dark:text-red-400">{chatError}</p>
-              )}
-            </div>
-        </div>
-        )}
-
-        {/* Unified Song List (Frameless & Simplified) */}
-        {!songsMinimized && (
-        <div className="min-w-0 flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-ink/10 dark:border-white/10">
-            {/* Left: Усі, Вподобано, Плейлист */}
-            <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar">
-              <button
-                type="button"
-                onClick={() => {
-                  setSongTab('all');
-                  useRadioStore.getState().setRadioPlaybackScope('all');
-                }}
-                className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
-                  songTab === 'all'
-                    ? 'font-semibold text-pine-night dark:text-cream bg-ink/[0.07] dark:bg-white/[0.1]'
-                    : 'font-medium text-ink-muted/80 dark:text-parchment/65 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.03] dark:hover:bg-white/[0.04]'
-                }`}
-              >
-                <span>Усі</span>
-                <span className="font-mono text-[11px] tabular-nums opacity-60">
-                  {allRadioTracks.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setSongTab('liked');
-                  useRadioStore.getState().setRadioPlaybackScope('saved');
-                }}
-                className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
-                  songTab === 'liked'
-                    ? 'font-semibold text-pine-night dark:text-cream bg-ink/[0.07] dark:bg-white/[0.1]'
-                    : 'font-medium text-ink-muted/80 dark:text-parchment/65 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.03] dark:hover:bg-white/[0.04]'
-                }`}
-              >
-                <span>Вподобано</span>
-                {savedRadioTracks.length > 0 && (
-                  <span className="font-mono text-[11px] tabular-nums opacity-60">
-                    {savedRadioTracks.length}
-                  </span>
-                )}
-              </button>
-
-              {onOpenWeeklyMusic && (
-                <button
-                  type="button"
-                  onClick={onOpenWeeklyMusic}
-                  aria-label="Відкрити музичні плейлисти"
-                  className="min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium text-ink-muted/80 dark:text-parchment/65 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.03] dark:hover:bg-white/[0.04] transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <span>Плейлист</span>
-                </button>
-              )}
-            </div>
-
-            {/* Right: Filter (лійка) with options По новизні / За популярністю (лайки) */}
-            <div className="flex items-center gap-1 shrink-0 relative" ref={filterMenuRef}>
-              <button
-                type="button"
-                onClick={() => setFilterMenuOpen((prev) => !prev)}
-                aria-expanded={filterMenuOpen}
-                aria-label="Фільтри сортування пісень"
-                title="Фільтрувати пісні"
-                className="inline-flex items-center gap-1.5 min-h-[32px] px-2 rounded-md text-xs font-medium text-ink-muted dark:text-parchment/80 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
-              >
-                <Filter className="w-3.5 h-3.5 text-pine dark:text-silver shrink-0" />
-                <span className="hidden sm:inline">
-                  {radioListSort === 'likes' ? 'За популярністю' : 'По новизні'}
-                </span>
-                <ChevronDown
-                  className={`w-3 h-3 opacity-60 transition-transform duration-200 ${
-                    filterMenuOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              <button
-                type="button"
-                onClick={onOpenRadio}
-                aria-label="Відкрити сторінку всіх пісень"
-                title="Відкрити сторінку «Пісні»"
-                className="inline-flex items-center justify-center min-h-[32px] min-w-[32px] rounded-md text-ink-muted dark:text-parchment/70 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
-              >
-                <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.8} />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleSongsMinimized}
-                aria-expanded={true}
-                aria-label="Згорнути список пісень до піктограми"
-                title="Згорнути список пісень"
-                className="inline-flex items-center justify-center min-h-[32px] min-w-[32px] rounded-md text-ink-muted dark:text-parchment/70 hover:text-pine-night dark:hover:text-cream hover:bg-ink/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
-              >
-                <Minus className="w-3.5 h-3.5" strokeWidth={2} />
-              </button>
-
-              {filterMenuOpen && (
-                <div className="absolute right-0 top-full mt-1.5 z-30 w-52 rounded-xl bg-paper dark:bg-night-panel border border-ink/10 dark:border-white/10 shadow-xl p-1.5 space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRadioListSort('newest');
-                      setFilterMenuOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      radioListSort === 'newest'
-                        ? 'bg-ink/[0.06] dark:bg-white/[0.1] text-pine-night dark:text-cream font-semibold'
-                        : 'text-ink-muted dark:text-parchment hover:bg-ink/[0.04] dark:hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <span>По новизні</span>
-                    {radioListSort === 'newest' && (
-                      <Check className="w-3.5 h-3.5 text-pine dark:text-emerald-400" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRadioListSort('likes');
-                      setFilterMenuOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      radioListSort === 'likes'
-                        ? 'bg-ink/[0.06] dark:bg-white/[0.1] text-pine-night dark:text-cream font-semibold'
-                        : 'text-ink-muted dark:text-parchment hover:bg-ink/[0.04] dark:hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <span>За популярністю (лайки)</span>
-                    {radioListSort === 'likes' && (
-                      <Check className="w-3.5 h-3.5 text-pine dark:text-emerald-400" />
-                    )}
-                  </button>
+              {isAdminOnlyLocked ? (
+                <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Зараз у чаті ввімкнено режим відправки лише для адміністратора.</span>
                 </div>
+              ) : isUserMutedActive ? (
+                <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                  <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                  <span>Вам тимчасово обмежено можливість писати в чат.</span>
+                </div>
+              ) : (
+                <form onSubmit={handleSend} className="relative space-y-2">
+                  {mentionSuggestions.length > 0 && (
+                    <div className="absolute bottom-full left-0 right-0 mb-1.5 z-30 rounded-xl bg-paper dark:bg-night-deep border border-ink/12 dark:border-white/15 shadow-2xl overflow-hidden py-1 max-h-52 overflow-y-auto">
+                      {mentionSuggestions.map((person, idx) => (
+                        <button
+                          key={person.uid}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleApplyMention(person.displayName);
+                          }}
+                          className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
+                            idx === mentionIndex
+                              ? 'bg-ink/[0.08] dark:bg-white/12 text-pine-night dark:text-paper'
+                              : 'text-ink-muted dark:text-cream hover:bg-ink/[0.04] dark:hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="w-5 h-5 rounded-full bg-ink/10 dark:bg-night-elevated overflow-hidden flex items-center justify-center shrink-0">
+                              <ChatAvatar
+                                photoUrl={person.photoUrl}
+                                displayName={person.displayName}
+                              />
+                            </span>
+                            <span className="font-medium truncate">@{person.displayName}</span>
+                          </span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            {person.isAdmin && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold">
+                                Адмін
+                              </span>
+                            )}
+                            {!person.isAdmin && person.badges && (
+                              <UserRankBadges badges={person.badges} size="xs" />
+                            )}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {replyingTo && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-paper/90 dark:bg-night-deep border border-ink/10 dark:border-white/10">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-semibold text-pine dark:text-silver flex items-center gap-1 truncate">
+                          <CornerUpLeft className="w-3 h-3 shrink-0" />
+                          <span>Відповідь для {replyingTo.authorName}</span>
+                        </p>
+                        <p className="text-xs text-ink-muted dark:text-parchment/85 truncate">
+                          {replyingTo.text}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setReplyingTo(null)}
+                        aria-label="Скасувати відповідь"
+                        className="w-7 h-7 rounded-lg text-ink-muted hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/70 dark:hover:text-paper dark:hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-paper/95 dark:bg-night-deep border border-ink/10 dark:border-white/10 focus-within:border-pine/40 dark:focus-within:border-white/25 transition-colors">
+                    <input
+                      ref={chatInputRef}
+                      type="text"
+                      value={draft}
+                      onChange={(e) => {
+                        setDraft(e.target.value.slice(0, 600));
+                        setDraftCursorPos(e.currentTarget.selectionStart);
+                      }}
+                      onClick={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
+                      onKeyUp={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
+                      onSelect={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
+                      onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
+                        if (mentionSuggestions.length > 0) {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setMentionIndex((i) => (i + 1) % mentionSuggestions.length);
+                            return;
+                          }
+                          if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setMentionIndex(
+                              (i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length
+                            );
+                            return;
+                          }
+                          if (e.key === 'Tab' || e.key === 'Enter') {
+                            e.preventDefault();
+                            const chosen = mentionSuggestions[mentionIndex];
+                            if (chosen) handleApplyMention(chosen.displayName);
+                            return;
+                          }
+                        }
+                      }}
+                      placeholder={
+                        slowModeCooldownSec > 0 && !isAdmin
+                          ? `Зачекайте ${slowModeCooldownSec} с...`
+                          : replyingTo
+                            ? `Відповісти ${replyingTo.authorName}...`
+                            : 'Напишіть повідомлення (або @імʼя)...'
+                      }
+                      disabled={isComposerLocked}
+                      maxLength={600}
+                      className="min-w-0 flex-1 bg-transparent border-0 px-2.5 py-2 text-sm text-pine-night dark:text-paper placeholder:text-ink-muted/65 dark:placeholder:text-ink-subtle focus:outline-none disabled:opacity-55"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!draft.trim() || isComposerLocked || (slowModeCooldownSec > 0 && !isAdmin)}
+                      aria-label="Надіслати повідомлення"
+                      className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-pine text-paper dark:bg-silver dark:text-night hover:opacity-95 disabled:opacity-35 transition-opacity cursor-pointer disabled:pointer-events-none shrink-0"
+                    >
+                      <SendHorizontal className="w-4 h-4" strokeWidth={1.9} />
+                    </button>
+                  </div>
+                </form>
               )}
             </div>
           </div>
-
-          <div className="py-2 space-y-0.5">
-            {displayedSongs.length === 0 ? (
-              <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/60">
-                {songTab === 'liked'
-                  ? 'У вас ще немає вподобаних пісень. Натисніть сердечко біля будь-якої пісні, щоб додати її сюди.'
-                  : 'Список пісень завантажується...'}
-              </p>
-            ) : (
-              <ol className="space-y-0.5">
-                {homeSongs.map((track, index) => {
-                  const rank = index + 1;
-                  const isActive = radioCurrentTrackId === track.id;
-                  const likes = Number(track.likesCount || 0);
-                  const liked = isTrackLiked(track);
-                  return (
-                    <li key={track.id}>
-                      <div
-                        className={`group/song w-full flex items-center justify-between gap-2.5 py-1.5 px-1.5 rounded-md text-left transition-colors ${
-                          isActive
-                            ? 'bg-ink/[0.06] dark:bg-white/[0.07]'
-                            : 'hover:bg-ink/[0.03] dark:hover:bg-white/[0.03]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handlePlaySong(track)}
-                          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-                        >
-                          <span
-                            className={`w-5 text-xs font-mono tabular-nums text-right shrink-0 ${
-                              radioListSort === 'likes'
-                                ? getRankNumberClass(rank)
-                                : 'text-ink-muted/80 dark:text-parchment/60 font-normal'
-                            }`}
-                          >
-                            {rank}
-                          </span>
-                          <TrackMiniArtwork
-                            artworkUrl={track.artworkUrl}
-                            isActive={isActive}
-                            isPlaying={radioIsPlaying}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p
-                              className={`text-[13px] font-medium truncate ${
-                                isActive
-                                  ? 'text-pine dark:text-emerald-300'
-                                  : 'text-pine-night dark:text-cream'
-                              }`}
-                            >
-                              {track.title}
-                            </p>
-                            {track.artist && (
-                              <p className="text-[11px] text-ink-muted dark:text-parchment/65 truncate">
-                                {track.artist}
-                              </p>
-                            )}
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void toggleTrackLike(track, 'home_song_list');
-                          }}
-                          disabled={likingTrackId === track.id}
-                          aria-label={
-                            liked
-                              ? `Прибрати «${track.title}» з вподобаних`
-                              : `Додати «${track.title}» до вподобаних`
-                          }
-                          title={liked ? 'Вподобано' : 'Вподобати'}
-                          className="inline-flex items-center gap-1 min-h-[32px] px-2 rounded-md text-xs font-mono tabular-nums text-ink-muted dark:text-parchment/80 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0 disabled:opacity-40"
-                        >
-                          <Heart
-                            className={`w-3.5 h-3.5 transition-colors ${
-                              liked
-                                ? 'text-rose-500 fill-rose-500'
-                                : 'opacity-65 hover:opacity-100 hover:text-rose-500'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span>{likes}</span>
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-            )}
-
-            {displayedSongs.length > 10 && (
-              <div className="pt-2.5">
-                <button
-                  type="button"
-                  onClick={() => setAllSongsModalOpen(true)}
-                  aria-label="Розгорнути список пісень у новому вікні"
-                  className="w-full min-h-[38px] py-2 px-3 rounded-xl text-xs font-semibold text-pine-night dark:text-cream bg-ink/[0.04] dark:bg-white/[0.05] hover:bg-ink/[0.08] dark:hover:bg-white/[0.09] transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
-                >
-                  <Music className="w-3.5 h-3.5 opacity-70" />
-                  <span>Розгорнути список пісень</span>
-                  <span className="font-mono text-[11px] opacity-60">
-                    ({displayedSongs.length})
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
         </div>
-        )}
-      </div>
-
-      <AllSongsModal
-        isOpen={allSongsModalOpen}
-        onClose={() => setAllSongsModalOpen(false)}
-        allTracks={allRadioTracks}
-        savedTracks={savedRadioTracks}
-        currentTrackId={radioCurrentTrackId}
-        isPlaying={radioIsPlaying}
-        onPlaySong={handlePlaySong}
-        likingTrackId={likingTrackId}
-        isTrackLiked={isTrackLiked}
-        onToggleLike={(track) => void toggleTrackLike(track, 'all_songs_modal')}
-        listSort={radioListSort}
-        onListSortChange={setRadioListSort}
-        onOpenFullSection={onOpenRadio}
-        initialTab={songTab}
-      />
+      )}
     </div>
   );
 });

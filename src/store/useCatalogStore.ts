@@ -6,9 +6,7 @@ import type {
   HomePayload,
   Poem,
   ProseWork,
-  RadioTrack,
   StoreProduct,
-  WeeklyMusicSelection,
 } from '../types.ts';
 
 export const HOME_SHELL_STORAGE_KEY = 'dankiv_home_shell_v1';
@@ -84,36 +82,13 @@ export function applyCatalogMeOverlay(
       products: catalog.products.map((prod) =>
         prod.userRating !== null ? { ...prod, userRating: null } : prod
       ),
-      ...(catalog.radioTracks
-        ? {
-            radioTracks: catalog.radioTracks.map((t) => {
-              if (
-                !t.isLiked &&
-                !t.embedTargetUrl &&
-                typeof t.playsCount !== 'number' &&
-                !t.lastPlayedAt
-              ) {
-                return t;
-              }
-              const {
-                embedTargetUrl: _drop,
-                playsCount: _dropPlays,
-                lastPlayedAt: _dropLastPlayed,
-                ...rest
-              } = t;
-              return { ...rest, isLiked: false };
-            }),
-          }
-        : {}),
     };
   }
 
   const likedPoemSet = new Set(me.likedPoemIds ?? []);
-  const likedRadioSet = new Set(me.likedRadioTrackIds ?? []);
   const poemRatings = me.poemUserRatings ?? {};
   const proseRatings = me.proseUserRatings ?? {};
   const productRatings = me.productUserRatings ?? {};
-  const embedTargets = me.radioEmbedTargets ?? {};
 
   return {
     ...catalog,
@@ -135,20 +110,6 @@ export function applyCatalogMeOverlay(
       if (prod.userRating === nextRating) return prod;
       return { ...prod, userRating: nextRating };
     }),
-    ...(catalog.radioTracks
-      ? {
-          radioTracks: catalog.radioTracks.map((t) => {
-            const nextLiked = likedRadioSet.has(t.id);
-            const nextTarget = embedTargets[t.id] || t.embedTargetUrl;
-            if (t.isLiked === nextLiked && t.embedTargetUrl === nextTarget) return t;
-            return {
-              ...t,
-              isLiked: nextLiked,
-              ...(nextTarget ? { embedTargetUrl: nextTarget } : {}),
-            };
-          }),
-        }
-      : {}),
   };
 }
 
@@ -180,11 +141,6 @@ interface CatalogState {
   setPoemViews: (poemId: string, viewsCount: number) => void;
   setBlogViews: (postId: string, viewsCount: number) => void;
   updateHomeFields: (patch: Partial<HomePayload>) => void;
-  setRadioTracksInCatalog: (tracks: RadioTrack[]) => void;
-  updateRadioTrackLikeInCatalog: (trackId: string, likesCount: number, isLiked: boolean) => void;
-  updateRadioTrackPlaysInCatalog: (trackId: string, playsCount: number) => void;
-  setWeeklySelectionsInCatalog: (selections: WeeklyMusicSelection[]) => void;
-  setWeeklyMusicSelectionViews: (selectionId: string, viewsCount: number) => void;
   removeWeeklyPoem: (id: string) => void;
   removeWeeklyProse: (id: string) => void;
   removeReviewFromCatalog: (
@@ -420,82 +376,6 @@ export const useCatalogStore = create<CatalogState>((set) => ({
         homeShell: nextShell,
       };
     }),
-  setRadioTracksInCatalog: (tracks) =>
-    set((state) => {
-      const merged =
-        state.catalogMe?.authenticated
-          ? tracks.map((t) => {
-              const nextLiked = state.catalogMe!.likedRadioTrackIds.includes(t.id);
-              const nextTarget =
-                state.catalogMe!.radioEmbedTargets[t.id] || t.embedTargetUrl;
-              return {
-                ...t,
-                isLiked: nextLiked,
-                ...(nextTarget ? { embedTargetUrl: nextTarget } : {}),
-              };
-            })
-          : tracks;
-      return {
-        catalog: state.catalog
-          ? {
-              ...state.catalog,
-              radioTracks: merged,
-            }
-          : state.catalog,
-      };
-    }),
-  updateRadioTrackLikeInCatalog: (trackId, likesCount, isLiked) =>
-    set((state) => {
-      let nextMe = state.catalogMe;
-      if (nextMe) {
-        const likedSet = new Set(nextMe.likedRadioTrackIds);
-        if (isLiked) likedSet.add(trackId);
-        else likedSet.delete(trackId);
-        nextMe = {
-          ...nextMe,
-          likedRadioTrackIds: Array.from(likedSet),
-        };
-      }
-      return {
-        catalogMe: nextMe,
-        catalog: state.catalog
-          ? {
-              ...state.catalog,
-              radioTracks: (state.catalog.radioTracks ?? []).map((t) =>
-                t.id === trackId ? { ...t, likesCount, isLiked } : t
-              ),
-            }
-          : state.catalog,
-      };
-    }),
-  updateRadioTrackPlaysInCatalog: (trackId, playsCount) =>
-    set((state) => ({
-      catalog: state.catalog
-        ? {
-            ...state.catalog,
-            radioTracks: (state.catalog.radioTracks ?? []).map((t) =>
-              t.id === trackId ? { ...t, playsCount } : t
-            ),
-          }
-        : state.catalog,
-    })),
-  setWeeklySelectionsInCatalog: (selections) =>
-    set((state) => ({
-      catalog: state.catalog
-        ? { ...state.catalog, weeklyMusicSelections: selections }
-        : state.catalog,
-    })),
-  setWeeklyMusicSelectionViews: (selectionId, viewsCount) =>
-    set((state) => ({
-      catalog: state.catalog
-        ? {
-            ...state.catalog,
-            weeklyMusicSelections: (state.catalog.weeklyMusicSelections ?? []).map((sel) =>
-              sel.id === selectionId ? { ...sel, viewsCount } : sel
-            ),
-          }
-        : state.catalog,
-    })),
   removeWeeklyPoem: (id) =>
     set((state) => ({
       catalog: state.catalog

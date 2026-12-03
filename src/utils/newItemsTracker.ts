@@ -1,4 +1,4 @@
-import type { CatalogResponse, SectionId, WeeklyMusicSelection } from '../types.ts';
+import type { CatalogResponse, SectionId } from '../types.ts';
 
 export type TrackedNewSection = 'poetry' | 'prose' | 'blog' | 'store';
 
@@ -266,64 +266,6 @@ export function syncUnseenStoreActivity(
   );
 
   return unseenCart + unseenUnlocked;
-}
-
-export const SEEN_WEEKLY_MUSIC_STORAGE_KEY = 'dankiv_seen_weekly_music_v1';
-
-let memoryWeeklyMusicSeenFallback: string[] | null = null;
-
-function readStoredSeenWeeklyMusic(): string[] | null {
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(SEEN_WEEKLY_MUSIC_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as unknown;
-        if (Array.isArray(parsed)) {
-          const normalized = parsed.map(String);
-          memoryWeeklyMusicSeenFallback = normalized;
-          return normalized;
-        }
-      }
-    } catch {
-      // Ignore storage read errors
-    }
-  }
-  return memoryWeeklyMusicSeenFallback;
-}
-
-function writeStoredSeenWeeklyMusic(ids: string[]): void {
-  memoryWeeklyMusicSeenFallback = ids;
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(SEEN_WEEKLY_MUSIC_STORAGE_KEY, JSON.stringify(ids));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-export function syncNewWeeklyMusicCount(
-  selections: WeeklyMusicSelection[] | undefined,
-  isViewed: boolean
-): number {
-  if (!Array.isArray(selections)) return 0;
-  const currentIds = Array.from(new Set(selections.map((s) => s.id).filter(Boolean)));
-
-  if (isViewed) {
-    writeStoredSeenWeeklyMusic(currentIds);
-    return 0;
-  }
-
-  let seenIds = readStoredSeenWeeklyMusic();
-  if (!seenIds) {
-    seenIds = [...currentIds];
-  }
-
-  const currentSet = new Set(currentIds);
-  const prunedSeen = Array.from(new Set(seenIds.filter((id) => currentSet.has(id))));
-  writeStoredSeenWeeklyMusic(prunedSeen);
-
-  const seenSet = new Set(prunedSeen);
-  return currentIds.reduce((acc, id) => (seenSet.has(id) ? acc : acc + 1), 0);
 }
 
 

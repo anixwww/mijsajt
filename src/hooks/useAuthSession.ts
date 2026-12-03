@@ -5,9 +5,7 @@ import {
   useAuthStore,
   writeRememberedGuestHint,
 } from '../store/useAuthStore.ts';
-import { useRadioStore } from '../store/useRadioStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
-import { useWeeklyMusicStore } from '../store/useWeeklyMusicStore.ts';
 import type { GuestUser, TelegramSubscriptionState } from '../types.ts';
 import { readLocalUserLikedPoemIds, writeLocalUserLikedPoemIds } from '../utils/offlineCache.ts';
 
@@ -561,15 +559,8 @@ export function useAuthSession() {
       uiState.setChatOpen(false);
       uiState.setLatestGhostMessage(null);
       uiState.setLeaderboardOpen(false);
-      uiState.setMusicSelectionsOpen(false);
-      uiState.setDeepLinkMusicSelectionId(null);
-      if (uiState.activeSection === 'radio') {
-        uiState.setActiveSection('home');
-        uiState.setDeepLinkItemId(null);
-        if (window.location.hash === '#radio') {
-          window.history.replaceState(null, '', window.location.pathname);
-        }
-      } else if (
+      if (
+        window.location.hash === '#radio' ||
         window.location.hash === '#music' ||
         window.location.hash.startsWith('#music/')
       ) {
@@ -579,10 +570,6 @@ export function useAuthSession() {
           uiState.activeSection === 'home' ? window.location.pathname : `#${uiState.activeSection}`
         );
       }
-      useRadioStore.getState().handlers.pauseRadio();
-      useRadioStore.getState().setRadioShowDirectEmbed(false);
-      useWeeklyMusicStore.getState().handlers.pause();
-      useWeeklyMusicStore.getState().setMinimizedVisible(false);
       void import('../utils/chatFirestore.ts')
         .then(({ purgeCachedGlobalChatState }) => purgeCachedGlobalChatState())
         .catch(() => {});

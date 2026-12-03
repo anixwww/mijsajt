@@ -79,9 +79,6 @@ interface HeroSectionProps {
   renderShowcase?: (quickActionsNode: ReactNode) => ReactNode;
   onOpenLeaderboard: () => void;
   onOpenChat: () => void;
-  onOpenRadio: () => void;
-  onOpenWeeklyMusic?: () => void;
-  onOpenLikedRadio?: () => void;
   onLogout?: (mode?: 'lock' | 'forget') => Promise<void> | void;
   hasUnreadReply?: boolean;
   unreadChatMentionsCount?: number;
@@ -280,9 +277,6 @@ export const HeroSection = memo(function HeroSection({
   renderShowcase,
   onOpenLeaderboard,
   onOpenChat,
-  onOpenRadio,
-  onOpenWeeklyMusic,
-  onOpenLikedRadio,
   onLogout,
   hasUnreadReply: _hasUnreadReply = false,
   unreadChatMentionsCount: _unreadChatMentionsCount = 0,
@@ -475,9 +469,6 @@ export const HeroSection = memo(function HeroSection({
             getAdminToken={getAdminToken}
             onOpenChat={onOpenChat}
             onOpenLeaderboard={onOpenLeaderboard}
-            onOpenRadio={onOpenRadio}
-            onOpenWeeklyMusic={onOpenWeeklyMusic}
-            onOpenLikedRadio={onOpenLikedRadio}
           />
         </Suspense>
       ) : (
@@ -516,23 +507,6 @@ export const HeroSection = memo(function HeroSection({
               )}
             </m.div>
           </div>
-
-          {guestUser && (
-            <Suspense fallback={null}>
-              <HeroCommunityHub
-                guestUser={guestUser}
-                isAdmin={isAdmin}
-                showChat={false}
-                getGuestToken={getGuestToken}
-                getAdminToken={getAdminToken}
-                onOpenChat={onOpenChat}
-                onOpenLeaderboard={onOpenLeaderboard}
-                onOpenRadio={onOpenRadio}
-                onOpenWeeklyMusic={onOpenWeeklyMusic}
-                onOpenLikedRadio={onOpenLikedRadio}
-              />
-            </Suspense>
-          )}
         </>
       )}
 

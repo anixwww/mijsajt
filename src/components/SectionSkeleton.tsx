@@ -170,40 +170,6 @@ export function SectionSkeleton({ section, embedded = false }: SectionSkeletonPr
         </div>
       )}
 
-      {/* Radio Skeleton */}
-      {section === 'radio' && (
-        <div className="space-y-4">
-          <SkeletonCard className="p-5 sm:p-6 space-y-5">
-            <div className="flex items-center gap-4">
-              <SkeletonBlock className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl shrink-0" />
-              <div className="flex-1 space-y-2.5">
-                <SkeletonBlock className="h-3 w-24 opacity-70" />
-                <SkeletonBlock className="h-5 w-52 max-w-full" />
-                <SkeletonBlock className="h-3 w-36 opacity-75" />
-              </div>
-            </div>
-            <SkeletonBlock className="h-2 w-full rounded-full" />
-            <div className="flex items-center justify-center gap-4">
-              <SkeletonBlock className="w-10 h-10 rounded-full" />
-              <SkeletonBlock className="w-12 h-12 rounded-full" />
-              <SkeletonBlock className="w-10 h-10 rounded-full" />
-            </div>
-          </SkeletonCard>
-
-          <SkeletonCard>
-            {[0, 1, 2, 3].map((idx) => (
-              <div key={idx} className="px-4 py-3.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 flex-1 min-w-0">
-                  <SkeletonBlock className="w-6 h-4 shrink-0 opacity-70" />
-                  <SkeletonBlock className="h-4 w-48 max-w-full" />
-                </div>
-                <SkeletonBlock className="h-3.5 w-12 shrink-0 opacity-70" />
-              </div>
-            ))}
-          </SkeletonCard>
-        </div>
-      )}
-
       {/* Store Skeleton */}
       {section === 'store' && (
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3.5 sm:gap-4">

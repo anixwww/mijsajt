@@ -30,7 +30,6 @@ export const ChatAttachmentPicker = memo(function ChatAttachmentPicker({
             [
               { id: 'poem', label: 'Вірші' },
               { id: 'prose', label: 'Проза' },
-              { id: 'radio', label: 'Пісні' },
             ] as const
           ).map((tab) => (
             <button

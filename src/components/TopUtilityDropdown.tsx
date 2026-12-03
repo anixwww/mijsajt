@@ -1691,7 +1691,7 @@ export function TopUtilityDropdown({
                           </span>
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                              Глобальний чат
+                              Чат
                             </p>
                             <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
                               {enabledChatFiltersCount === 3
@@ -1757,7 +1757,7 @@ export function TopUtilityDropdown({
                                 Дії адміна
                               </p>
                               <p className="text-[10.5px] text-ink-muted dark:text-parchment/70 truncate">
-                                Нові вірші, пісні та товари
+                                Нові вірші, проза та товари
                               </p>
                             </div>
                             <ToggleSwitchControl

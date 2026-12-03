@@ -1,11 +1,9 @@
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useCatalogStore, writeCachedHomeShell } from '../store/useCatalogStore.ts';
-import { useRadioStore } from '../store/useRadioStore.ts';
 import type {
   CatalogMeResponse,
   CatalogResponse,
   ChatAttachmentType,
-  ChatMessageAttachment,
   GlobalChatMessage,
 } from '../types.ts';
 
@@ -61,24 +59,19 @@ export function isCatalogItemPresent(type: ChatAttachmentType, id: string): bool
   if (type === 'product') {
     return Boolean(catalog?.products?.some((prod) => prod.id === id));
   }
-  const firestoreTracks = useRadioStore.getState().firestoreRadioTracks;
-  return Boolean(
-    catalog?.radioTracks?.some((t) => t.id === id) ||
-      firestoreTracks?.some((t) => t.id === id)
-  );
+  return false;
 }
 
 export function refreshCatalogForNewsMessageIfNeeded(msg: GlobalChatMessage): void {
-  if (msg.attachment && !isCatalogItemPresent(msg.attachment.type, msg.attachment.id)) {
+  if (
+    msg.attachment &&
+    (msg.attachment.type as string) !== 'radio' &&
+    !isCatalogItemPresent(msg.attachment.type, msg.attachment.id)
+  ) {
     void refreshCatalogSnapshot();
     return;
   }
-  if (
-    msg.isSystem &&
-    (msg.systemKind === 'new_song' ||
-      msg.systemKind === 'new_poem' ||
-      msg.systemKind === 'new_product')
-  ) {
+  if (msg.isSystem && (msg.systemKind === 'new_poem' || msg.systemKind === 'new_product')) {
     void refreshCatalogSnapshot();
   }
 }
@@ -87,35 +80,8 @@ export async function ensureCatalogItemReady(
   type: ChatAttachmentType,
   id: string
 ): Promise<void> {
+  if ((type as string) === 'radio') return;
   if (!isCatalogItemPresent(type, id)) {
     await refreshCatalogSnapshot();
   }
-}
-
-export async function playOrToggleChatRadioAttachment(
-  attachment: ChatMessageAttachment
-): Promise<void> {
-  const radioState = useRadioStore.getState();
-  if (radioState.radioCurrentTrackId === attachment.id) {
-    radioState.handlers.togglePlay();
-    return;
-  }
-
-  const findTrack = () => {
-    const catalogTracks = useCatalogStore.getState().catalog?.radioTracks ?? [];
-    const fsTracks = useRadioStore.getState().firestoreRadioTracks ?? [];
-    return (
-      catalogTracks.find((t) => t.id === attachment.id) ??
-      fsTracks.find((t) => t.id === attachment.id)
-    );
-  };
-
-  let track = findTrack();
-  if (!track || (!track.embedTargetUrl && !track.soundcloudUrl)) {
-    await refreshCatalogSnapshot();
-    track = findTrack();
-  }
-
-  const handlers = useRadioStore.getState().handlers;
-  handlers.selectTrack(attachment.id, true, 'all');
 }

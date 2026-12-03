@@ -7,11 +7,9 @@ import {
   loadBlogSection,
   loadPoetrySection,
   loadProseSection,
-  loadRadioSection,
   loadStoreSection,
   PoetrySection,
   ProseSection,
-  RadioSectionConnected,
   StoreSection,
 } from './components/ConnectedSections.tsx';
 import { HeroSection } from './components/HeroSection.tsx';
@@ -35,7 +33,6 @@ import { useUserRealtimeSync } from './hooks/useUserRealtimeSync.ts';
 import { useAuthStore } from './store/useAuthStore.ts';
 import { useCartStore } from './store/useCartStore.ts';
 import { useCatalogStore } from './store/useCatalogStore.ts';
-import { useRadioStore } from './store/useRadioStore.ts';
 import { useUiStore } from './store/useUiStore.ts';
 import type {
   BlogPost,
@@ -52,9 +49,7 @@ import { initBehaviorAnalytics, setActiveMoment, trackClick } from './utils/anal
 import { initGlobalButtonHaptics } from './utils/haptics.ts';
 import {
   SEEN_SECTIONS_STORAGE_KEY,
-  SEEN_WEEKLY_MUSIC_STORAGE_KEY,
   syncNewSectionCounts,
-  syncNewWeeklyMusicCount,
 } from './utils/newItemsTracker.ts';
 import {
   parseInitialSecretSearch,
@@ -107,10 +102,6 @@ export default function App() {
     if (initialLocation.itemId) {
       initPatch.deepLinkItemId = initialLocation.itemId;
     }
-    if (initialLocation.isMusicSelections) {
-      initPatch.musicSelectionsOpen = true;
-      initPatch.deepLinkMusicSelectionId = initialLocation.musicSelectionId;
-    }
     if (Object.keys(initPatch).length > 0) {
       useUiStore.setState(initPatch);
     }
@@ -137,8 +128,6 @@ export default function App() {
   const authorStudioOpen = useUiStore((s) => s.authorStudioOpen);
   const authModalOpen = useUiStore((s) => s.authModalOpen);
   const chatOpen = useUiStore((s) => s.chatOpen);
-  const musicSelectionsOpen = useUiStore((s) => s.musicSelectionsOpen);
-  const deepLinkMusicSelectionId = useUiStore((s) => s.deepLinkMusicSelectionId);
   const poetryBackdropStyle = useUiStore((s) => s.poetryBackdropStyle);
   const proseHomeBackdrop = useUiStore((s) => s.proseHomeBackdrop);
   const poetryImmersionMode = useUiStore((s) => s.poetryImmersionMode);
@@ -152,8 +141,6 @@ export default function App() {
   const setAuthModalOpen = useUiStore((s) => s.setAuthModalOpen);
   const setTelegramModalOpen = useUiStore((s) => s.setTelegramModalOpen);
   const setLeaderboardOpen = useUiStore((s) => s.setLeaderboardOpen);
-  const setMusicSelectionsOpen = useUiStore((s) => s.setMusicSelectionsOpen);
-  const setDeepLinkMusicSelectionId = useUiStore((s) => s.setDeepLinkMusicSelectionId);
   const setPoetryBackdropStyle = useUiStore((s) => s.setPoetryBackdropStyle);
   const setProseHomeBackdrop = useUiStore((s) => s.setProseHomeBackdrop);
   const setPoetryImmersionMode = useUiStore((s) => s.setPoetryImmersionMode);
@@ -175,8 +162,6 @@ export default function App() {
   const addToCartStore = useCartStore((s) => s.addToCart);
   const clearCartStore = useCartStore((s) => s.clearCart);
   const mergeUnlockedStore = useCartStore((s) => s.mergeUnlocked);
-
-  const firestoreWeeklyMusic = useRadioStore((s) => s.firestoreWeeklyMusic);
 
   const {
     getAdminToken,
@@ -230,7 +215,7 @@ export default function App() {
       void getFirebaseAuth().catch(() => {});
     }
     if (
-      (authModalOpen || drawerOpen || authorStudioOpen || chatOpen || musicSelectionsOpen) &&
+      (authModalOpen || drawerOpen || authorStudioOpen || chatOpen) &&
       !catalog
     ) {
       void fetchCatalog();
@@ -240,32 +225,18 @@ export default function App() {
     drawerOpen,
     authorStudioOpen,
     chatOpen,
-    musicSelectionsOpen,
     catalog,
     fetchCatalog,
   ]);
 
   useEffect(() => {
     if (!authSessionChecked || guestUser) return;
-    if (activeSection === 'radio') {
-      setActiveSection('home');
-      setDeepLinkItemId(null);
-      if (window.location.hash === '#radio') {
-        window.history.replaceState(null, '', window.location.pathname);
-      }
-    }
-    if (musicSelectionsOpen) {
-      setMusicSelectionsOpen(false);
-      setDeepLinkMusicSelectionId(null);
-      if (window.location.hash === '#music' || window.location.hash.startsWith('#music/')) {
-        window.history.replaceState(
-          null,
-          '',
-          activeSection === 'home' || activeSection === 'radio'
-            ? window.location.pathname
-            : `#${activeSection}`
-        );
-      }
+    if (window.location.hash === '#radio' || window.location.hash === '#music' || window.location.hash.startsWith('#music/')) {
+      window.history.replaceState(
+        null,
+        '',
+        activeSection === 'home' ? window.location.pathname : `#${activeSection}`
+      );
     }
     if (leaderboardOpen) {
       setLeaderboardOpen(false);
@@ -275,18 +246,12 @@ export default function App() {
     authSessionChecked,
     guestUser,
     leaderboardOpen,
-    musicSelectionsOpen,
-    setActiveSection,
-    setDeepLinkItemId,
-    setDeepLinkMusicSelectionId,
     setLeaderboardOpen,
-    setMusicSelectionsOpen,
   ]);
 
   useEffect(() => {
     const onHashChange = () => {
       const parsed = parseLocationHash();
-      const hasGuest = Boolean(useAuthStore.getState().guestUser);
       if (parsed.isSecretAuth) {
         if (!isAdmin) {
           setAuthModalOpen(true);
@@ -294,31 +259,6 @@ export default function App() {
         window.history.replaceState(null, '', window.location.pathname);
         return;
       }
-      if (parsed.isMusicSelections) {
-        if (!hasGuest) {
-          setMusicSelectionsOpen(false);
-          setDeepLinkMusicSelectionId(null);
-          setActiveSection('home');
-          setDeepLinkItemId(null);
-          window.history.replaceState(null, '', window.location.pathname);
-          return;
-        }
-        setActiveSection('home');
-        setDeepLinkItemId(null);
-        setDeepLinkMusicSelectionId(parsed.musicSelectionId);
-        setMusicSelectionsOpen(true);
-        return;
-      }
-      if (parsed.section === 'radio' && !hasGuest) {
-        setMusicSelectionsOpen(false);
-        setDeepLinkMusicSelectionId(null);
-        setActiveSection('home');
-        setDeepLinkItemId(null);
-        window.history.replaceState(null, '', window.location.pathname);
-        return;
-      }
-      setMusicSelectionsOpen(false);
-      setDeepLinkMusicSelectionId(null);
       setActiveSection(parsed.section);
       setDeepLinkItemId(parsed.itemId);
       if (!parsed.itemId) {
@@ -327,14 +267,7 @@ export default function App() {
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [
-    isAdmin,
-    setActiveSection,
-    setAuthModalOpen,
-    setDeepLinkItemId,
-    setDeepLinkMusicSelectionId,
-    setMusicSelectionsOpen,
-  ]);
+  }, [isAdmin, setActiveSection, setAuthModalOpen, setDeepLinkItemId]);
 
   const handledInitialSecretAuthRef = useRef(false);
   useEffect(() => {
@@ -377,43 +310,14 @@ export default function App() {
   useEffect(() => initGlobalButtonHaptics(), []);
 
   useEffect(() => {
-    updateDocumentSeoMetadata(activeSection, deepLinkItemId, catalog, {
-      isOpen: musicSelectionsOpen,
-      selectionId: deepLinkMusicSelectionId,
-      selections: firestoreWeeklyMusic ?? catalog?.weeklyMusicSelections,
-    });
-  }, [
-    activeSection,
-    deepLinkItemId,
-    catalog,
-    musicSelectionsOpen,
-    deepLinkMusicSelectionId,
-    firestoreWeeklyMusic,
-  ]);
+    updateDocumentSeoMetadata(activeSection, deepLinkItemId, catalog);
+  }, [activeSection, deepLinkItemId, catalog]);
 
   useEffect(() => {
     if (!catalog) return;
     const nextCounts = syncNewSectionCounts(catalog, activeSection);
     useUiStore.getState().setNewSectionCounts(nextCounts);
   }, [activeSection, catalog]);
-
-  const weeklySelectionsForTracking = useMemo(() => {
-    const serverList = catalog?.weeklyMusicSelections;
-    if (!firestoreWeeklyMusic) return serverList;
-    if (firestoreWeeklyMusic.length === 0 && serverList && serverList.length > 0) {
-      return serverList;
-    }
-    return firestoreWeeklyMusic;
-  }, [catalog?.weeklyMusicSelections, firestoreWeeklyMusic]);
-
-  useEffect(() => {
-    if (!weeklySelectionsForTracking) return;
-    const nextWeeklyCount = syncNewWeeklyMusicCount(
-      weeklySelectionsForTracking,
-      musicSelectionsOpen
-    );
-    useUiStore.getState().setNewWeeklyMusicCount(nextWeeklyCount);
-  }, [musicSelectionsOpen, weeklySelectionsForTracking]);
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -424,19 +328,6 @@ export default function App() {
         useUiStore
           .getState()
           .setNewSectionCounts(syncNewSectionCounts(currentCatalog, currentActiveSection));
-      } else if (e.key === SEEN_WEEKLY_MUSIC_STORAGE_KEY) {
-        const currentServerList = useCatalogStore.getState().catalog?.weeklyMusicSelections;
-        const currentFirestoreList = useRadioStore.getState().firestoreWeeklyMusic;
-        const effectiveList =
-          currentFirestoreList &&
-          !(currentFirestoreList.length === 0 && currentServerList && currentServerList.length > 0)
-            ? currentFirestoreList
-            : currentServerList;
-        if (!effectiveList) return;
-        const isModalOpen = useUiStore.getState().musicSelectionsOpen;
-        useUiStore
-          .getState()
-          .setNewWeeklyMusicCount(syncNewWeeklyMusicCount(effectiveList, isModalOpen));
       }
     };
     window.addEventListener('storage', onStorage);
@@ -468,14 +359,6 @@ export default function App() {
         category: 'section',
         section: 'blog',
       });
-    } else if (activeSection === 'radio') {
-      setActiveMoment({
-        targetKey: 'section:radio',
-        momentKey: 'radio',
-        label: 'Розділ: Пісні',
-        category: 'section',
-        section: 'radio',
-      });
     } else if (activeSection === 'store') {
       setActiveMoment({
         targetKey: 'section:store',
@@ -503,7 +386,6 @@ export default function App() {
       if (section === 'poetry') void loadPoetrySection().catch(ignorePrefetchError);
       else if (section === 'prose') void loadProseSection().catch(ignorePrefetchError);
       else if (section === 'blog') void loadBlogSection().catch(ignorePrefetchError);
-      else if (section === 'radio') void loadRadioSection().catch(ignorePrefetchError);
       else if (section === 'store') void loadStoreSection().catch(ignorePrefetchError);
     },
     [fetchCatalog]
@@ -511,15 +393,11 @@ export default function App() {
 
   const handleNavigate = useCallback(
     (section: SectionId) => {
-      if (section === 'radio' && !useAuthStore.getState().guestUser) {
-        return;
-      }
       const sectionLabels: Record<SectionId, string> = {
         home: 'Повернення: На головну',
         poetry: 'Розділ: Вірші',
         prose: 'Розділ: Проза',
         blog: 'Розділ: БДК (Будда дивиться кіно)',
-        radio: 'Розділ: Пісні',
         store: 'Розділ: Крамниця',
       };
       trackClick(`nav:${section}`, sectionLabels[section], 'section');
@@ -813,28 +691,6 @@ export default function App() {
     if (!useAuthStore.getState().guestUser) return;
     setLeaderboardOpen(true);
   }, [setLeaderboardOpen]);
-  const handleOpenWeeklyMusicStable = useCallback(() => {
-    if (!useAuthStore.getState().guestUser) return;
-    setDeepLinkMusicSelectionId(null);
-    setMusicSelectionsOpen(true);
-    if (window.location.hash !== '#music' && !window.location.hash.startsWith('#music/')) {
-      window.history.pushState(null, '', '#music');
-    }
-  }, [setDeepLinkMusicSelectionId, setMusicSelectionsOpen]);
-  const handleOpenRadioStable = useCallback(() => {
-    if (!useAuthStore.getState().guestUser) return;
-    trackClick('header:radio', 'Кнопка списку пісень', 'section');
-    if (useRadioStore.getState().radioPlaybackScope === 'saved') {
-      useRadioStore.getState().setRadioPlaybackScope('all');
-    }
-    handleNavigate('radio');
-  }, [handleNavigate]);
-  const handleOpenLikedRadioStable = useCallback(() => {
-    if (!useAuthStore.getState().guestUser) return;
-    trackClick('header:liked_radio', 'Кнопка вподобаних пісень', 'section');
-    useRadioStore.getState().setRadioPlaybackScope('saved');
-    handleNavigate('radio');
-  }, [handleNavigate]);
   const handleOpenDrawerFromNav = useCallback(
     (tab?: 'cart' | 'library') => {
       if (tab) setDrawerTab(tab);
@@ -941,9 +797,6 @@ export default function App() {
                   onOpenChat={handleOpenChatModal}
                   hasUnreadReply={hasUnreadReply}
                   unreadChatMentionsCount={unreadChatMentionsCount}
-                  onOpenRadio={handleOpenRadioStable}
-                  onOpenLikedRadio={handleOpenLikedRadioStable}
-                  onOpenWeeklyMusic={handleOpenWeeklyMusicStable}
                   onLogout={handleLogoutGuest}
                   renderShowcase={(quickActionsNode) => (
                     <HomeShowcaseSection
@@ -978,9 +831,7 @@ export default function App() {
                 variants={SECTION_TRANSITION_VARIANTS}
                 initial="initial"
                 animate="animate"
-                className={`${
-                  activeSection === 'radio' ? 'max-w-6xl' : 'max-w-4xl'
-                } w-full mx-auto px-4 sm:px-6 flex flex-col transition-[padding] duration-[1500ms] ease-out ${
+                className={`max-w-4xl w-full mx-auto px-4 sm:px-6 flex flex-col transition-[padding] duration-[1500ms] ease-out ${
                   isPoetryImmersed ? 'pt-4 pb-8' : 'pt-5 pb-24 sm:pb-28 md:pt-7'
                 }`}
               >
@@ -1047,16 +898,6 @@ export default function App() {
                       />
                     )}
 
-                    {activeSection === 'radio' &&
-                      (guestUser ? (
-                        <RadioSectionConnected
-                          getGuestToken={getGuestToken}
-                          getAdminToken={getAdminToken}
-                        />
-                      ) : (
-                        <SectionSkeleton section="radio" embedded />
-                      ))}
-
                     {activeSection === 'store' && (
                       <StoreSection
                         products={catalog.products}
@@ -1103,7 +944,6 @@ export default function App() {
               handlePrefetchSection={handlePrefetchSection}
               handleOpenSectionItem={handleOpenSectionItem}
               handleOpenDrawerFromNav={handleOpenDrawerFromNav}
-              handleOpenRadioStable={handleOpenRadioStable}
               handleHeroLeadUpdated={handleHeroLeadUpdated}
               handleAuthorAboutUpdated={handleAuthorAboutUpdated}
               handleAuthorPhotoUpdated={handleAuthorPhotoUpdated}

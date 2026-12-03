@@ -81,8 +81,6 @@ interface UiState {
   leaderboardOpen: boolean;
   chatOpen: boolean;
   chatFullscreen: boolean;
-  musicSelectionsOpen: boolean;
-  deepLinkMusicSelectionId: string | null;
   poetryBackdropStyle: PoetryBackdropStyle | null;
   proseHomeBackdrop: boolean;
   poetryImmersionMode: boolean;
@@ -94,7 +92,6 @@ interface UiState {
   unreadDonationsCount: number;
   latestGhostMessage: GhostMessageState | null;
   newSectionCounts: NewSectionCounts;
-  newWeeklyMusicCount: number;
   adminNotifications: AdminNotificationItem[];
   adminUnreadNotificationsCount: number;
   adminUnreadIndicators: { yellow: boolean; red: boolean; white: boolean };
@@ -119,8 +116,6 @@ interface UiState {
   setLeaderboardOpen: (open: boolean) => void;
   setChatOpen: (open: boolean) => void;
   setChatFullscreen: (fullscreen: boolean | ((prev: boolean) => boolean)) => void;
-  setMusicSelectionsOpen: (open: boolean) => void;
-  setDeepLinkMusicSelectionId: (selectionId: string | null) => void;
   setPoetryBackdropStyle: (style: PoetryBackdropStyle | null) => void;
   setProseHomeBackdrop: (active: boolean) => void;
   setPoetryImmersionMode: (active: boolean | ((prev: boolean) => boolean)) => void;
@@ -133,7 +128,6 @@ interface UiState {
   markDonationsSeen: (latestId?: string) => void;
   setLatestGhostMessage: (msg: GhostMessageState | null) => void;
   setNewSectionCounts: (counts: NewSectionCounts) => void;
-  setNewWeeklyMusicCount: (count: number) => void;
   setAdminNotificationsState: (payload: AdminNotificationsResponse) => void;
   removeAdminNotifications: (ids?: string[], deleteAll?: boolean) => void;
   clearAdminNotificationsState: () => void;
@@ -156,8 +150,6 @@ export const useUiStore = create<UiState>((set) => ({
   leaderboardOpen: false,
   chatOpen: false,
   chatFullscreen: false,
-  musicSelectionsOpen: false,
-  deepLinkMusicSelectionId: null,
   poetryBackdropStyle: null,
   proseHomeBackdrop: false,
   poetryImmersionMode: false,
@@ -169,7 +161,6 @@ export const useUiStore = create<UiState>((set) => ({
   unreadDonationsCount: 0,
   latestGhostMessage: null,
   newSectionCounts: EMPTY_NEW_SECTION_COUNTS,
-  newWeeklyMusicCount: 0,
   adminNotifications: [],
   adminUnreadNotificationsCount: 0,
   adminUnreadIndicators: { yellow: false, red: false, white: false },
@@ -206,8 +197,6 @@ export const useUiStore = create<UiState>((set) => ({
       chatFullscreen:
         typeof fullscreen === 'function' ? fullscreen(state.chatFullscreen) : fullscreen,
     })),
-  setMusicSelectionsOpen: (musicSelectionsOpen) => set({ musicSelectionsOpen }),
-  setDeepLinkMusicSelectionId: (deepLinkMusicSelectionId) => set({ deepLinkMusicSelectionId }),
   setPoetryBackdropStyle: (poetryBackdropStyle) => set({ poetryBackdropStyle }),
   setProseHomeBackdrop: (proseHomeBackdrop) => set({ proseHomeBackdrop }),
   setPoetryImmersionMode: (active) =>
@@ -255,7 +244,6 @@ export const useUiStore = create<UiState>((set) => ({
   },
   setLatestGhostMessage: (latestGhostMessage) => set({ latestGhostMessage }),
   setNewSectionCounts: (newSectionCounts) => set({ newSectionCounts }),
-  setNewWeeklyMusicCount: (newWeeklyMusicCount) => set({ newWeeklyMusicCount }),
   setAdminNotificationsState: (payload) =>
     set({
       adminNotifications: payload.notifications,

@@ -1,7 +1,6 @@
 import { ChevronLeft, ChevronRight, ExternalLink, Loader2, Music2, Pause, Play } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus.ts';
-import { useToggleTrackLike } from '../hooks/useToggleTrackLike.ts';
 import type { PoemSoundCloudTrack } from '../types.ts';
 import {
   formatDurationMs,
@@ -10,7 +9,6 @@ import {
   type SCPlayProgressPayload,
   type SCWidgetInstance,
 } from '../utils/soundcloudWidget.ts';
-import { HeartBloomIcon } from './HeartBloomIcon.tsx';
 
 interface PoemSoundCloudPlayerProps {
   track?: PoemSoundCloudTrack;
@@ -72,8 +70,6 @@ export function PoemSoundCloudPlayer({
   const [artworkFailed, setArtworkFailed] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
-  const { likingTrackId, isTrackLiked, getTrackBloomState, toggleTrackLike } =
-    useToggleTrackLike();
 
   const safeActiveIndex =
     effectiveTracks.length > 0 ? Math.min(activeIndex, effectiveTracks.length - 1) : 0;
@@ -438,45 +434,6 @@ export function PoemSoundCloudPlayer({
               </button>
             </>
           )}
-          {(() => {
-            const trackLiked = isTrackLiked(activeTrack);
-            const trackBloom = getTrackBloomState(activeTrack);
-            return (
-              <button
-                type="button"
-                data-haptic-like="true"
-                aria-busy={likingTrackId === activeTrack.id}
-                onClick={() => void toggleTrackLike(activeTrack, 'poem_sc')}
-                aria-pressed={trackLiked}
-                aria-label={
-                  trackLiked
-                    ? `Прибрати «${activeTrack.title}» зі свого плейлисту`
-                    : `Додати «${activeTrack.title}» до свого плейлисту`
-                }
-                title={trackLiked ? 'Прибрати з плейлисту' : 'Додати до свого плейлисту'}
-                style={
-                  !trackLiked && textColor
-                    ? { color: textColor, opacity: 0.85 }
-                    : undefined
-                }
-                className={`relative overflow-visible p-2 rounded-lg transition-colors cursor-pointer ${
-                  trackLiked
-                    ? 'text-rose-500 dark:text-rose-400 bg-rose-500/12 hover:bg-rose-500/20'
-                    : hasCustomBackground
-                      ? 'hover:bg-black/10'
-                      : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream hover:bg-paper-sand dark:hover:bg-night-elevated'
-                }`}
-              >
-                <HeartBloomIcon
-                  liked={trackLiked}
-                  bloomKey={trackBloom.bloomKey}
-                  phase={trackBloom.phase}
-                  className="w-4 h-4"
-                  strokeWidth={1.8}
-                />
-              </button>
-            );
-          })()}
           {safeHref && (
             <a
               href={safeHref}
@@ -552,8 +509,6 @@ export function PoemSoundCloudPlayer({
                 ? 'hover:bg-white/10'
                 : 'hover:bg-black/5'
               : 'hover:bg-paper-sand/60 dark:hover:bg-night-card';
-            const rowLiked = isTrackLiked(item);
-            const rowBloom = getTrackBloomState(item);
             return (
               <div
                 key={`${item.id}-${idx}`}
@@ -586,33 +541,6 @@ export function PoemSoundCloudPlayer({
                   <span className="truncate max-w-[34%] text-[11px] opacity-70 shrink-0">
                     {item.artist}
                   </span>
-                </button>
-                <button
-                  type="button"
-                  data-haptic-like="true"
-                  aria-busy={likingTrackId === item.id}
-                  onClick={() => void toggleTrackLike(item, 'poem_sc')}
-                  aria-pressed={rowLiked}
-                  aria-label={
-                    rowLiked
-                      ? `Прибрати «${item.title}» зі свого плейлисту`
-                      : `Додати «${item.title}» до свого плейлисту`
-                  }
-                  title={rowLiked ? 'Прибрати з плейлисту' : 'Додати до свого плейлисту'}
-                  style={!rowLiked && textColor ? { color: textColor, opacity: 0.72 } : undefined}
-                  className={`relative overflow-visible p-1 rounded-lg transition-colors shrink-0 cursor-pointer ${
-                    rowLiked
-                      ? 'text-rose-500 dark:text-rose-400'
-                      : 'text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream'
-                  }`}
-                >
-                  <HeartBloomIcon
-                    liked={rowLiked}
-                    bloomKey={rowBloom.bloomKey}
-                    phase={rowBloom.phase}
-                    className="w-3.5 h-3.5"
-                    strokeWidth={1.8}
-                  />
                 </button>
               </div>
             );

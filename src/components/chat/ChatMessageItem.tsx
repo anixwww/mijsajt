@@ -12,11 +12,9 @@ import {
   CornerUpLeft,
   Flag,
   MoreHorizontal,
-  Pause,
   Pencil,
   Pin,
   PinOff,
-  Play,
   SmilePlus,
   Trash2,
   VolumeX,
@@ -28,11 +26,9 @@ import {
   type ChatMessageAttachment,
   type GlobalChatMessage,
 } from '../../types.ts';
-import { useRadioStore } from '../../store/useRadioStore.ts';
 import { useUiStore } from '../../store/useUiStore.ts';
 import { doesMessageMentionUser } from '../../utils/chatMentions.ts';
 import { triggerHapticFeedback } from '../../utils/haptics.ts';
-import { playOrToggleChatRadioAttachment } from '../../utils/chatPlayback.ts';
 import { UserRankBadges } from '../UserRankBadges.tsx';
 import {
   AttachmentBadgeIcon,
@@ -46,52 +42,6 @@ import {
   renderHighlightedText,
   SystemNewsIcon,
 } from './chatHelpers.tsx';
-
-function ChatRadioAttachmentCard({ attachment }: { attachment: ChatMessageAttachment }) {
-  const isCurrentTrack = useRadioStore((s) => s.radioCurrentTrackId === attachment.id);
-  const isPlaying = useRadioStore((s) => s.radioIsPlaying);
-  const isActivePlaying = isCurrentTrack && isPlaying;
-
-  return (
-    <button
-      type="button"
-      onClick={() => {
-        void playOrToggleChatRadioAttachment(attachment);
-      }}
-      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border transition-colors text-left cursor-pointer ${
-        isActivePlaying
-          ? 'bg-emerald-400/15 border-emerald-400/40 hover:bg-emerald-400/20'
-          : 'bg-white/[0.04] border-white/10 hover:border-white/25 hover:bg-white/[0.08]'
-      }`}
-    >
-      <div className="flex items-center gap-2.5 min-w-0">
-        <span
-          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-            isActivePlaying
-              ? 'bg-emerald-400/25 text-emerald-200'
-              : 'bg-white/[0.06] text-emerald-300'
-          }`}
-        >
-          {isActivePlaying ? (
-            <Pause className="w-4 h-4 fill-current" />
-          ) : (
-            <Play className="w-4 h-4 fill-current translate-x-[0.5px]" />
-          )}
-        </span>
-        <div className="min-w-0">
-          <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
-            {getAttachmentTypeLabel(attachment.type)}
-            {attachment.subtitle ? ` · ${attachment.subtitle}` : ''}
-          </p>
-          <p className="text-xs font-medium text-paper truncate">{attachment.title}</p>
-        </div>
-      </div>
-      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 shrink-0 whitespace-nowrap">
-        <span>{isActivePlaying ? 'Пауза' : 'Слухати'}</span>
-      </span>
-    </button>
-  );
-}
 
 export interface ChatMessageRowData {
   messages: GlobalChatMessage[];
@@ -525,16 +475,12 @@ export const ChatMessageItem = memo(function ChatMessageItem({
               </button>
             </div>
           </div>
-        ) : isSystemMsg && (msg.attachment || msg.systemKind === 'donation') ? (
+        ) : isSystemMsg && ((msg.attachment && (msg.attachment.type as string) !== 'radio') || msg.systemKind === 'donation') ? (
           <button
             type="button"
             onClick={() => {
-              if (msg.attachment) {
-                if (onOpenAttachment) {
-                  onOpenAttachment(msg.attachment);
-                } else if (msg.attachment.type === 'radio') {
-                  void playOrToggleChatRadioAttachment(msg.attachment);
-                }
+              if (msg.attachment && (msg.attachment.type as string) !== 'radio') {
+                onOpenAttachment?.(msg.attachment);
                 return;
               }
               if (msg.systemKind === 'donation') {
@@ -559,35 +505,32 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           </p>
         )}
 
-        {msg.attachment &&
-          (msg.attachment.type === 'radio' ? (
-            <ChatRadioAttachmentCard attachment={msg.attachment} />
-          ) : (
-            <button
-              type="button"
-              onClick={() => onOpenAttachment?.(msg.attachment!)}
-              className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 hover:border-white/25 hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
-                  <AttachmentBadgeIcon type={msg.attachment.type} />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
-                    {getAttachmentTypeLabel(msg.attachment.type)}
-                    {msg.attachment.subtitle ? ` · ${msg.attachment.subtitle}` : ''}
-                  </p>
-                  <p className="text-xs font-medium text-paper truncate">
-                    {msg.attachment.title}
-                  </p>
-                </div>
-              </div>
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-silver shrink-0 whitespace-nowrap">
-                <span>Відкрити</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
+        {msg.attachment && (msg.attachment.type as string) !== 'radio' && (
+          <button
+            type="button"
+            onClick={() => onOpenAttachment?.(msg.attachment!)}
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 hover:border-white/25 hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
+                <AttachmentBadgeIcon type={msg.attachment.type} />
               </span>
-            </button>
-          ))}
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
+                  {getAttachmentTypeLabel(msg.attachment.type)}
+                  {msg.attachment.subtitle ? ` · ${msg.attachment.subtitle}` : ''}
+                </p>
+                <p className="text-xs font-medium text-paper truncate">
+                  {msg.attachment.title}
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-silver shrink-0 whitespace-nowrap">
+              <span>Відкрити</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
+        )}
 
         {/* Reactions Row */}
         {reactionEntries.length > 0 && (
@@ -646,6 +589,17 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           <div className="pt-1.5 flex flex-wrap items-center gap-1.5">
             {showActionMenu && !isConfirmingDelete && !showMuteMenu && (
               <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onReply(msg);
+                    onToggleActionMenu(msg.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-xs font-medium text-paper transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <CornerUpLeft className="w-3.5 h-3.5" />
+                  <span>Відповісти</span>
+                </button>
                 {canEdit && (
                   <button
                     type="button"
@@ -715,6 +669,14 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                     <span>Видалити</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => onToggleActionMenu(msg.id)}
+                  aria-label="Сховати дії"
+                  className="ml-auto p-1 rounded-lg text-parchment/70 hover:text-paper hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </>
             )}
 

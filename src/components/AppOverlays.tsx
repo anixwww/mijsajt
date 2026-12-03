@@ -5,9 +5,7 @@ import { useAuthStore } from '../store/useAuthStore.ts';
 import { useCartStore } from '../store/useCartStore.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
 import { retainPwaUpdater } from '../store/usePwaUpdateStore.ts';
-import { useRadioStore } from '../store/useRadioStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
-import { useWeeklyMusicStore } from '../store/useWeeklyMusicStore.ts';
 import type {
   ChatMessageAttachment,
   GuestUser,
@@ -19,12 +17,8 @@ import type {
   SocialLinkItem,
   StoreProduct,
   TelegramSubscriptionState,
-  WeeklyMusicSelection,
 } from '../types.ts';
-import {
-  ensureCatalogItemReady,
-  playOrToggleChatRadioAttachment,
-} from '../utils/chatPlayback.ts';
+import { ensureCatalogItemReady } from '../utils/chatPlayback.ts';
 import {
   SEEN_STORE_ACTIVITY_KEY,
   syncUnseenStoreActivity,
@@ -34,7 +28,6 @@ import {
   CartLibraryDrawer,
   GlobalChatModal,
   GuestAuthModal,
-  MusicSelectionsModalConnected,
   TelegramVerifyModal,
   UserLeaderboardModal,
 } from './ConnectedSections.tsx';
@@ -42,14 +35,6 @@ import { CozySnowfallOverlay } from './CozySnowfallOverlay.tsx';
 import { OfflineIndicator } from './OfflineIndicator.tsx';
 import { SiteBottomNav } from './SiteBottomNav.tsx';
 
-const RadioEngine = lazy(() =>
-  import('./RadioEngine.tsx').then((mod) => ({ default: mod.RadioEngine }))
-);
-const WeeklyMusicPlayerEngine = lazy(() =>
-  import('./WeeklyMusicPlayerEngine.tsx').then((mod) => ({
-    default: mod.WeeklyMusicPlayerEngine,
-  }))
-);
 const WarmReadingLightOverlay = lazy(() =>
   import('./WarmReadingLightOverlay.tsx').then((mod) => ({
     default: mod.WarmReadingLightOverlay,
@@ -86,7 +71,6 @@ export interface AppOverlaysProps {
   handlePrefetchSection: (section: SectionId) => void;
   handleOpenSectionItem: (section: 'poetry' | 'prose' | 'blog' | 'store', itemId: string) => void;
   handleOpenDrawerFromNav: (tab?: 'cart' | 'library') => void;
-  handleOpenRadioStable: () => void;
   handleHeroLeadUpdated: (nextText: string) => void;
   handleAuthorAboutUpdated: (nextAbout: string) => void;
   handleAuthorPhotoUpdated: (nextPhotoUrl: string) => void;
@@ -132,7 +116,6 @@ export const AppOverlays = memo(function AppOverlays({
   handlePrefetchSection,
   handleOpenSectionItem,
   handleOpenDrawerFromNav,
-  handleOpenRadioStable: _handleOpenRadioStable,
   handleHeroLeadUpdated,
   handleAuthorAboutUpdated,
   handleAuthorPhotoUpdated,
@@ -162,8 +145,6 @@ export const AppOverlays = memo(function AppOverlays({
   const telegramModalOpen = useUiStore((s) => s.telegramModalOpen);
   const leaderboardOpen = useUiStore((s) => s.leaderboardOpen);
   const chatOpen = useUiStore((s) => s.chatOpen);
-  const musicSelectionsOpen = useUiStore((s) => s.musicSelectionsOpen);
-  const deepLinkMusicSelectionId = useUiStore((s) => s.deepLinkMusicSelectionId);
   const newSectionCounts = useUiStore((s) => s.newSectionCounts);
 
   const setActiveSection = useUiStore((s) => s.setActiveSection);
@@ -175,8 +156,6 @@ export const AppOverlays = memo(function AppOverlays({
   const setTelegramModalOpen = useUiStore((s) => s.setTelegramModalOpen);
   const setLeaderboardOpen = useUiStore((s) => s.setLeaderboardOpen);
   const setChatOpen = useUiStore((s) => s.setChatOpen);
-  const setMusicSelectionsOpen = useUiStore((s) => s.setMusicSelectionsOpen);
-  const setDeepLinkMusicSelectionId = useUiStore((s) => s.setDeepLinkMusicSelectionId);
 
   const guestUser = useAuthStore((s) => s.guestUser);
   const rememberedGuest = useAuthStore((s) => s.rememberedGuest);
@@ -187,10 +166,6 @@ export const AppOverlays = memo(function AppOverlays({
 
   const removeFromCartStore = useCartStore((s) => s.removeFromCart);
   const clearDeviceLibraryStore = useCartStore((s) => s.clearDeviceLibrary);
-  const radioEngineRequested = useRadioStore((s) => s.radioEngineRequested);
-  const radioIsPlaying = useRadioStore((s) => s.radioIsPlaying);
-  const weeklyEngineRequested = useWeeklyMusicStore((s) => s.engineRequested);
-  const weeklyIsPlaying = useWeeklyMusicStore((s) => s.isPlaying);
   const [unseenStoreCount, setUnseenStoreCount] = useState(0);
 
   useEffect(() => retainPwaUpdater(), []);
@@ -279,30 +254,6 @@ export const AppOverlays = memo(function AppOverlays({
   const handleCloseTelegramModal = useCallback(() => setTelegramModalOpen(false), [setTelegramModalOpen]);
   const handleCloseLeaderboard = useCallback(() => setLeaderboardOpen(false), [setLeaderboardOpen]);
   const handleCloseChat = useCallback(() => setChatOpen(false), [setChatOpen]);
-  const handleCloseMusicSelections = useCallback(() => {
-    setMusicSelectionsOpen(false);
-    setDeepLinkMusicSelectionId(null);
-    if (window.location.hash === '#music' || window.location.hash.startsWith('#music/')) {
-      window.history.replaceState(
-        null,
-        '',
-        activeSection === 'home' ? window.location.pathname : `#${activeSection}`
-      );
-    }
-  }, [activeSection, setDeepLinkMusicSelectionId, setMusicSelectionsOpen]);
-
-  const handleActiveMusicSelectionChange = useCallback(
-    (selection: WeeklyMusicSelection | null) => {
-      if (!useUiStore.getState().musicSelectionsOpen) return;
-      const nextId = selection?.id ?? null;
-      setDeepLinkMusicSelectionId(nextId);
-      const nextHash = nextId ? `#music/${encodeURIComponent(nextId)}` : '#music';
-      if (window.location.hash !== nextHash) {
-        window.history.replaceState(null, '', nextHash);
-      }
-    },
-    [setDeepLinkMusicSelectionId]
-  );
 
   const handleOpenAuthModalStable = useCallback(() => setAuthModalOpen(true), [setAuthModalOpen]);
 
@@ -345,8 +296,7 @@ export const AppOverlays = memo(function AppOverlays({
 
   const handleOpenChatAttachment = useCallback(
     (attachment: ChatMessageAttachment) => {
-      if (attachment.type === 'radio') {
-        void playOrToggleChatRadioAttachment(attachment);
+      if ((attachment.type as string) === 'radio') {
         return;
       }
       setChatOpen(false);
@@ -465,18 +415,6 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {(radioEngineRequested || activeSection === 'radio' || radioIsPlaying) && Boolean(guestUser) && (
-        <Suspense fallback={null}>
-          <RadioEngine getGuestToken={getGuestToken} getAdminToken={getAdminToken} />
-        </Suspense>
-      )}
-
-      {(weeklyEngineRequested || weeklyIsPlaying) && Boolean(guestUser) && (
-        <Suspense fallback={null}>
-          <WeeklyMusicPlayerEngine />
-        </Suspense>
-      )}
-
       {/* User Leaderboard Modal */}
       {leaderboardOpen && Boolean(guestUser) && (
         <Suspense fallback={null}>
@@ -492,7 +430,7 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {/* Global Community Chat Modal */}
+      {/* Chat Modal */}
       {chatOpen && Boolean(guestUser) && (
         <Suspense fallback={null}>
           <GlobalChatModal
@@ -505,20 +443,6 @@ export const AppOverlays = memo(function AppOverlays({
             onOpenAuthModal={handleOpenAuthModalStable}
             onGuestUserUpdated={handleGuestUserUpdated}
             onOpenAttachment={handleOpenChatAttachment}
-          />
-        </Suspense>
-      )}
-
-      {/* Monthly / Weekly Music Selections Modal */}
-      {musicSelectionsOpen && Boolean(guestUser) && (
-        <Suspense fallback={null}>
-          <MusicSelectionsModalConnected
-            isOpen={musicSelectionsOpen && Boolean(guestUser)}
-            onClose={handleCloseMusicSelections}
-            isAdmin={isAdmin}
-            getAdminToken={getAdminToken}
-            initialSelectionId={deepLinkMusicSelectionId}
-            onActiveSelectionChange={handleActiveMusicSelectionChange}
           />
         </Suspense>
       )}
