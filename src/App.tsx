@@ -16,6 +16,7 @@ import {
 } from './components/ConnectedSections.tsx';
 import { CosmicDoorButton, type DoorEnterOutcome } from './components/CosmicDoorButton.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { HeadphonesMiniPlayer } from './components/HeadphonesMiniPlayer.tsx';
 import { HeroSection } from './components/HeroSection.tsx';
 import { HomeShowcaseSection } from './components/HomeShowcaseSection.tsx';
 import { SectionSkeleton } from './components/SectionSkeleton.tsx';
@@ -203,7 +204,6 @@ export default function App() {
   const poetryImmersionMode = useUiStore((s) => s.poetryImmersionMode);
   const poetrySpaceState = useUiStore((s) => s.poetrySpaceState);
   const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
-  const homeSongsMinimized = useUiStore((s) => s.homeSongsMinimized);
 
   const setActiveSection = useUiStore((s) => s.setActiveSection);
   const setDeepLinkItemId = useUiStore((s) => s.setDeepLinkItemId);
@@ -1425,13 +1425,48 @@ export default function App() {
                   )}
                 />
               </m.div>
-            ) : activeSection === 'songs' ? (
+            ) : (
+              <>
+                {activeSection !== 'home' && activeSong && !isPoetryImmersed && (
+                  <div
+                    className={`w-full mx-auto pt-3 sm:pt-4 flex items-center min-w-0 ${
+                      activeSection === 'songs'
+                        ? 'max-w-5xl px-3 sm:px-6'
+                        : 'max-w-4xl px-4 sm:px-6'
+                    }`}
+                  >
+                    <HeadphonesMiniPlayer
+                      activeSong={activeSong}
+                      songPlaylist={songPlaylist}
+                      isPlaying={songIsPlaying}
+                      isLoopingSong={isActiveSongLooped}
+                      onOpenSongs={() => {
+                        useUiStore.getState().setSongsFocusTarget({
+                          songId: activeSong.id,
+                          soundcloudUrl: activeSong.soundcloudUrl,
+                          nonce: Date.now(),
+                        });
+                        if (activeSection !== 'songs') {
+                          handleNavigate('songs');
+                        }
+                      }}
+                      onPlaySong={handlePlaySong}
+                      onPause={handlePauseSong}
+                      onStopSong={handleStopSong}
+                      onToggleLoopSong={handleToggleLoopSong}
+                      onToggleSongLike={handleToggleActiveSongLike}
+                    />
+                  </div>
+                )}
+                {activeSection === 'songs' ? (
               <m.div
                 key="section-songs"
                 variants={SECTION_TRANSITION_VARIANTS}
                 initial="initial"
                 animate="animate"
-                className="max-w-5xl w-full mx-auto px-3 sm:px-6 flex flex-col pt-4 sm:pt-5 pb-24 sm:pb-28"
+                className={`max-w-5xl w-full mx-auto px-3 sm:px-6 flex flex-col pb-24 sm:pb-28 ${
+                  activeSong ? 'pt-2 sm:pt-3' : 'pt-4 sm:pt-5'
+                }`}
               >
                 <div className="flex-1 min-w-0 w-full">
                   <ErrorBoundary
@@ -1467,7 +1502,11 @@ export default function App() {
                 initial="initial"
                 animate="animate"
                 className={`max-w-4xl w-full mx-auto px-4 sm:px-6 flex flex-col transition-[padding] duration-[1500ms] ease-out ${
-                  isPoetryImmersed ? 'pt-4 pb-8' : 'pt-5 pb-24 sm:pb-28 md:pt-7'
+                  isPoetryImmersed
+                    ? 'pt-4 pb-8'
+                    : activeSong
+                      ? 'pt-2 sm:pt-3 pb-24 sm:pb-28'
+                      : 'pt-5 pb-24 sm:pb-28 md:pt-7'
                 }`}
               >
                 <div className="flex-1 min-w-0 w-full">
@@ -1566,6 +1605,8 @@ export default function App() {
                 </div>
               </m.div>
             )}
+              </>
+            )}
           </main>
 
           {(!isDoorVisible || Boolean(activeSong)) && (
@@ -1579,10 +1620,7 @@ export default function App() {
                 playlist={songPlaylist}
                 isPlaying={songIsPlaying}
                 isLooping={isActiveSongLooped}
-                hideFloatingBar={
-                  activeSection === 'home' &&
-                  Boolean(guestUser && homeCommunityHubEnabled && homeSongsMinimized && activeSong)
-                }
+                hideFloatingBar={Boolean(activeSong)}
                 onPlaySong={handlePlaySong}
                 onPause={handlePauseSong}
                 onStop={handleStopSong}

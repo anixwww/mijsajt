@@ -928,6 +928,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
   };
 
   const showFloatingBar = Boolean(activeSong) && (!hideFloatingBar || widgetVisible);
+  const showFullFloatingControls = Boolean(activeSong) && !hideFloatingBar;
 
   return (
     <aside
@@ -935,12 +936,31 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       aria-label={activeSong ? `Аудіоплеєр: ${activeSong.title}` : undefined}
       className={
         activeSong && showFloatingBar
-          ? 'fixed bottom-[70px] sm:bottom-[76px] right-3 sm:right-6 z-45 w-[344px] max-w-[calc(100vw-1.5rem)] bg-transparent overflow-hidden transition-all duration-200'
+          ? hideFloatingBar && widgetVisible
+            ? 'fixed top-14 left-3 sm:left-6 z-45 w-[320px] max-w-[calc(100vw-1.5rem)] rounded-2xl bg-night-panel/95 border border-white/10 shadow-2xl overflow-hidden transition-all duration-200'
+            : 'fixed bottom-[70px] sm:bottom-[76px] right-3 sm:right-6 z-45 w-[344px] max-w-[calc(100vw-1.5rem)] bg-transparent overflow-hidden transition-all duration-200'
           : 'fixed bottom-0 right-0 w-[1px] h-[1px] overflow-hidden opacity-[0.01] pointer-events-none z-0'
       }
     >
-      {/* Compact Header Controls Bar (rendered only when a track is selected and not superseded by header mini-player) */}
-      {showFloatingBar && activeSong && (
+      {hideFloatingBar && widgetVisible && activeSong && (
+        <div className="relative z-20 flex items-center justify-between gap-2 px-3 pt-2 pb-1">
+          <p className="text-[11px] text-parchment/80 truncate">
+            {loadError || 'Натисніть ▶ нижче для запуску'}
+          </p>
+          <button
+            type="button"
+            onClick={handleClosePlayer}
+            aria-label="Закрити"
+            title="Закрити"
+            className="w-6 h-6 bg-transparent text-parchment/75 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Compact Header Controls Bar (rendered only when not superseded by headphones mini-player) */}
+      {showFullFloatingControls && activeSong && (
         <div className="relative z-20 flex items-center gap-2 px-2 py-1 bg-transparent">
           <div className="relative w-9 h-9 rounded-xl bg-white/10 overflow-hidden flex items-center justify-center shrink-0">
             {activeSong.artworkUrl ? (

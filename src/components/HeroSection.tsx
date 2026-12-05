@@ -1,17 +1,8 @@
 import {
-  Headphones,
-  Heart,
   LayoutDashboard,
   LogIn,
   Menu,
   MessageSquare,
-  Pause,
-  Play,
-  Repeat,
-  Repeat1,
-  SkipBack,
-  SkipForward,
-  X,
 } from 'lucide-react';
 import { m } from 'motion/react';
 import {
@@ -37,6 +28,7 @@ import { useUiStore } from '../store/useUiStore.ts';
 import { EditorialImage } from './EditorialImage.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import type { HeroModalKind } from './HeroActionModals.tsx';
+import { HeadphonesMiniPlayer } from './HeadphonesMiniPlayer.tsx';
 import { SignatureLogo } from './SignatureLogo.tsx';
 import { SongsWindow } from './SongsWindow.tsx';
 
@@ -366,261 +358,150 @@ export const HeroSection = memo(function HeroSection({
       {/* Top Utility Strip with Auth Button or Minimized Logo (left) and Settings Burger Menu (right) */}
       <header className="relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 flex flex-col items-end gap-2">
         <div
-          className={`w-full flex items-center ${
-            !guestUser || homeCommunityHubEnabled ? 'justify-between' : 'justify-end'
+          className={`w-full flex items-start sm:items-center ${
+            !guestUser || homeCommunityHubEnabled || Boolean(activeSong)
+              ? 'justify-between'
+              : 'justify-end'
           } gap-2 sm:gap-3 min-w-0`}
         >
           {!guestUser ? (
             authSessionChecked ? (
-              <div
-                className="inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl gap-1 min-w-0"
-                role="group"
-                aria-label="Акаунт гостя"
-              >
-                <button
-                  type="button"
-                  onClick={onOpenAuthModal}
-                  aria-label="Увійти в акаунт гостя"
-                  title="Увійти через Google або 6-значний ПІН-код"
-                  className="touch-surface inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer font-medium text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream"
+              <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-2.5">
+                <div
+                  className="inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl gap-1 min-w-0"
+                  role="group"
+                  aria-label="Акаунт гостя"
                 >
-                  <LogIn className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
-                  <span>Увійти</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={onOpenAuthModal}
+                    aria-label="Увійти в акаунт гостя"
+                    title="Увійти через Google або 6-значний ПІН-код"
+                    className="touch-surface inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer font-medium text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream"
+                  >
+                    <LogIn className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                    <span>Увійти</span>
+                  </button>
+                </div>
+
+                {activeSong && (
+                  <HeadphonesMiniPlayer
+                    activeSong={activeSong}
+                    songPlaylist={songPlaylist}
+                    isPlaying={isPlaying}
+                    isLoopingSong={isLoopingSong}
+                    songsAriaExpanded={!homeSongsMinimized}
+                    onOpenSongs={handleExpandMinimizedSongs}
+                    onPlaySong={onPlaySong}
+                    onPause={onPause}
+                    onStopSong={onStopSong}
+                    onToggleLoopSong={onToggleLoopSong}
+                    onToggleSongLike={onToggleSongLike}
+                  />
+                )}
+              </div>
+            ) : activeSong ? (
+              <div className="min-w-0 flex-1 flex items-center">
+                <HeadphonesMiniPlayer
+                  activeSong={activeSong}
+                  songPlaylist={songPlaylist}
+                  isPlaying={isPlaying}
+                  isLoopingSong={isLoopingSong}
+                  songsAriaExpanded={!homeSongsMinimized}
+                  onOpenSongs={handleExpandMinimizedSongs}
+                  onPlaySong={onPlaySong}
+                  onPause={onPause}
+                  onStopSong={onStopSong}
+                  onToggleLoopSong={onToggleLoopSong}
+                  onToggleSongLike={onToggleSongLike}
+                />
               </div>
             ) : (
               <div aria-hidden="true" />
             )
-          ) : (
-            homeCommunityHubEnabled && (
-              <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-2.5">
-                <m.h1
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-                  className="shrink-0 min-w-0 flex items-center origin-left"
+          ) : homeCommunityHubEnabled ? (
+            <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-2.5">
+              <m.h1
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                className="shrink-0 min-w-0 flex items-center origin-left"
+              >
+                <button
+                  type="button"
+                  onClick={handleColophonTap}
+                  aria-label="Андрій Даньків"
+                  className="inline-flex items-center py-0.5 rounded-lg focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-cream cursor-default select-none"
                 >
-                  <button
-                    type="button"
-                    onClick={handleColophonTap}
-                    aria-label="Андрій Даньків"
-                    className="inline-flex items-center py-0.5 rounded-lg focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-cream cursor-default select-none"
-                  >
-                    <span className="sr-only">Андрій Даньків</span>
-                    <SignatureLogo compact />
-                  </button>
-                </m.h1>
+                  <span className="sr-only">Андрій Даньків</span>
+                  <SignatureLogo compact />
+                </button>
+              </m.h1>
 
-                {(heroChatMinimized || homeSongsMinimized) && (
-                  <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-wrap">
-                    {heroChatMinimized && (
-                      <button
-                        type="button"
-                        onClick={handleExpandMinimizedChat}
-                        aria-expanded={false}
-                        aria-label={
-                          heroChatUnreadPing
-                            ? 'Розгорнути чат — є нове згадування'
-                            : 'Розгорнути чат'
-                        }
-                        title={
-                          heroChatUnreadPing
-                            ? 'Розгорнути чат · Вас згадали в чаті'
-                            : 'Розгорнути чат'
-                        }
-                        className="relative touch-surface inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors duration-150 cursor-pointer shrink-0"
-                      >
-                        <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.9} />
-                        {heroChatUnreadPing && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-[1.5px] ring-paper dark:ring-night"
-                          />
-                        )}
-                      </button>
-                    )}
+              {(heroChatMinimized || homeSongsMinimized || Boolean(activeSong)) && (
+                <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-wrap">
+                  {heroChatMinimized && (
+                    <button
+                      type="button"
+                      onClick={handleExpandMinimizedChat}
+                      aria-expanded={false}
+                      aria-label={
+                        heroChatUnreadPing
+                          ? 'Розгорнути чат — є нове згадування'
+                          : 'Розгорнути чат'
+                      }
+                      title={
+                        heroChatUnreadPing
+                          ? 'Розгорнути чат · Вас згадали в чаті'
+                          : 'Розгорнути чат'
+                      }
+                      className="relative touch-surface inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors duration-150 cursor-pointer shrink-0"
+                    >
+                      <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                      {heroChatUnreadPing && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-[1.5px] ring-paper dark:ring-night"
+                        />
+                      )}
+                    </button>
+                  )}
 
-                    {homeSongsMinimized && (() => {
-                      const effectivePlaylist =
-                        songPlaylist.length > 0
-                          ? songPlaylist
-                          : activeSong
-                            ? [activeSong]
-                            : [];
-                      const activeSongIdx = activeSong
-                        ? effectivePlaylist.findIndex(
-                            (item) =>
-                              item.id === activeSong.id ||
-                              (Boolean(activeSong.soundcloudUrl) &&
-                                item.soundcloudUrl === activeSong.soundcloudUrl)
-                          )
-                        : -1;
-                      const canStepSong = effectivePlaylist.length > 1 && activeSongIdx >= 0;
-
-                      return (
-                        <div className="inline-flex items-center gap-1 sm:gap-1.5 min-w-0">
-                          <button
-                            type="button"
-                            onClick={handleExpandMinimizedSongs}
-                            aria-expanded={false}
-                            aria-label="Відкрити розділ пісень"
-                            title={activeSong ? `Пісні · ${activeSong.title}` : 'Пісні'}
-                            className={`relative touch-surface inline-flex items-center justify-center p-0.5 transition-colors duration-150 cursor-pointer shrink-0 bg-transparent border-0 ${
-                              activeSong && isPlaying
-                                ? 'text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 dark:hover:text-emerald-300'
-                                : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
-                            }`}
-                          >
-                            <Headphones className="w-[18px] h-[18px]" strokeWidth={1.9} />
-                          </button>
-
-                          {activeSong && (
-                            <div
-                              role="group"
-                              aria-label={`Мініплеєр: ${activeSong.title}`}
-                              className="inline-flex items-center gap-0.5 rounded-xl bg-ink/[0.05] dark:bg-white/[0.06] border border-ink/10 dark:border-white/10 px-1 py-0.5 shrink-0"
-                            >
-                              <button
-                                type="button"
-                                disabled={!canStepSong}
-                                onClick={() => {
-                                  if (!canStepSong) return;
-                                  triggerHapticFeedback(10);
-                                  const prevIdx =
-                                    (activeSongIdx - 1 + effectivePlaylist.length) %
-                                    effectivePlaylist.length;
-                                  onPlaySong?.(effectivePlaylist[prevIdx], effectivePlaylist);
-                                }}
-                                aria-label="Попередня пісня"
-                                title="Попередня пісня"
-                                className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-ink-muted dark:text-parchment/80 hover:text-ink dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
-                              >
-                                <SkipBack className="w-3.5 h-3.5" />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  triggerHapticFeedback(10);
-                                  if (isPlaying) {
-                                    onPause?.();
-                                  } else {
-                                    onPlaySong?.(activeSong, effectivePlaylist);
-                                  }
-                                }}
-                                aria-pressed={isPlaying}
-                                aria-label={isPlaying ? 'Пауза' : 'Старт'}
-                                title={`${isPlaying ? 'Пауза' : 'Старт'} · ${activeSong.title} — ${activeSong.artist}`}
-                                className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                                  isPlaying
-                                    ? 'text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 dark:hover:text-emerald-300'
-                                    : 'text-ink dark:text-cream hover:text-emerald-600 dark:hover:text-emerald-300'
-                                }`}
-                              >
-                                {isPlaying ? (
-                                  <Pause className="w-3.5 h-3.5 fill-current" />
-                                ) : (
-                                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                                )}
-                              </button>
-
-                              <button
-                                type="button"
-                                disabled={!canStepSong}
-                                onClick={() => {
-                                  if (!canStepSong) return;
-                                  triggerHapticFeedback(10);
-                                  const nextIdx =
-                                    (activeSongIdx + 1) % effectivePlaylist.length;
-                                  onPlaySong?.(effectivePlaylist[nextIdx], effectivePlaylist);
-                                }}
-                                aria-label="Наступна пісня"
-                                title="Наступна пісня"
-                                className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-ink-muted dark:text-parchment/80 hover:text-ink dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
-                              >
-                                <SkipForward className="w-3.5 h-3.5" />
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  triggerHapticFeedback(8);
-                                  onToggleLoopSong?.(activeSong.id);
-                                }}
-                                aria-pressed={isLoopingSong}
-                                aria-label={
-                                  isLoopingSong ? 'Вимкнути зациклення' : 'Зациклити пісню'
-                                }
-                                title={
-                                  isLoopingSong ? 'Зациклення увімкнено' : 'Зациклити пісню'
-                                }
-                                className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                                  isLoopingSong
-                                    ? 'text-amber-600 dark:text-amber-300 hover:text-amber-500'
-                                    : 'text-ink-muted dark:text-parchment/80 hover:text-ink dark:hover:text-white'
-                                }`}
-                              >
-                                {isLoopingSong ? (
-                                  <Repeat1 className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Repeat className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-
-                              {onToggleSongLike && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    triggerHapticFeedback(12);
-                                    onToggleSongLike(activeSong);
-                                  }}
-                                  aria-pressed={Boolean(activeSong.likedByMe)}
-                                  aria-label={
-                                    activeSong.likedByMe
-                                      ? 'Прибрати з Вподобано'
-                                      : 'Вподобати пісню'
-                                  }
-                                  title={
-                                    activeSong.likedByMe ? 'Вподобано' : 'Вподобати пісню'
-                                  }
-                                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                                    activeSong.likedByMe
-                                      ? 'text-rose-500 hover:text-rose-400'
-                                      : 'text-ink-muted dark:text-parchment/80 hover:text-rose-500 dark:hover:text-rose-400'
-                                  }`}
-                                >
-                                  <Heart
-                                    className={`w-3.5 h-3.5 ${
-                                      activeSong.likedByMe ? 'fill-current' : ''
-                                    }`}
-                                  />
-                                </button>
-                              )}
-
-                              {onStopSong && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    triggerHapticFeedback(8);
-                                    onStopSong();
-                                  }}
-                                  aria-label="Закрити мініплеєр"
-                                  title="Зупинити"
-                                  className="w-5 h-6 sm:w-6 sm:h-7 rounded-lg inline-flex items-center justify-center text-ink-muted/65 dark:text-parchment/60 hover:text-ink dark:hover:text-white transition-colors cursor-pointer shrink-0"
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                )}
-              </div>
-            )
-          )}
+                  {(homeSongsMinimized || Boolean(activeSong)) && (
+                    <HeadphonesMiniPlayer
+                      activeSong={activeSong}
+                      songPlaylist={songPlaylist}
+                      isPlaying={isPlaying}
+                      isLoopingSong={isLoopingSong}
+                      songsAriaExpanded={!homeSongsMinimized}
+                      onOpenSongs={handleExpandMinimizedSongs}
+                      onPlaySong={onPlaySong}
+                      onPause={onPause}
+                      onStopSong={onStopSong}
+                      onToggleLoopSong={onToggleLoopSong}
+                      onToggleSongLike={onToggleSongLike}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          ) : activeSong ? (
+            <div className="min-w-0 flex-1 flex items-center">
+              <HeadphonesMiniPlayer
+                activeSong={activeSong}
+                songPlaylist={songPlaylist}
+                isPlaying={isPlaying}
+                isLoopingSong={isLoopingSong}
+                songsAriaExpanded={!homeSongsMinimized}
+                onOpenSongs={handleExpandMinimizedSongs}
+                onPlaySong={onPlaySong}
+                onPause={onPause}
+                onStopSong={onStopSong}
+                onToggleLoopSong={onToggleLoopSong}
+                onToggleSongLike={onToggleSongLike}
+              />
+            </div>
+          ) : null}
 
           <Suspense fallback={utilityDropdownFallback}>
             <TopUtilityDropdown
