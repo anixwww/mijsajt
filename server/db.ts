@@ -130,6 +130,8 @@ let pendingFlushImmediate: ReturnType<typeof setImmediate> | null = null;
 let pendingFlushDeadlineMs = 0;
 let dirtyPendingWrite = false;
 let dirtySinceGcsBackup = false;
+let activeGcsBackupPromise: Promise<boolean> | null = null;
+let sqliteFlushGeneration = 0;
 let shutdownHooksRegistered = false;
 let shutdownInProgress = false;
 let gcsBackupTimer: ReturnType<typeof setInterval> | null = null;
@@ -336,6 +338,7 @@ export function flushDatabaseSync(): void {
     dirtySlices: slicesSnapshot,
     dirtyOrderCodes: ordersSnapshot,
   });
+  sqliteFlushGeneration += 1;
   dirtySinceGcsBackup = true;
 }
 
@@ -352,6 +355,43 @@ export function queueDatabaseFlush(): void {
   });
 }
 
+async function runSerializedGcsBackup(options: {
+  reason: string;
+  maxRetries?: number;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  if (isPostgresActiveRuntime() || !isGcsBackupConfigured()) return false;
+  if (dirtyPendingWrite) {
+    flushDatabaseSync();
+  }
+  if (activeGcsBackupPromise) {
+    await activeGcsBackupPromise.catch(() => false);
+  }
+  if (!dirtySinceGcsBackup && options.reason === 'periodic') {
+    return true;
+  }
+  const generationBefore = sqliteFlushGeneration;
+  const backupTask = (async () => {
+    try {
+      const ok = await backupSqliteToGcs(getSqliteDb(), DATA_DIR, options);
+      if (ok && sqliteFlushGeneration === generationBefore) {
+        dirtySinceGcsBackup = false;
+      }
+      return ok;
+    } catch {
+      return false;
+    }
+  })();
+  activeGcsBackupPromise = backupTask;
+  try {
+    return await backupTask;
+  } finally {
+    if (activeGcsBackupPromise === backupTask) {
+      activeGcsBackupPromise = null;
+    }
+  }
+}
+
 export function startPeriodicGcsBackup(): void {
   if (isPostgresActiveRuntime()) return;
   if (gcsBackupTimer || !isGcsBackupConfigured()) return;
@@ -359,13 +399,10 @@ export function startPeriodicGcsBackup(): void {
     if (dirtyPendingWrite) {
       flushDatabaseSync();
     }
-    if (!dirtySinceGcsBackup) return;
-    dirtySinceGcsBackup = false;
-    void backupSqliteToGcs(getSqliteDb(), DATA_DIR, {
+    if (!dirtySinceGcsBackup || activeGcsBackupPromise) return;
+    void runSerializedGcsBackup({
       reason: 'periodic',
       maxRetries: 1,
-    }).then((ok) => {
-      if (!ok) dirtySinceGcsBackup = true;
     });
   }, 60 * 1000);
   gcsBackupTimer.unref();
@@ -394,19 +431,11 @@ export async function triggerImmediateGcsBackup(reason = 'paid_order'): Promise<
     return true;
   }
   if (!isGcsBackupConfigured()) return false;
-  if (dirtyPendingWrite) {
-    flushDatabaseSync();
-  }
-  dirtySinceGcsBackup = false;
-  const ok = await backupSqliteToGcs(getSqliteDb(), DATA_DIR, {
+  return runSerializedGcsBackup({
     reason,
     maxRetries: 2,
     timeoutMs: 12000,
   });
-  if (!ok) {
-    dirtySinceGcsBackup = true;
-  }
-  return ok;
 }
 
 export function registerDatabaseShutdownHooks(): void {
@@ -436,14 +465,23 @@ export function registerDatabaseShutdownHooks(): void {
       });
       return;
     }
-    const shouldGcsBackup = isGcsBackupConfigured() && dirtySinceGcsBackup;
-    if (shouldGcsBackup) {
-      dirtySinceGcsBackup = false;
-    }
+    const shutdownGcsBackup = (async () => {
+      if (!isGcsBackupConfigured()) return;
+      if (activeGcsBackupPromise) {
+        await activeGcsBackupPromise.catch(() => false);
+      }
+      if (dirtySinceGcsBackup) {
+        await runSerializedGcsBackup({
+          reason: 'shutdown',
+          maxRetries: 1,
+          timeoutMs: 4200,
+        });
+      }
+    })();
     void Promise.race([
       Promise.allSettled([
         flushQueuedFirestoreSync(4500),
-        shouldGcsBackup ? backupSqliteToGcs(getSqliteDb(), DATA_DIR) : Promise.resolve(),
+        shutdownGcsBackup,
       ]),
       new Promise((resolve) => setTimeout(resolve, 4800)),
     ]).finally(() => {

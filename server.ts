@@ -11,8 +11,9 @@ import {
   cloudSyncState,
   hydrateAdminOrdersFromFirestore,
   hydrateAdminSecretsFromFirestore,
-  hydratePublicCatalogFromFirestore,
+  hydrateSongsSliceIfEmptyFromFirestore,
   markCatalogAuthoritativeFromSqlite,
+  reconcileSongLikesFromAccounts,
   syncAdminTelegramTokenToFirestore,
 } from './server/firestoreSync.ts';
 import {
@@ -42,7 +43,6 @@ import {
   createBlockedAccountGuardMiddleware,
   decodeBase64UrlJson,
   ensureAllPublicStateHydrated,
-  ensureCloudPoemLikesHydrated,
   extractBearerToken,
   getCachedAdminToken,
   registerAuthRoutes,
@@ -70,7 +70,7 @@ import {
   broadcastGlobalChatRefresh,
   registerChatRoutes,
 } from './server/chat.ts';
-import { registerSongsRoutes } from './server/songs.ts';
+import { bumpSongsResponseVersion, registerSongsRoutes } from './server/songs.ts';
 import { createSecurityMiddleware } from './server/security.ts';
 import { emitProductionAlert, reportProductionError } from './server/monitoring.ts';
 import { registerSeoRoutes, registerProductionFrontend } from './server/seoRoutes.ts';
@@ -110,25 +110,21 @@ async function startServer() {
     void syncAndRestoreMediaDirectoriesWithGcs(DATA_DIR, { folders: ['uploads'] }).catch((err) => {
       console.error('[GCSBackup] Uploads directory sync failed:', err);
     });
-    if (shouldHydrateCatalogFromFirestore(initialDb)) {
-      void hydratePublicCatalogFromFirestore(initialDb)
-        .then(async (hydrated) => {
-          if (!hydrated && cloudSyncState.cloudConfigVerification === 'error') {
+    const needsInitialCloudHydration = shouldHydrateCatalogFromFirestore(initialDb);
+    if (needsInitialCloudHydration) {
+      void ensureAllPublicStateHydrated(initialDb)
+        .then(async () => {
+          if (
+            !cloudSyncState.publicHydrated &&
+            cloudSyncState.cloudConfigVerification === 'error'
+          ) {
             await new Promise((resolve) => setTimeout(resolve, 1500));
-            hydrated = await hydratePublicCatalogFromFirestore(initialDb);
-          }
-          if (hydrated) {
-            saveDatabase(initialDb, {
-              slices: ['meta', 'poems', 'prose', 'blog', 'products', 'songs'],
-            });
+            await ensureAllPublicStateHydrated(initialDb);
           }
         })
         .catch((err) => {
           console.error('Initial catalog hydration error:', err);
         });
-      void ensureCloudPoemLikesHydrated().catch((err) => {
-        console.error('Initial poem likes hydration error:', err);
-      });
     } else {
       markCatalogAuthoritativeFromSqlite();
       resetLikesRuntimeCache({ markHydrated: true });
@@ -290,26 +286,37 @@ async function startServer() {
         ? await ensurePostgresDatabaseHydrated()
         : ensureDatabase();
       if (!isPostgresActiveRuntime()) {
+        const shouldHydrateSecretsOnBoot = shouldHydrateCatalogFromFirestore(db);
         await ensureAllPublicStateHydrated(db);
         if (!wasSqliteRestoredFromGcs()) {
           await hydratePaymentIntentsStateFromCloud();
-        }
-        if (shouldHydrateCatalogFromFirestore(db)) {
-          const cachedAdminToken = getCachedAdminToken()?.token;
-          const [secretsHydrated, ordersHydrated] = await Promise.all([
-            hydrateAdminSecretsFromFirestore(db, cachedAdminToken, {
-              onTelegramBotToken: applyCloudTelegramBotToken,
-            }),
-            hydrateAdminOrdersFromFirestore(db, cachedAdminToken),
-          ]);
-          if (secretsHydrated || ordersHydrated) {
-            saveDatabase(db, {
-              slices: secretsHydrated ? ['meta', 'prose', 'products'] : [],
-              ordersDirty: ordersHydrated,
-            });
+          if (db.songs.length === 0 && db.songCollections.length === 0) {
+            const supplementedSongs = await hydrateSongsSliceIfEmptyFromFirestore(db);
+            if (supplementedSongs) {
+              reconcileSongLikesFromAccounts(db);
+              bumpSongsResponseVersion();
+              saveDatabase(db, { slices: ['songs'] });
+            }
           }
-        } else {
-          markCatalogAuthoritativeFromSqlite();
+        }
+        if (shouldHydrateSecretsOnBoot || !cloudSyncState.adminSecretsHydrated) {
+          if (shouldHydrateSecretsOnBoot) {
+            const cachedAdminToken = getCachedAdminToken()?.token;
+            const [secretsHydrated, ordersHydrated] = await Promise.all([
+              hydrateAdminSecretsFromFirestore(db, cachedAdminToken, {
+                onTelegramBotToken: applyCloudTelegramBotToken,
+              }),
+              hydrateAdminOrdersFromFirestore(db, cachedAdminToken),
+            ]);
+            if (secretsHydrated || ordersHydrated) {
+              saveDatabase(db, {
+                slices: secretsHydrated ? ['meta', 'prose', 'products'] : [],
+                ordersDirty: ordersHydrated,
+              });
+            }
+          } else {
+            markCatalogAuthoritativeFromSqlite();
+          }
         }
       }
       await ensureAvailableAuthorPhotos(db);

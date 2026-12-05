@@ -1,183 +1,199 @@
-import type { SiteDatabase, GuestAccountRecord } from './seedData.ts';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import type { SiteDatabase, GuestAccountRecord, RawProseWork, RawStoreProduct, RawSong, RawSongCollection } from './seedData.ts';
+import type { OrderRecord, ProseChapter, ReviewItem } from '../src/types.ts';
 
-export function reconcileSongLikesFromAccounts(db: SiteDatabase): boolean {
-  if (!db || !Array.isArray(db.guestAccounts) || !db.songs) return false;
-  let changed = false;
-  const songLikesMap = new Map<string, string[]>();
-  for (const acc of db.guestAccounts) {
-    if (Array.isArray(acc.likedSongIds)) {
-      for (const sId of acc.likedSongIds) {
-        const safeId = sanitizeId(sId);
-        if (!safeId) continue;
-        let likers = songLikesMap.get(safeId);
-        if (!likers) {
-          likers = [];
-          songLikesMap.set(safeId, likers);
-        }
-        if (!likers.includes(acc.uid)) {
-          likers.push(acc.uid);
-        }
-      }
-    }
-  }
-  for (const songItem of db.songs as any[]) {
-    const songId = songItem.id || songItem.soundcloudUrl;
-    const likers = songLikesMap.get(songId) || [];
-    const currentLikers = Array.isArray(songItem.likedByUids) ? songItem.likedByUids : [];
-    const nextSet = Array.from(new Set([...currentLikers, ...likers]));
-    if (nextSet.length !== currentLikers.length || nextSet.some((u: string, i: number) => u !== currentLikers[i])) {
-      songItem.likedByUids = nextSet;
-      songItem.likesCount = nextSet.length;
-      changed = true;
-    }
-  }
-  return changed;
+// ============================================================================
+// Firestore Sync State & Configuration
+// ============================================================================
+
+export const cloudSyncState = {
+  publicHydrated: false,
+  communityHydrated: false,
+  cloudConfigExists: false,
+  adminSecretsHydrated: false,
+  cloudConfigVerification: 'unknown' as 'unknown' | 'verified_exists' | 'verified_absent' | 'error',
+  hydratedSlices: new Set<string>(),
+  lastSyncAt: null as string | null,
+  lastSyncOk: null as boolean | null,
+  lastSyncError: null as string | null,
+};
+
+let serverTokenForbidden = false;
+let cachedMetadataToken: { token: string; expiresAtMs: number } | null = null;
+let cachedConfigUrls: { project: string; databaseId: string; docRoot: string; httpDocRoot: string } | null | undefined;
+let cachedAppletConfig: { projectId?: string; firestoreDatabaseId?: string } | null = null;
+let configUrlsLoadedFromDisk = false;
+
+let pendingPublicCatalogHydration: Promise<boolean> | null = null;
+let pendingCommunityHydration: Promise<boolean> | null = null;
+let pendingAdminSecretsHydration: Promise<boolean> | null = null;
+let lastDonationsRefreshMs = 0;
+
+interface QueuedSyncRequest {
+  db: SiteDatabase;
+  idToken: string;
+  adminUid: string;
+  slices?: string[];
 }
 
-export function markCatalogAuthoritativeFromSqlite(): void {}
-export async function deleteWeeklyHighlightInFirestore(..._args: any[]): Promise<boolean> { return true; }
-export async function hydrateAdminDonationsFromFirestore(..._args: any[]): Promise<any> { return true; }
-export async function purgeActivityCollectionsInFirestore(..._args: any[]): Promise<boolean> { return true; }
-export async function purgeLeaderboardCollectionsInFirestore(..._args: any[]): Promise<boolean> { return true; }
-export async function syncDatabaseToFirestore(..._args: any[]): Promise<boolean> { return true; }
-export async function markReviewDeletedInFirestoreSync(..._args: any[]): Promise<boolean> { return true; }
-export async function purgeChatMessagesInFirestore(..._args: any[]): Promise<{ ok: boolean; deletedDocs: number }> { return { ok: true, deletedDocs: 0 }; }
-export function isFirestorePersistenceActive(): boolean { return false; }
-export function buildCollectionTrackLikeKey(arg1: string, arg2?: string, arg3?: string): string {
-  if (arg2 === undefined && arg3 === undefined) {
-    return `ctrk__${sanitizeId(arg1)}`;
-  }
-  return `${arg1}:${sanitizeId(arg2 || '')}:${sanitizeId(arg3 || '')}`;
+let pendingQueuedTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingQueuedPayload: QueuedSyncRequest | null = null;
+let activeSyncPromise: Promise<boolean> | null = null;
+let syncInProgress = false;
+
+const deletedReviewIdsQueue = new Set<string>();
+
+function fsFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const custom = (globalThis as { __testFirestoreFetch?: typeof fetch }).__testFirestoreFetch;
+  return (custom || fetch)(input, init);
 }
-export async function hydratePublicCatalogFromFirestore(db: SiteDatabase, serverTokenOverride?: string): Promise<boolean> {
-  const urls = getBaseUrls() || {
-    project: 'test-proj',
-    docRoot: 'https://firestore.googleapis.com/v1/projects/test-proj/databases/(default)/documents',
-  };
-  const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
-  const token = auth ? auth.token : 'mock-token';
 
-  const fetchFn = (globalThis as any).__testFirestoreFetch || fetch;
-
-  try {
-    const configRes = await fetchFn(`${urls.docRoot}/siteConfig/main`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (configRes.status === 200) {
-      const configDoc = await configRes.json() as FsDocument;
-      const { data } = fromFsDocument(configDoc);
-      if (typeof data.activityResetAt === 'string' && data.activityResetAt) {
-        db.activityResetAt = data.activityResetAt;
+function loadFirebaseAppletConfig(): { projectId?: string; firestoreDatabaseId?: string } | null {
+  const candidates = [
+    path.join(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'firebase-applet-config.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const raw = fs.readFileSync(candidate, 'utf-8');
+      const parsed = JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
+      if (parsed && parsed.projectId) {
+        return parsed;
       }
-      if (typeof data.heroLeadText === 'string' && data.heroLeadText) {
-        db.heroLeadText = data.heroLeadText;
-      }
+    } catch {
+      // Try next candidate
     }
+  }
+  return null;
+}
 
-    const fetchCollectionDocs = async (collectionId: string): Promise<FsDocument[]> => {
-      try {
-        const queryUrl = `https://firestore.googleapis.com/v1/projects/${urls.project}/databases/(default)/documents:runQuery`;
-        const res = await fetchFn(queryUrl, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            structuredQuery: {
-              from: [{ collectionId }],
-            },
-          }),
-        });
-        if (res.ok) {
-          const arr = await res.json();
-          if (Array.isArray(arr)) {
-            return arr.map((item: any) => item.document).filter(Boolean);
-          }
-        }
-        const listRes = await fetchFn(`${urls.docRoot}/${collectionId}?pageSize=300`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (listRes.ok) {
-          const listJson = await listRes.json();
-          return Array.isArray(listJson.documents) ? listJson.documents : [];
-        }
-      } catch {
-        // ignore
-      }
-      return [];
+function getBaseUrls(): {
+  project: string;
+  databaseId: string;
+  docRoot: string;
+  httpDocRoot: string;
+} | null {
+  if (!configUrlsLoadedFromDisk) {
+    configUrlsLoadedFromDisk = true;
+    cachedAppletConfig = loadFirebaseAppletConfig();
+  }
+
+  const envProject =
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.GCP_PROJECT ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    '';
+  const envDb = process.env.FIRESTORE_DATABASE_ID || '';
+
+  if (envProject.trim()) {
+    const project = envProject.trim();
+    const databaseId =
+      envDb.trim() || cachedAppletConfig?.firestoreDatabaseId?.trim() || '(default)';
+    const docRoot = `projects/${project}/databases/${databaseId}/documents`;
+    return {
+      project,
+      databaseId,
+      docRoot,
+      httpDocRoot: `https://firestore.googleapis.com/v1/${docRoot}`,
     };
-
-    const remoteSongDocs = await fetchCollectionDocs('songs');
-    if (remoteSongDocs.length > 0) {
-      const parsedSongs = remoteSongDocs.map(doc => {
-        const { id, data } = fromFsDocument(doc);
-        return {
-          id: typeof data.id === 'string' && data.id ? data.id : id,
-          title: typeof data.title === 'string' ? data.title : '',
-          artist: typeof data.artist === 'string' ? data.artist : '',
-          soundcloudUrl: typeof data.soundcloudUrl === 'string' ? data.soundcloudUrl : '',
-          embedTargetUrl: typeof data.embedTargetUrl === 'string' ? data.embedTargetUrl : '',
-          addedAt: typeof data.addedAt === 'string' ? data.addedAt : new Date().toISOString(),
-          order: typeof data.order === 'number' ? data.order : 0,
-          likedByUids: Array.isArray(data.likedByUids) ? data.likedByUids : [],
-          likesCount: typeof data.likesCount === 'number' ? data.likesCount : 0,
-        };
-      });
-      db.songs = parsedSongs as any;
-    }
-
-    const remoteCollectionDocs = await fetchCollectionDocs('songCollections');
-    if (remoteCollectionDocs.length > 0) {
-      const parsedColls = remoteCollectionDocs.map(doc => {
-        const { id, data } = fromFsDocument(doc);
-        return {
-          id: typeof data.id === 'string' && data.id ? data.id : id,
-          title: typeof data.title === 'string' ? data.title : '',
-          text: typeof data.text === 'string' ? data.text : '',
-          photos: Array.isArray(data.photos) ? data.photos : [],
-          tracks: Array.isArray(data.tracks) ? data.tracks : [],
-          createdAt: typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
-          order: typeof data.order === 'number' ? data.order : 0,
-        };
-      });
-      db.songCollections = parsedColls as any;
-    }
-
-    const remoteProductDocs = await fetchCollectionDocs('products');
-    if (remoteProductDocs.length > 0) {
-      const parsedProds = remoteProductDocs.map(doc => {
-        const { id, data } = fromFsDocument(doc);
-        return {
-          id: typeof data.id === 'string' && data.id ? data.id : id,
-          title: typeof data.title === 'string' ? data.title : '',
-          type: typeof data.type === 'string' ? data.type : 'book',
-          priceUah: typeof data.priceUah === 'number' ? data.priceUah : 0,
-          coverImage: typeof data.coverImage === 'string' ? data.coverImage : '',
-          active: typeof data.active === 'boolean' ? data.active : true,
-          ...(data.ebookStorageKey ? { ebookStorageKey: data.ebookStorageKey } : {}),
-          ...(data.ebookFileName ? { ebookFileName: data.ebookFileName } : {}),
-          ...(data.ebookMimeType ? { ebookMimeType: data.ebookMimeType } : {}),
-          ...(data.ebookFileSize ? { ebookFileSize: data.ebookFileSize } : {}),
-        };
-      });
-      db.products = parsedProds as any;
-    }
-
-    return true;
-  } catch {
-    return false;
   }
+
+  if (cachedConfigUrls !== undefined) {
+    if (envDb.trim() && cachedConfigUrls) {
+      const databaseId = envDb.trim();
+      const docRoot = `projects/${cachedConfigUrls.project}/databases/${databaseId}/documents`;
+      return {
+        project: cachedConfigUrls.project,
+        databaseId,
+        docRoot,
+        httpDocRoot: `https://firestore.googleapis.com/v1/${docRoot}`,
+      };
+    }
+    return cachedConfigUrls;
+  }
+
+  if (cachedAppletConfig?.projectId) {
+    const project = cachedAppletConfig.projectId.trim();
+    const databaseId = envDb.trim() || cachedAppletConfig.firestoreDatabaseId?.trim() || '(default)';
+    const docRoot = `projects/${project}/databases/${databaseId}/documents`;
+    cachedConfigUrls = {
+      project,
+      databaseId,
+      docRoot,
+      httpDocRoot: `https://firestore.googleapis.com/v1/${docRoot}`,
+    };
+  } else {
+    cachedConfigUrls = null;
+  }
+  return cachedConfigUrls;
 }
 
-export function setFirestoreSyncFetchForTest(fn: any): void {
-  (globalThis as any).__testFirestoreFetch = fn;
+export function isFirestorePersistenceActive(): boolean {
+  if (!getBaseUrls()) return false;
+  if (process.env.NODE_TEST_CONTEXT) {
+    return (
+      process.env.ENABLE_FIRESTORE_IN_TESTS === '1' ||
+      Boolean((globalThis as { __testFirestoreFetch?: unknown }).__testFirestoreFetch)
+    );
+  }
+  return true;
+}
+
+export function getFirestoreSyncStatus() {
+  return {
+    cloudConfigExists: cloudSyncState.cloudConfigExists,
+    cloudConfigVerification: cloudSyncState.cloudConfigVerification,
+    publicHydrated: cloudSyncState.publicHydrated,
+    adminSecretsHydrated: cloudSyncState.adminSecretsHydrated,
+    lastSyncAt: cloudSyncState.lastSyncAt,
+    lastSyncOk: cloudSyncState.lastSyncOk,
+    lastSyncError: cloudSyncState.lastSyncError,
+    pendingQueued: pendingQueuedTimer !== null || pendingQueuedPayload !== null || syncInProgress,
+  };
+}
+
+export function markCatalogAuthoritativeFromSqlite(): void {
+  cloudSyncState.publicHydrated = true;
+  cloudSyncState.communityHydrated = true;
+  cloudSyncState.adminSecretsHydrated = true;
+}
+
+export function setFirestoreSyncFetchForTest(fn: typeof fetch | null): void {
+  (globalThis as { __testFirestoreFetch?: typeof fetch | null }).__testFirestoreFetch = fn;
 }
 
 export function resetFirestoreSyncStateForTest(): void {
-  (globalThis as any).__testFirestoreFetch = null;
+  if (pendingQueuedTimer) {
+    clearTimeout(pendingQueuedTimer);
+    pendingQueuedTimer = null;
+  }
+  pendingQueuedPayload = null;
+  activeSyncPromise = null;
+  syncInProgress = false;
+  pendingPublicCatalogHydration = null;
+  pendingCommunityHydration = null;
+  pendingAdminSecretsHydration = null;
+  lastDonationsRefreshMs = 0;
+  serverTokenForbidden = false;
+  cachedMetadataToken = null;
+  deletedReviewIdsQueue.clear();
+  cloudSyncState.publicHydrated = false;
+  cloudSyncState.communityHydrated = false;
+  cloudSyncState.cloudConfigExists = false;
+  cloudSyncState.adminSecretsHydrated = false;
+  cloudSyncState.cloudConfigVerification = 'unknown';
+  cloudSyncState.hydratedSlices.clear();
+  cloudSyncState.lastSyncAt = null;
+  cloudSyncState.lastSyncOk = null;
+  cloudSyncState.lastSyncError = null;
 }
+
+// ============================================================================
+// Low-level Firestore REST Helpers
+// ============================================================================
 
 export interface FsDocument {
   name: string;
@@ -208,8 +224,34 @@ function sanitizeId(raw: unknown): string {
   return raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
 }
 
+function sanitizeCompositeId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 300);
+}
+
+function sanitizeHttpUrl(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, maxLen);
+  return /^https?:\/\/.+/i.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeMediaUrl(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, maxLen);
+  if (!trimmed) return '';
+  if (
+    /^https?:\/\/.+/i.test(trimmed) ||
+    /^\/(uploads|src\/assets)\/.+/.test(trimmed) ||
+    /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,.+/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
 function parseFsValue(val: any): any {
   if (!val || typeof val !== 'object') return val;
+  if ('nullValue' in val) return null;
   if ('stringValue' in val) return val.stringValue;
   if ('integerValue' in val) return Number(val.integerValue);
   if ('doubleValue' in val) return Number(val.doubleValue);
@@ -254,6 +296,7 @@ function toFsValue(val: any): any {
   if (val === null || val === undefined) return { nullValue: null };
   if (typeof val === 'boolean') return { booleanValue: val };
   if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { integerValue: '0' };
     if (Number.isInteger(val)) return { integerValue: String(val) };
     return { doubleValue: val };
   }
@@ -287,45 +330,78 @@ function toFsFields(obj: Record<string, any>): Record<string, any> {
   return fields;
 }
 
-function getBaseUrls(): { project: string; docRoot: string } | null {
-  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.GCP_PROJECT || process.env.GOOGLE_CLOUD_PROJECT;
-  if (!projectId) return null;
-  const databaseId = process.env.FIRESTORE_DATABASE_ID || '(default)';
-  return {
-    project: projectId,
-    docRoot: `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents`,
-  };
-}
-
-let serverTokenForbidden = false;
 function markServerFirestoreTokenForbidden(): void {
   serverTokenForbidden = true;
+  cachedMetadataToken = null;
 }
 
-async function resolveServerOnlyAuthToken(_override?: string): Promise<{ token: string; isServerToken: boolean } | null> {
-  if (_override) return { token: _override, isServerToken: false };
+export async function getServerFirestoreAccessToken(): Promise<string | null> {
   if (serverTokenForbidden) return null;
-  const token = process.env.FIRESTORE_ACCESS_TOKEN || process.env.GOOGLE_ACCESS_TOKEN;
-  if (token) return { token, isServerToken: true };
-  return { token: 'mock-token', isServerToken: true };
+  const envToken = (process.env.FIRESTORE_ACCESS_TOKEN || process.env.GOOGLE_ACCESS_TOKEN || '').trim();
+  if (envToken) return envToken;
+
+  const nowMs = Date.now();
+  if (cachedMetadataToken && cachedMetadataToken.expiresAtMs > nowMs + 60_000) {
+    return cachedMetadataToken.token;
+  }
+
+  try {
+    const res = await fsFetch(
+      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+      {
+        headers: { 'Metadata-Flavor': 'Google' },
+        signal: AbortSignal.timeout(1500),
+      }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as { access_token?: string; expires_in?: number };
+    if (typeof json.access_token === 'string' && json.access_token.trim()) {
+      const expiresInSec = typeof json.expires_in === 'number' ? json.expires_in : 300;
+      cachedMetadataToken = {
+        token: json.access_token.trim(),
+        expiresAtMs: nowMs + Math.max(60, expiresInSec) * 1000,
+      };
+      return cachedMetadataToken.token;
+    }
+  } catch {
+    // Metadata server unavailable locally or in unit tests
+  }
+  return null;
+}
+
+async function resolveServerOnlyAuthToken(
+  override?: string
+): Promise<{ token: string; isServerToken: boolean } | null> {
+  if (override && override.trim()) {
+    return { token: override.trim(), isServerToken: false };
+  }
+  const serverTok = await getServerFirestoreAccessToken();
+  if (serverTok) {
+    return { token: serverTok, isServerToken: true };
+  }
+  return null;
 }
 
 function logFirestoreError(context: string, err: unknown): void {
-  if (process.env.NODE_ENV !== 'test') {
+  if (process.env.NODE_ENV !== 'test' && !process.env.NODE_TEST_CONTEXT) {
     console.error(`[FirestoreSync] ${context}:`, err);
   }
 }
 
-async function fetchFsGet(path: string, token: string): Promise<{ status: number; doc?: FsDocument; ok: boolean }> {
+async function fetchFsGet(
+  docPath: string,
+  token?: string | null
+): Promise<{ status: number; doc?: FsDocument; ok: boolean }> {
   const urls = getBaseUrls();
   if (!urls) return { status: 404, ok: false };
-  const url = `${urls.docRoot}/${path}`;
+  const cleanPath = docPath.replace(/^\/+/, '');
+  const url = `${urls.httpDocRoot}/${cleanPath}`;
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   try {
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
+    const res = await fsFetch(url, { headers });
     if (res.status === 404) return { status: 404, ok: false };
     if (!res.ok) return { status: res.status, ok: false };
     const data = (await res.json()) as FsDocument;
@@ -335,46 +411,3619 @@ async function fetchFsGet(path: string, token: string): Promise<{ status: number
   }
 }
 
-async function fetchFsList(collection: string, token: string): Promise<{ status: number; docs: FsDocument[]; ok: boolean }> {
+async function fetchFsList(
+  collection: string,
+  token?: string | null,
+  options?: { limit?: number }
+): Promise<{ status: number; docs: FsDocument[]; ok: boolean }> {
   const urls = getBaseUrls();
   if (!urls) return { status: 404, docs: [], ok: false };
-  const url = `${urls.docRoot}/${collection}?pageSize=300`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   try {
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
+    const queryUrl = `${urls.httpDocRoot}:runQuery`;
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId: collection }],
+    };
+    if (options?.limit && options.limit > 0) {
+      structuredQuery.limit = options.limit;
+    }
+    const res = await fsFetch(queryUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ structuredQuery }),
     });
-    if (res.status === 404) return { status: 404, docs: [], ok: true };
-    if (!res.ok) return { status: res.status, docs: [], ok: false };
-    const data = (await res.json()) as { documents?: FsDocument[] };
-    return { status: 200, docs: data.documents || [], ok: true };
+    if (res.ok) {
+      const arr = (await res.json()) as unknown;
+      if (Array.isArray(arr)) {
+        const docs = arr.map((item: any) => item?.document).filter(Boolean) as FsDocument[];
+        return { status: 200, docs, ok: true };
+      }
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { status: res.status, docs: [], ok: false };
+    }
+
+    const listHeaders: Record<string, string> = {};
+    if (token) listHeaders.Authorization = `Bearer ${token}`;
+    const listRes = await fsFetch(`${urls.httpDocRoot}/${collection}?pageSize=500`, {
+      headers: listHeaders,
+    });
+    if (listRes.status === 404) return { status: 404, docs: [], ok: true };
+    if (!listRes.ok) return { status: listRes.status, docs: [], ok: false };
+    const data = (await listRes.json()) as { documents?: FsDocument[] };
+    return { status: 200, docs: Array.isArray(data.documents) ? data.documents : [], ok: true };
   } catch {
     return { status: 500, docs: [], ok: false };
   }
 }
 
-async function commitWritesDetailed(writes: any[], token: string): Promise<{ status: number; ok: boolean }> {
+async function commitWritesDetailed(
+  writes: any[],
+  token: string
+): Promise<{ status: number; ok: boolean; errorText?: string }> {
   const urls = getBaseUrls();
   if (!urls) return { status: 200, ok: true };
-  const url = `https://firestore.googleapis.com/v1/projects/${urls.project}/databases/(default)/documents:commit`;
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ writes }),
+  if (writes.length === 0) return { status: 200, ok: true };
+  const url = `${urls.httpDocRoot}:commit`;
+
+  const BATCH_SIZE = 200;
+  for (let i = 0; i < writes.length; i += BATCH_SIZE) {
+    const batch = writes.slice(i, i + BATCH_SIZE);
+    try {
+      const res = await fsFetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ writes: batch }),
+      });
+      if (!res.ok) {
+        const errorText = await res.text().catch(() => '');
+        return { status: res.status, ok: false, errorText: errorText.slice(0, 300) };
+      }
+    } catch (err) {
+      return {
+        status: 500,
+        ok: false,
+        errorText: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  return { status: 200, ok: true };
+}
+
+function buildUpdateWithServerUpdatedAt(
+  docName: string,
+  fieldsObj: Record<string, any>,
+  options?: { timestampCreatedAtField?: any; transformCreatedAt?: boolean; updateMaskFieldPaths?: string[] }
+): Record<string, any> {
+  const fields = toFsFields(fieldsObj);
+  const updateTransforms: Array<{ fieldPath: string; setToServerValue: 'REQUEST_TIME' }> = [
+    { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+  ];
+  if (options?.timestampCreatedAtField) {
+    fields.createdAt = options.timestampCreatedAtField;
+  } else if (options?.transformCreatedAt) {
+    updateTransforms.push({ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' });
+  }
+  return {
+    update: {
+      name: docName,
+      fields,
+    },
+    ...(options?.updateMaskFieldPaths ? { updateMask: { fieldPaths: options.updateMaskFieldPaths } } : {}),
+    updateTransforms,
+  };
+}
+
+// ============================================================================
+// Songs & Collection-Track Like Key Helpers
+// ============================================================================
+
+export function buildCollectionTrackLikeKey(arg1: string, arg2?: string, arg3?: string): string {
+  if (arg2 === undefined && arg3 === undefined) {
+    return `ctrk__${sanitizeId(arg1)}`;
+  }
+  return `${arg1}:${sanitizeId(arg2 || '')}:${sanitizeId(arg3 || '')}`;
+}
+
+export function reconcileSongLikesFromAccounts(db: SiteDatabase): boolean {
+  if (!db) return false;
+  if (!db.songLikes || typeof db.songLikes !== 'object' || Array.isArray(db.songLikes)) {
+    db.songLikes = {};
+  }
+
+  let changed = false;
+  const catalogKeyToId = new Map<string, string>();
+  for (const s of db.songs || []) {
+    if (!s?.id) continue;
+    if (s.soundcloudUrl) {
+      catalogKeyToId.set(buildCollectionTrackLikeKey(s.soundcloudUrl), s.id);
+    }
+  }
+
+  const desiredBySongId = new Map<string, Set<string>>();
+  for (const [rawKey, rawUids] of Object.entries(db.songLikes)) {
+    const safeKey = sanitizeId(rawKey);
+    if (!safeKey || !Array.isArray(rawUids)) continue;
+    const mappedKey = catalogKeyToId.get(safeKey) || safeKey;
+    if (mappedKey !== rawKey) changed = true;
+    let set = desiredBySongId.get(mappedKey);
+    if (!set) {
+      set = new Set<string>();
+      desiredBySongId.set(mappedKey, set);
+    }
+    for (const u of rawUids) {
+      if (typeof u === 'string' && u.trim()) set.add(u.trim());
+    }
+  }
+
+  for (const acc of db.guestAccounts || []) {
+    if (!acc?.uid || acc.blocked) continue;
+    if (!Array.isArray(acc.likedSongIds) || acc.likedSongIds.length === 0) continue;
+
+    let accChanged = false;
+    const mappedAccLikes: string[] = [];
+    for (const rawSongId of acc.likedSongIds) {
+      const safeId = sanitizeId(rawSongId);
+      if (!safeId) continue;
+      const targetId = catalogKeyToId.get(safeId) || safeId;
+      if (targetId !== rawSongId) accChanged = true;
+      if (!mappedAccLikes.includes(targetId)) {
+        mappedAccLikes.push(targetId);
+      }
+      let set = desiredBySongId.get(targetId);
+      if (!set) {
+        set = new Set<string>();
+        desiredBySongId.set(targetId, set);
+      }
+      set.add(acc.uid);
+    }
+    if (accChanged) {
+      acc.likedSongIds = mappedAccLikes.slice(0, 500);
+      changed = true;
+    }
+  }
+
+  for (const [songId, uidSet] of desiredBySongId.entries()) {
+    const nextList = Array.from(uidSet);
+    const prevList = Array.isArray(db.songLikes[songId]) ? db.songLikes[songId] : [];
+    if (
+      nextList.length !== prevList.length ||
+      nextList.some((u, idx) => prevList[idx] !== u)
+    ) {
+      if (nextList.length > 0) {
+        db.songLikes[songId] = nextList;
+      } else {
+        delete db.songLikes[songId];
+      }
+      changed = true;
+    }
+  }
+
+  for (const rawKey of Object.keys(db.songLikes)) {
+    const safeKey = sanitizeId(rawKey);
+    const mapped = catalogKeyToId.get(safeKey) || safeKey;
+    if (mapped !== rawKey) {
+      delete db.songLikes[rawKey];
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+// ============================================================================
+// Reset Cutoff Pruning
+// ============================================================================
+
+function pruneDbByResetTimestamps(db: SiteDatabase): boolean {
+  let changed = false;
+  const resetMs = parseIsoTimestampMs(db.activityResetAt);
+  const chatCutoffIso = maxIsoTimestamp(db.chatClearedAt, db.activityResetAt);
+  const chatCutoffMs = parseIsoTimestampMs(chatCutoffIso);
+
+  if (chatCutoffMs > 0 && Array.isArray(db.chatMessages)) {
+    const filtered = db.chatMessages.filter((msg) => {
+      const ts = parseIsoTimestampMs(msg?.createdAt);
+      return ts > chatCutoffMs;
     });
-    return { status: res.status, ok: res.ok };
-  } catch {
-    return { status: 500, ok: false };
+    if (filtered.length !== db.chatMessages.length) {
+      db.chatMessages = filtered;
+      changed = true;
+    }
+  }
+
+  if (resetMs > 0) {
+    if (Array.isArray(db.donations)) {
+      const filteredDonations = db.donations.filter(
+        (d) => parseIsoTimestampMs(d?.donatedAt) > resetMs
+      );
+      if (filteredDonations.length !== db.donations.length) {
+        db.donations = filteredDonations;
+        changed = true;
+      }
+    }
+    if (Array.isArray(db.reviews)) {
+      const filteredReviews = db.reviews.filter(
+        (r) => parseIsoTimestampMs(r?.createdAt) > resetMs
+      );
+      if (filteredReviews.length !== db.reviews.length) {
+        db.reviews = filteredReviews;
+        changed = true;
+      }
+    }
+    for (const acc of db.guestAccounts || []) {
+      const accTouchMs = Math.max(
+        parseIsoTimestampMs(acc.lastSeenAt),
+        parseIsoTimestampMs(acc.updatedAt),
+        parseIsoTimestampMs(acc.createdAt)
+      );
+      if (accTouchMs > 0 && accTouchMs <= resetMs) {
+        if (
+          (acc.purchasesCount || 0) > 0 ||
+          (acc.totalTimeSeconds || 0) > 0 ||
+          acc.donorChatText ||
+          (acc.likedPoemIds?.length || 0) > 0 ||
+          (acc.likedSongIds?.length || 0) > 0
+        ) {
+          acc.purchasesCount = 0;
+          acc.totalTimeSeconds = 0;
+          acc.donorChatText = undefined;
+          acc.likedPoemIds = [];
+          acc.likedSongIds = [];
+          changed = true;
+        }
+      }
+    }
+  }
+
+  const deletedSet = new Set(Array.isArray(db.deletedReviewIds) ? db.deletedReviewIds : []);
+  if (deletedSet.size > 0 && Array.isArray(db.reviews)) {
+    const filteredReviews = db.reviews.filter((r) => r && !deletedSet.has(r.id));
+    if (filteredReviews.length !== db.reviews.length) {
+      db.reviews = filteredReviews;
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+// ============================================================================
+// Converters: DB Entities <-> Firestore Documents (Strict firestore.rules match)
+// ============================================================================
+
+function songToFsObj(song: RawSong, order: number): Record<string, any> | null {
+  const id = sanitizeId(song.id);
+  const soundcloudUrl = sanitizeHttpUrl(song.soundcloudUrl, 500);
+  const embedTargetUrl = sanitizeHttpUrl(song.embedTargetUrl || song.soundcloudUrl, 600);
+  if (!id || !soundcloudUrl || !embedTargetUrl) return null;
+  const artworkUrl = sanitizeMediaUrl(song.artworkUrl, 500);
+  const addedAt =
+    typeof song.addedAt === 'string' && song.addedAt.length >= 10
+      ? song.addedAt.slice(0, 64)
+      : new Date().toISOString();
+  return {
+    id,
+    title: (String(song.title || 'Без назви').trim() || 'Без назви').slice(0, 200),
+    artist: (String(song.artist || 'Невідомий виконавець').trim() || 'Невідомий виконавець').slice(0, 140),
+    soundcloudUrl,
+    embedTargetUrl,
+    ...(artworkUrl ? { artworkUrl } : {}),
+    addedAt,
+    order: Math.max(0, Math.min(100000, Math.round(order))),
+  };
+}
+
+function songFromFsDoc(doc: FsDocument): RawSong | null {
+  const { id, data } = fromFsDocument(doc);
+  const songId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+  const soundcloudUrl = sanitizeHttpUrl(data.soundcloudUrl, 500);
+  if (!songId || !soundcloudUrl) return null;
+  const embedTargetUrl = sanitizeHttpUrl(data.embedTargetUrl, 600) || soundcloudUrl;
+  const artworkUrl = sanitizeMediaUrl(data.artworkUrl, 500);
+  return {
+    id: songId,
+    title: typeof data.title === 'string' && data.title ? data.title : 'Без назви',
+    artist: typeof data.artist === 'string' && data.artist ? data.artist : 'Невідомий виконавець',
+    soundcloudUrl,
+    embedTargetUrl,
+    ...(artworkUrl ? { artworkUrl } : {}),
+    addedAt:
+      typeof data.addedAt === 'string' && data.addedAt.length >= 10
+        ? data.addedAt
+        : doc.createTime || new Date().toISOString(),
+  };
+}
+
+function songCollectionToFsObj(col: RawSongCollection, order: number): Record<string, any> | null {
+  const id = sanitizeId(col.id);
+  if (!id) return null;
+  const title = typeof col.title === 'string' && col.title.trim() ? col.title.trim().slice(0, 160) : undefined;
+  const text = typeof col.text === 'string' ? col.text.slice(0, 6000) : '';
+  const photos = Array.isArray(col.photos)
+    ? col.photos.map((u) => sanitizeMediaUrl(u, 1000)).filter(Boolean).slice(0, 12)
+    : [];
+  const tracks = Array.isArray(col.tracks)
+    ? col.tracks
+        .map((t) => {
+          const tId = sanitizeId(t?.id);
+          const scUrl = sanitizeHttpUrl(t?.soundcloudUrl, 500);
+          const embUrl = sanitizeHttpUrl(t?.embedTargetUrl || t?.soundcloudUrl, 600);
+          if (!tId || !scUrl || !embUrl) return null;
+          const art = sanitizeMediaUrl(t?.artworkUrl, 500);
+          return {
+            id: tId,
+            title: (String(t?.title || 'Без назви').trim() || 'Без назви').slice(0, 200),
+            artist: (String(t?.artist || 'Невідомий виконавець').trim() || 'Невідомий виконавець').slice(0, 140),
+            soundcloudUrl: scUrl,
+            embedTargetUrl: embUrl,
+            ...(art ? { artworkUrl: art } : {}),
+            addedAt:
+              typeof t?.addedAt === 'string' && t.addedAt.length >= 10
+                ? t.addedAt.slice(0, 64)
+                : new Date().toISOString(),
+          };
+        })
+        .filter(Boolean)
+        .slice(0, 50)
+    : [];
+
+  if (!text && photos.length === 0 && tracks.length === 0) return null;
+
+  const createdAt =
+    typeof col.createdAt === 'string' && col.createdAt.length >= 10
+      ? col.createdAt.slice(0, 64)
+      : new Date().toISOString();
+
+  return {
+    id,
+    ...(title !== undefined ? { title } : {}),
+    text,
+    photos,
+    tracks,
+    createdAt,
+    order: Math.max(0, Math.min(100000, Math.round(order))),
+  };
+}
+
+function songCollectionFromFsDoc(doc: FsDocument): (RawSongCollection & { _order: number }) | null {
+  const { id, data } = fromFsDocument(doc);
+  const colId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+  if (!colId) return null;
+  const tracks: RawSong[] = Array.isArray(data.tracks)
+    ? data.tracks
+        .map((t: any) => {
+          const scUrl = sanitizeHttpUrl(t?.soundcloudUrl, 500);
+          if (!t || typeof t !== 'object' || !scUrl) return null;
+          const art = sanitizeMediaUrl(t.artworkUrl, 500);
+          return {
+            id: sanitizeId(t.id) || `coltrack_${Date.now()}`,
+            title: typeof t.title === 'string' && t.title ? t.title : 'Без назви',
+            artist: typeof t.artist === 'string' && t.artist ? t.artist : 'Невідомий виконавець',
+            soundcloudUrl: scUrl,
+            embedTargetUrl: sanitizeHttpUrl(t.embedTargetUrl, 600) || scUrl,
+            ...(art ? { artworkUrl: art } : {}),
+            addedAt: typeof t.addedAt === 'string' ? t.addedAt : new Date().toISOString(),
+          };
+        })
+        .filter((x): x is RawSong => Boolean(x))
+    : [];
+  const photos = Array.isArray(data.photos)
+    ? data.photos.filter((p): p is string => typeof p === 'string' && p.length > 0)
+    : [];
+  return {
+    id: colId,
+    ...(typeof data.title === 'string' && data.title.trim() ? { title: data.title.trim() } : {}),
+    text: typeof data.text === 'string' ? data.text : '',
+    photos,
+    tracks,
+    createdAt:
+      typeof data.createdAt === 'string' && data.createdAt
+        ? data.createdAt
+        : doc.createTime || new Date().toISOString(),
+    _order: typeof data.order === 'number' ? data.order : 0,
+  };
+}
+
+function cleanSoundCloudTrackForRule(track: any): Record<string, any> | undefined {
+  if (!track || typeof track !== 'object') return undefined;
+  const scUrl = sanitizeHttpUrl(track.soundcloudUrl, 500);
+  const embUrl = sanitizeHttpUrl(track.embedTargetUrl || track.soundcloudUrl, 500);
+  const id = sanitizeId(track.id);
+  if (!id || !scUrl || !embUrl) return undefined;
+  const art = sanitizeMediaUrl(track.artworkUrl, 500);
+  return {
+    id,
+    title: (String(track.title || 'Без назви').trim() || 'Без назви').slice(0, 200),
+    artist: (String(track.artist || 'Невідомий виконавець').trim() || 'Невідомий виконавець').slice(0, 140),
+    soundcloudUrl: scUrl,
+    embedTargetUrl: embUrl,
+    ...(art ? { artworkUrl: art } : {}),
+  };
+}
+
+function cleanProseChaptersForRule(chapters: unknown): ProseChapter[] {
+  if (!Array.isArray(chapters)) return [];
+  return chapters
+    .slice(0, 200)
+    .map((ch: any) => ({
+      id: sanitizeId(ch?.id) || `ch_${Date.now()}`,
+      title: String(ch?.title || '').slice(0, 240),
+      content: String(ch?.content || '').slice(0, 400000),
+      publishedAt: String(ch?.publishedAt || '').slice(0, 120),
+    }));
+}
+
+function siteConfigToFsObj(db: SiteDatabase): Record<string, any> {
+  const safeSocialLinks = (Array.isArray(db.socialLinks) ? db.socialLinks : [])
+    .filter((s) => s && typeof s.platform === 'string')
+    .slice(0, 20)
+    .map((s) => ({
+      platform: s.platform,
+      label: String(s.label || '').slice(0, 80),
+      url: sanitizeHttpUrl(s.url, 500),
+      enabled: Boolean(s.enabled),
+    }));
+
+  const safeInterviews = (Array.isArray(db.interviews) ? db.interviews : [])
+    .filter((item) => item && item.id && item.title)
+    .slice(0, 50)
+    .map((item) => ({
+      id: sanitizeId(item.id) || `int_${Date.now()}`,
+      title: String(item.title).slice(0, 240),
+      outlet: String(item.outlet || '').slice(0, 160),
+      dateLabel: String(item.dateLabel || '').slice(0, 80),
+      ...(typeof item.content === 'string' && item.content ? { content: item.content.slice(0, 50000) } : {}),
+      ...(item.url !== undefined ? { url: sanitizeHttpUrl(item.url, 1000) } : {}),
+    }));
+
+  const safeTags = (Array.isArray(db.proseTags) ? db.proseTags : [])
+    .filter((t) => t && t.id && t.label)
+    .slice(0, 50)
+    .map((t) => ({
+      id: sanitizeId(t.id) || `tag_${Date.now()}`,
+      label: String(t.label).slice(0, 80),
+      color: String(t.color || 'rose').slice(0, 32),
+    }));
+
+  const safeAuthorPhotos = (Array.isArray(db.authorPhotos) ? db.authorPhotos : [])
+    .map((u) => sanitizeMediaUrl(u, 500))
+    .filter(Boolean)
+    .slice(0, 20);
+
+  return {
+    id: 'main',
+    heroLeadText: String(db.heroLeadText || '').slice(0, 2000),
+    authorAboutText: String(db.authorAboutText || '').slice(0, 10000),
+    authorPhotoUrl: sanitizeMediaUrl(db.authorPhotoUrl, 500),
+    authorPhotos: safeAuthorPhotos,
+    socialLinks: safeSocialLinks,
+    monobankJarUrl: sanitizeHttpUrl(db.monobankJarUrl, 500),
+    monobankModalTitle: String(db.monobankModalTitle || '').slice(0, 120),
+    monobankModalSubtitle: String(db.monobankModalSubtitle || '').slice(0, 300),
+    monobankCardLabel: String(db.monobankCardLabel || '').slice(0, 80),
+    monobankModalText: String(db.monobankModalText || '').slice(0, 1500),
+    monobankEmptyText: String(db.monobankEmptyText || '').slice(0, 1000),
+    contactEmail: String(db.contactEmail || '').slice(0, 254),
+    interviews: safeInterviews,
+    homeActionAboutTitle: String(db.homeActionAboutTitle || 'Про мене').slice(0, 120),
+    homeActionContactTitle: String(db.homeActionContactTitle || 'Зв’язок').slice(0, 120),
+    homeActionMonobankTitle: String(db.homeActionMonobankTitle || 'Підтримати').slice(0, 120),
+    homeActionInterviewsTitle: String(db.homeActionInterviewsTitle || 'Розмови').slice(0, 120),
+    ...(db.homeRepeaters ? { homeRepeaters: db.homeRepeaters } : {}),
+    proseAuthDiscountPercent: Math.max(0, Math.min(90, Number(db.proseAuthDiscountPercent) || 0)),
+    proseTelegramDiscountPercent: Math.max(0, Math.min(90, Number(db.proseTelegramDiscountPercent) || 0)),
+    telegramChannelId: String(db.telegramChannelId || '').slice(0, 200),
+    storeAuthDiscountPercent: Math.max(0, Math.min(90, Number(db.storeAuthDiscountPercent) || 0)),
+    proseTags: safeTags,
+    songsSynced: true,
+    ...(db.activityResetAt ? { activityResetAt: String(db.activityResetAt).slice(0, 64) } : {}),
+    ...(db.chatClearedAt ? { chatClearedAt: String(db.chatClearedAt).slice(0, 64) } : {}),
+  };
+}
+
+function applySiteConfigFromFsData(db: SiteDatabase, data: Record<string, any>): void {
+  if (typeof data.heroLeadText === 'string') db.heroLeadText = data.heroLeadText;
+  if (typeof data.authorAboutText === 'string') db.authorAboutText = data.authorAboutText;
+  if (typeof data.authorPhotoUrl === 'string' && data.authorPhotoUrl) db.authorPhotoUrl = data.authorPhotoUrl;
+  if (Array.isArray(data.authorPhotos) && data.authorPhotos.length > 0) db.authorPhotos = data.authorPhotos;
+  if (Array.isArray(data.socialLinks) && data.socialLinks.length > 0) db.socialLinks = data.socialLinks;
+  if (typeof data.monobankJarUrl === 'string') db.monobankJarUrl = data.monobankJarUrl;
+  if (typeof data.monobankModalTitle === 'string') db.monobankModalTitle = data.monobankModalTitle;
+  if (typeof data.monobankModalSubtitle === 'string') db.monobankModalSubtitle = data.monobankModalSubtitle;
+  if (typeof data.monobankCardLabel === 'string') db.monobankCardLabel = data.monobankCardLabel;
+  if (typeof data.monobankModalText === 'string') db.monobankModalText = data.monobankModalText;
+  if (typeof data.monobankEmptyText === 'string') db.monobankEmptyText = data.monobankEmptyText;
+  if (typeof data.contactEmail === 'string' && data.contactEmail) db.contactEmail = data.contactEmail;
+  if (Array.isArray(data.interviews)) db.interviews = data.interviews;
+  if (typeof data.homeActionAboutTitle === 'string') db.homeActionAboutTitle = data.homeActionAboutTitle;
+  if (typeof data.homeActionContactTitle === 'string') db.homeActionContactTitle = data.homeActionContactTitle;
+  if (typeof data.homeActionMonobankTitle === 'string') db.homeActionMonobankTitle = data.homeActionMonobankTitle;
+  if (typeof data.homeActionInterviewsTitle === 'string') db.homeActionInterviewsTitle = data.homeActionInterviewsTitle;
+  if (data.homeRepeaters && typeof data.homeRepeaters === 'object') db.homeRepeaters = data.homeRepeaters;
+  if (typeof data.proseAuthDiscountPercent === 'number') db.proseAuthDiscountPercent = data.proseAuthDiscountPercent;
+  if (typeof data.proseTelegramDiscountPercent === 'number') {
+    db.proseTelegramDiscountPercent = data.proseTelegramDiscountPercent;
+  }
+  if (typeof data.telegramChannelId === 'string') db.telegramChannelId = data.telegramChannelId;
+  if (typeof data.storeAuthDiscountPercent === 'number') db.storeAuthDiscountPercent = data.storeAuthDiscountPercent;
+  if (Array.isArray(data.proseTags)) db.proseTags = data.proseTags;
+  if (typeof data.activityResetAt === 'string' && data.activityResetAt) {
+    db.activityResetAt = maxIsoTimestamp(db.activityResetAt, data.activityResetAt) || data.activityResetAt;
+  }
+  if (typeof data.chatClearedAt === 'string' && data.chatClearedAt) {
+    db.chatClearedAt = maxIsoTimestamp(db.chatClearedAt, data.chatClearedAt) || data.chatClearedAt;
   }
 }
 
-function pruneDbByResetTimestamps(_db: any): boolean {
+// ============================================================================
+// Public Catalog Hydration & Safe Songs Supplement
+// ============================================================================
+
+async function fetchAndApplySongsCollectionsFromFirestore(
+  db: SiteDatabase,
+  token?: string | null
+): Promise<{ ok: boolean; hadSongsData: boolean }> {
+  const [songsRes, colsRes, songLikesRes] = await Promise.all([
+    fetchFsList('songs', token),
+    fetchFsList('songCollections', token),
+    fetchFsList('songLikes', token),
+  ]);
+
+  if (!songsRes.ok && !colsRes.ok) {
+    return { ok: false, hadSongsData: false };
+  }
+
+  let hadSongsData = false;
+
+  if (songsRes.ok && songsRes.docs.length > 0) {
+    const parsed = songsRes.docs
+      .map((doc) => ({
+        song: songFromFsDoc(doc),
+        order: typeof doc.fields?.order?.integerValue === 'string'
+          ? Number(doc.fields.order.integerValue)
+          : typeof doc.fields?.order?.doubleValue === 'number'
+            ? doc.fields.order.doubleValue
+            : 0,
+      }))
+      .filter((item): item is { song: RawSong; order: number } => Boolean(item.song))
+      .sort((a, b) => a.order - b.order)
+      .map((item) => item.song);
+    if (parsed.length > 0) {
+      db.songs = parsed;
+      hadSongsData = true;
+    }
+  }
+
+  if (colsRes.ok && colsRes.docs.length > 0) {
+    const parsedCols = colsRes.docs
+      .map(songCollectionFromFsDoc)
+      .filter((x): x is RawSongCollection & { _order: number } => Boolean(x))
+      .sort((a, b) => a._order - b._order)
+      .map(({ _order, ...rest }) => rest);
+    if (parsedCols.length > 0) {
+      db.songCollections = parsedCols;
+      hadSongsData = true;
+    }
+  }
+
+  if (songLikesRes.ok && songLikesRes.docs.length > 0) {
+    if (!db.songLikes || typeof db.songLikes !== 'object' || Array.isArray(db.songLikes)) {
+      db.songLikes = {};
+    }
+    for (const doc of songLikesRes.docs) {
+      const { id, data } = fromFsDocument(doc);
+      const songId = sanitizeId(typeof data.songId === 'string' && data.songId ? data.songId : id);
+      if (!songId || !Array.isArray(data.likedUids)) continue;
+      const uids = Array.from(
+        new Set(
+          (data.likedUids as unknown[])
+            .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+            .map((u) => u.trim())
+        )
+      );
+      if (uids.length > 0) {
+        const merged = Array.from(new Set([...(db.songLikes[songId] || []), ...uids]));
+        db.songLikes[songId] = merged;
+      }
+    }
+  }
+
+  return { ok: true, hadSongsData };
+}
+
+export async function hydrateSongsSliceIfEmptyFromFirestore(
+  db: SiteDatabase,
+  serverTokenOverride?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  if ((db.songs?.length ?? 0) > 0 || (db.songCollections?.length ?? 0) > 0) {
+    return false;
+  }
+  const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
+  const res = await fetchAndApplySongsCollectionsFromFirestore(db, auth?.token);
+  if (res.hadSongsData) {
+    reconcileSongLikesFromAccounts(db);
+    cloudSyncState.hydratedSlices.add('songs');
+    return true;
+  }
   return false;
+}
+
+export async function hydratePublicCatalogFromFirestore(
+  db: SiteDatabase,
+  serverTokenOverride?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  if (pendingPublicCatalogHydration) return pendingPublicCatalogHydration;
+
+  pendingPublicCatalogHydration = (async () => {
+    const urls = getBaseUrls();
+    if (!urls) return false;
+
+    const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
+    const token = auth?.token || null;
+
+    try {
+      const configResp = await fetchFsGet('siteConfig/main', token);
+      if (configResp.status === 200 && configResp.doc) {
+        cloudSyncState.cloudConfigExists = true;
+        cloudSyncState.cloudConfigVerification = 'verified_exists';
+        const { data } = fromFsDocument(configResp.doc);
+        applySiteConfigFromFsData(db, data);
+      } else if (configResp.status === 404) {
+        cloudSyncState.cloudConfigExists = false;
+        cloudSyncState.cloudConfigVerification = 'verified_absent';
+      } else {
+        cloudSyncState.cloudConfigVerification = 'error';
+        cloudSyncState.lastSyncError = `Failed to verify siteConfig/main (HTTP ${configResp.status})`;
+        return false;
+      }
+
+      const [poemsRes, proseRes, blogRes, productsRes, weeklyRes, songsHydrateRes] =
+        await Promise.all([
+          fetchFsList('poems', token),
+          fetchFsList('prose', token),
+          fetchFsList('blogPosts', token),
+          fetchFsList('products', token),
+          fetchFsList('weeklyHighlights', token),
+          fetchAndApplySongsCollectionsFromFirestore(db, token),
+        ]);
+
+      if (poemsRes.ok && poemsRes.docs.length > 0) {
+        const parsedPoems = poemsRes.docs
+          .map((doc) => {
+            const { id, data } = fromFsDocument(doc);
+            const poemId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+            if (!poemId) return null;
+            return {
+              order: typeof data.order === 'number' ? data.order : 0,
+              poem: {
+                id: poemId,
+                title: String(data.title || ''),
+                cycle: String(data.cycle || ''),
+                year: typeof data.year === 'number' ? data.year : new Date().getFullYear(),
+                excerpt: String(data.excerpt || ''),
+                content: String(data.content || ''),
+                ...(typeof data.note === 'string' && data.note ? { note: data.note } : {}),
+                ...(typeof data.fontSize === 'string' ? { fontSize: data.fontSize as any } : {}),
+                ...(typeof data.textAlign === 'string' ? { textAlign: data.textAlign as any } : {}),
+                ...(typeof data.lineSpacing === 'string' ? { lineSpacing: data.lineSpacing as any } : {}),
+                ...(typeof data.textColor === 'string' ? { textColor: data.textColor } : {}),
+                ...(typeof data.backgroundColor === 'string' ? { backgroundColor: data.backgroundColor } : {}),
+                ...(typeof data.imageUrl === 'string' && data.imageUrl ? { imageUrl: data.imageUrl } : {}),
+                ...(data.imagePalette && typeof data.imagePalette === 'object' ? { imagePalette: data.imagePalette } : {}),
+                ...(data.soundcloudTrack && typeof data.soundcloudTrack === 'object'
+                  ? { soundcloudTrack: data.soundcloudTrack }
+                  : {}),
+                ...(Array.isArray(data.soundcloudTracks) ? { soundcloudTracks: data.soundcloudTracks } : {}),
+                ...(typeof data.isCommunity === 'boolean' ? { isCommunity: data.isCommunity } : {}),
+                ...(typeof data.authorUid === 'string' && data.authorUid ? { authorUid: data.authorUid } : {}),
+                ...(typeof data.authorName === 'string' && data.authorName ? { authorName: data.authorName } : {}),
+                ...(typeof data.authorPhotoUrl === 'string' && data.authorPhotoUrl
+                  ? { authorPhotoUrl: data.authorPhotoUrl }
+                  : {}),
+                ...(typeof data.submissionId === 'string' && data.submissionId
+                  ? { submissionId: data.submissionId }
+                  : {}),
+                ...(typeof data.workStatus === 'string' ? { workStatus: data.workStatus as any } : {}),
+              },
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+          .sort((a, b) => a.order - b.order)
+          .map((item) => item.poem);
+        if (parsedPoems.length > 0) {
+          db.poems = parsedPoems;
+        }
+      }
+
+      if (proseRes.ok && proseRes.docs.length > 0) {
+        const prevProseMap = new Map<string, RawProseWork>(
+          (db.prose || []).map((p) => [p.id, p])
+        );
+        const parsedProse = proseRes.docs
+          .map((doc) => {
+            const { id, data } = fromFsDocument(doc);
+            const proseId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+            if (!proseId) return null;
+            const prev = prevProseMap.get(proseId);
+            const remoteContent = typeof data.content === 'string' ? data.content : '';
+            const remoteChapters = Array.isArray(data.chapters) ? data.chapters : [];
+            return {
+              order: typeof data.order === 'number' ? data.order : 0,
+              work: {
+                id: proseId,
+                title: String(data.title || ''),
+                genre: String(data.genre || ''),
+                pages: typeof data.pages === 'number' ? data.pages : 1,
+                publishedAt: String(data.publishedAt || ''),
+                slogan: String(data.slogan || ''),
+                excerpt: String(data.excerpt || ''),
+                content: remoteContent || prev?.content || '',
+                chapters: remoteChapters.length > 0 ? remoteChapters : (prev?.chapters || []),
+                tagIds: Array.isArray(data.tagIds) ? data.tagIds : [],
+                ...(typeof data.status === 'string' ? { status: data.status as any } : {}),
+                ...(typeof data.accessMode === 'string' ? { accessMode: data.accessMode as any } : {}),
+                requiresAuth: Boolean(data.requiresAuth),
+                isPaid: Boolean(data.isPaid),
+                priceUah: typeof data.priceUah === 'number' ? data.priceUah : 0,
+                moodboardUrls: Array.isArray(data.moodboardUrls) ? data.moodboardUrls : [],
+                ...(prev?.pdfStorageKey ? { pdfStorageKey: prev.pdfStorageKey } : {}),
+                ...(prev?.pdfFileName ? { pdfFileName: prev.pdfFileName } : {}),
+                ...(prev?.pdfFileSize ? { pdfFileSize: prev.pdfFileSize } : {}),
+                ...(typeof data.isCommunity === 'boolean' ? { isCommunity: data.isCommunity } : {}),
+                ...(typeof data.authorUid === 'string' && data.authorUid ? { authorUid: data.authorUid } : {}),
+                ...(typeof data.authorName === 'string' && data.authorName ? { authorName: data.authorName } : {}),
+                ...(typeof data.authorPhotoUrl === 'string' && data.authorPhotoUrl
+                  ? { authorPhotoUrl: data.authorPhotoUrl }
+                  : {}),
+                ...(typeof data.submissionId === 'string' && data.submissionId
+                  ? { submissionId: data.submissionId }
+                  : {}),
+              } as RawProseWork,
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+          .sort((a, b) => a.order - b.order)
+          .map((item) => item.work);
+        if (parsedProse.length > 0) {
+          db.prose = parsedProse;
+        }
+      }
+
+      if (blogRes.ok && blogRes.docs.length > 0) {
+        const parsedBlog = blogRes.docs
+          .map((doc) => {
+            const { id, data } = fromFsDocument(doc);
+            const postId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+            if (!postId) return null;
+            return {
+              order: typeof data.order === 'number' ? data.order : 0,
+              post: {
+                id: postId,
+                title: String(data.title || ''),
+                category: String(data.category || ''),
+                publishedAt: String(data.publishedAt || ''),
+                readingMinutes: typeof data.readingMinutes === 'number' ? data.readingMinutes : 1,
+                coverImage: typeof data.coverImage === 'string' ? data.coverImage : '',
+                excerpt: String(data.excerpt || ''),
+                content: String(data.content || ''),
+              },
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+          .sort((a, b) => a.order - b.order)
+          .map((item) => item.post);
+        if (parsedBlog.length > 0) {
+          db.blog = parsedBlog;
+        }
+      }
+
+      if (productsRes.ok && productsRes.docs.length > 0) {
+        const prevProdMap = new Map<string, RawStoreProduct>(
+          (db.products || []).map((p) => [p.id, p])
+        );
+        const parsedProds = productsRes.docs
+          .map((doc) => {
+            const { id, data } = fromFsDocument(doc);
+            const prodId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+            if (!prodId) return null;
+            const prev = prevProdMap.get(prodId);
+            return {
+              order: typeof data.order === 'number' ? data.order : 0,
+              product: {
+                id: prodId,
+                type: (typeof data.type === 'string' ? data.type : 'book') as any,
+                title: String(data.title || ''),
+                subtitle: String(data.subtitle || ''),
+                priceUah: typeof data.priceUah === 'number' ? data.priceUah : 0,
+                discountPercent: typeof data.discountPercent === 'number' ? data.discountPercent : 0,
+                promoActive: Boolean(data.promoActive),
+                promoLabel: String(data.promoLabel || ''),
+                coverImage: String(data.coverImage || ''),
+                description: String(data.description || ''),
+                sampleExcerpt: String(data.sampleExcerpt || ''),
+                formats: String(data.formats || ''),
+                pages: typeof data.pages === 'number' ? data.pages : 0,
+                year: typeof data.year === 'number' ? data.year : 0,
+                binding: String(data.binding || ''),
+                dimensions: String(data.dimensions || ''),
+                material: String(data.material || ''),
+                progressLabel: String(data.progressLabel || ''),
+                wordCount: typeof data.wordCount === 'number' ? data.wordCount : 0,
+                lastUpdated: String(data.lastUpdated || ''),
+                ...(prev?.gdocGuestUrl ? { gdocGuestUrl: prev.gdocGuestUrl } : {}),
+                ...(prev?.ebookFullText ? { ebookFullText: prev.ebookFullText } : {}),
+                ...(prev?.ebookFileName ? { ebookFileName: prev.ebookFileName } : {}),
+                ...(prev?.ebookMimeType ? { ebookMimeType: prev.ebookMimeType } : {}),
+                ...(prev?.ebookFileSize ? { ebookFileSize: prev.ebookFileSize } : {}),
+                ...(prev?.ebookStorageKey ? { ebookStorageKey: prev.ebookStorageKey } : {}),
+              } as RawStoreProduct,
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+          .sort((a, b) => a.order - b.order)
+          .map((item) => item.product);
+        if (parsedProds.length > 0) {
+          db.products = parsedProds;
+        }
+      }
+
+      if (weeklyRes.ok && weeklyRes.docs.length > 0) {
+        const weeklyPoems: any[] = [];
+        const weeklyProse: any[] = [];
+        for (const doc of weeklyRes.docs) {
+          const { id, data } = fromFsDocument(doc);
+          const item = { ...data, id: sanitizeId(data.id || id) };
+          if (data.targetType === 'poem') {
+            weeklyPoems.push(item);
+          } else if (data.targetType === 'prose') {
+            weeklyProse.push(item);
+          }
+        }
+        if (weeklyPoems.length > 0) db.weeklyPoems = weeklyPoems;
+        if (weeklyProse.length > 0) db.weeklyProse = weeklyProse;
+      }
+
+      if (songsHydrateRes.hadSongsData) {
+        reconcileSongLikesFromAccounts(db);
+      }
+
+      pruneDbByResetTimestamps(db);
+      cloudSyncState.publicHydrated = true;
+      cloudSyncState.hydratedSlices.add('public');
+      return true;
+    } catch (err) {
+      logFirestoreError('hydratePublicCatalogFromFirestore', err);
+      cloudSyncState.cloudConfigVerification = 'error';
+      cloudSyncState.lastSyncError = err instanceof Error ? err.message : String(err);
+      return false;
+    } finally {
+      pendingPublicCatalogHydration = null;
+    }
+  })();
+
+  return pendingPublicCatalogHydration;
+}
+
+// ============================================================================
+// Full Database Sync & Debounced Queue
+// ============================================================================
+
+async function syncCollectionDiff(params: {
+  collection: string;
+  entries: Array<{ id: string; fields: Record<string, any> }>;
+  docRoot: string;
+  writes: any[];
+  token: string;
+  deleteRemoved?: boolean;
+}): Promise<void> {
+  const desiredMap = new Map<string, Record<string, any>>();
+  for (const e of params.entries) {
+    if (e.id) desiredMap.set(e.id, e.fields);
+  }
+
+  for (const [id, fieldsObj] of desiredMap.entries()) {
+    params.writes.push(
+      buildUpdateWithServerUpdatedAt(`${params.docRoot}/${params.collection}/${id}`, fieldsObj)
+    );
+  }
+
+  if (params.deleteRemoved) {
+    const existing = await fetchFsList(params.collection, params.token);
+    if (existing.ok) {
+      for (const doc of existing.docs) {
+        const { id } = fromFsDocument(doc);
+        if (id && !desiredMap.has(id)) {
+          params.writes.push({ delete: `${params.docRoot}/${params.collection}/${id}` });
+        }
+      }
+    }
+  }
+}
+
+export async function syncDatabaseToFirestore(
+  db: SiteDatabase,
+  idToken: string,
+  _adminUid?: string,
+  slices?: string[]
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const urls = getBaseUrls();
+  if (!urls) return false;
+
+  const auth = await resolveServerOnlyAuthToken(idToken);
+  if (!auth) {
+    cloudSyncState.lastSyncOk = false;
+    cloudSyncState.lastSyncError = 'Missing Firestore auth token for sync';
+    return false;
+  }
+
+  if (cloudSyncState.cloudConfigVerification === 'error') {
+    cloudSyncState.lastSyncOk = false;
+    cloudSyncState.lastSyncError =
+      cloudSyncState.lastSyncError || 'Refusing Firestore sync while remote state verification failed';
+    return false;
+  }
+
+  // Probe siteConfig/main before writing to verify remote state (anti-wipe check)
+  if (cloudSyncState.cloudConfigVerification === 'unknown') {
+    const probe = await fetchFsGet('siteConfig/main', auth.token);
+    if (probe.status === 200) {
+      cloudSyncState.cloudConfigExists = true;
+      cloudSyncState.cloudConfigVerification = 'verified_exists';
+    } else if (probe.status === 404) {
+      cloudSyncState.cloudConfigExists = false;
+      cloudSyncState.cloudConfigVerification = 'verified_absent';
+    } else {
+      cloudSyncState.cloudConfigVerification = 'error';
+      cloudSyncState.lastSyncOk = false;
+      cloudSyncState.lastSyncError = `Remote verification probe failed (HTTP ${probe.status})`;
+      return false;
+    }
+  }
+
+  const syncAll = !slices || slices.length === 0 || cloudSyncState.cloudConfigVerification === 'verified_absent';
+  const sliceSet = new Set(slices || []);
+  const writes: any[] = [];
+
+  try {
+    if (syncAll || sliceSet.has('meta') || sliceSet.has('songs') || !cloudSyncState.cloudConfigExists) {
+      writes.push(
+        buildUpdateWithServerUpdatedAt(`${urls.docRoot}/siteConfig/main`, siteConfigToFsObj(db))
+      );
+    }
+
+    if (syncAll || sliceSet.has('songs')) {
+      const songEntries = (db.songs || [])
+        .map((song, idx) => {
+          const obj = songToFsObj(song, idx);
+          return obj ? { id: obj.id, fields: obj } : null;
+        })
+        .filter((x): x is { id: string; fields: Record<string, any> } => Boolean(x));
+      await syncCollectionDiff({
+        collection: 'songs',
+        entries: songEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+
+      const colEntries = (db.songCollections || [])
+        .map((col, idx) => {
+          const obj = songCollectionToFsObj(col, idx);
+          return obj ? { id: obj.id, fields: obj } : null;
+        })
+        .filter((x): x is { id: string; fields: Record<string, any> } => Boolean(x));
+      await syncCollectionDiff({
+        collection: 'songCollections',
+        entries: colEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+
+      const songLikeEntries: Array<{ id: string; fields: Record<string, any> }> = [];
+      for (const [rawId, uids] of Object.entries(db.songLikes || {})) {
+        const sId = sanitizeId(rawId);
+        if (!sId || !Array.isArray(uids) || uids.length === 0) continue;
+        const cleanUids = Array.from(new Set(uids.map((u) => sanitizeId(u)).filter(Boolean))).slice(0, 20000);
+        if (cleanUids.length === 0) continue;
+        songLikeEntries.push({
+          id: sId,
+          fields: { id: sId, songId: sId, likedUids: cleanUids },
+        });
+      }
+      await syncCollectionDiff({
+        collection: 'songLikes',
+        entries: songLikeEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+    }
+
+    if (syncAll || sliceSet.has('poems')) {
+      const poemEntries = (db.poems || [])
+        .map((poem, idx): { id: string; fields: Record<string, any> } | null => {
+          const id = sanitizeId(poem.id);
+          if (!id || !poem.title) return null;
+          const scTrack = cleanSoundCloudTrackForRule(poem.soundcloudTrack);
+          const scTracks = Array.isArray(poem.soundcloudTracks)
+            ? poem.soundcloudTracks.map(cleanSoundCloudTrackForRule).filter(Boolean).slice(0, 10)
+            : undefined;
+          return {
+            id,
+            fields: {
+              id,
+              title: String(poem.title).slice(0, 200),
+              cycle: String(poem.cycle || '').slice(0, 160),
+              year: Math.max(1900, Math.min(2200, Math.round(Number(poem.year) || 2026))),
+              excerpt: String(poem.excerpt || '').slice(0, 1000),
+              content: String(poem.content || '').slice(0, 50000),
+              note: String(poem.note || '').slice(0, 1000),
+              ...(poem.fontSize ? { fontSize: String(poem.fontSize).slice(0, 10) } : {}),
+              ...(poem.textAlign ? { textAlign: String(poem.textAlign).slice(0, 10) } : {}),
+              ...(poem.lineSpacing ? { lineSpacing: String(poem.lineSpacing).slice(0, 10) } : {}),
+              ...(poem.textColor ? { textColor: String(poem.textColor).slice(0, 32) } : {}),
+              ...(poem.backgroundColor ? { backgroundColor: String(poem.backgroundColor).slice(0, 32) } : {}),
+              ...(poem.imageUrl ? { imageUrl: sanitizeMediaUrl(poem.imageUrl, 1000) } : {}),
+              ...(poem.imagePalette ? { imagePalette: poem.imagePalette } : {}),
+              ...(scTrack ? { soundcloudTrack: scTrack } : {}),
+              ...(scTracks && scTracks.length > 0 ? { soundcloudTracks: scTracks } : {}),
+              ...(typeof poem.isCommunity === 'boolean' ? { isCommunity: poem.isCommunity } : {}),
+              ...(poem.authorUid && sanitizeId(poem.authorUid) ? { authorUid: sanitizeId(poem.authorUid) } : {}),
+              ...(poem.authorName ? { authorName: String(poem.authorName).slice(0, 80) } : {}),
+              ...(poem.authorPhotoUrl && sanitizeMediaUrl(poem.authorPhotoUrl, 500)
+                ? { authorPhotoUrl: sanitizeMediaUrl(poem.authorPhotoUrl, 500) }
+                : {}),
+              ...(poem.submissionId && sanitizeId(poem.submissionId)
+                ? { submissionId: sanitizeId(poem.submissionId) }
+                : {}),
+              ...(poem.workStatus ? { workStatus: poem.workStatus } : {}),
+              order: Math.max(0, Math.min(100000, idx)),
+            },
+          };
+        })
+        .filter((x): x is { id: string; fields: Record<string, any> } => Boolean(x));
+
+      await syncCollectionDiff({
+        collection: 'poems',
+        entries: poemEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+    }
+
+    if (syncAll || sliceSet.has('prose')) {
+      const proseEntries: Array<{ id: string; fields: Record<string, any> }> = [];
+      const privateEntries: Array<{ id: string; fields: Record<string, any> }> = [];
+
+      (db.prose || []).forEach((work, idx) => {
+        const id = sanitizeId(work.id);
+        if (!id || !work.title) return;
+        const accessMode =
+          work.accessMode === 'paid' || (work.isPaid && Number(work.priceUah || 0) > 0)
+            ? 'paid'
+            : work.accessMode === 'authorized' || work.requiresAuth
+              ? 'authorized'
+              : 'public';
+        const isPublic = accessMode === 'public';
+        const fullContent = String(work.content || '').slice(0, 400000);
+        const fullChapters = cleanProseChaptersForRule(work.chapters);
+        const safeMood = (Array.isArray(work.moodboardUrls) ? work.moodboardUrls : [])
+          .map((u) => sanitizeMediaUrl(u, 1000))
+          .filter(Boolean)
+          .slice(0, 20);
+
+        proseEntries.push({
+          id,
+          fields: {
+            id,
+            title: String(work.title).slice(0, 240),
+            genre: String(work.genre || '').slice(0, 120),
+            pages: Math.max(1, Math.min(50000, Math.round(Number(work.pages) || 1))),
+            publishedAt: String(work.publishedAt || '').slice(0, 120),
+            slogan: String(work.slogan || '').slice(0, 500),
+            excerpt: String(work.excerpt || '').slice(0, 2000),
+            content: isPublic ? fullContent : '',
+            chapters: isPublic ? fullChapters : [],
+            tagIds: (Array.isArray(work.tagIds) ? work.tagIds : [])
+              .map((t) => sanitizeId(t))
+              .filter(Boolean)
+              .slice(0, 30),
+            status: work.status === 'in_progress' ? 'in_progress' : 'completed',
+            accessMode,
+            requiresAuth: accessMode === 'authorized',
+            isPaid: accessMode === 'paid',
+            priceUah: Math.max(0, Math.min(1000000, Number(work.priceUah) || 0)),
+            moodboardUrls: safeMood,
+            ...(typeof work.isCommunity === 'boolean' ? { isCommunity: work.isCommunity } : {}),
+            ...(work.authorUid && sanitizeId(work.authorUid) ? { authorUid: sanitizeId(work.authorUid) } : {}),
+            ...(work.authorName ? { authorName: String(work.authorName).slice(0, 80) } : {}),
+            ...(work.authorPhotoUrl && sanitizeMediaUrl(work.authorPhotoUrl, 500)
+              ? { authorPhotoUrl: sanitizeMediaUrl(work.authorPhotoUrl, 500) }
+              : {}),
+            ...(work.submissionId && sanitizeId(work.submissionId)
+              ? { submissionId: sanitizeId(work.submissionId) }
+              : {}),
+            order: Math.max(0, Math.min(100000, idx)),
+          },
+        });
+
+        if (!isPublic) {
+          privateEntries.push({
+            id,
+            fields: {
+              id,
+              accessMode,
+              content: fullContent,
+              chapters: fullChapters,
+              pdfStorageKey: String(work.pdfStorageKey || '').slice(0, 250),
+              pdfFileName: String(work.pdfFileName || '').slice(0, 250),
+              pdfFileSize: Math.max(0, Math.min(200000000, Math.round(Number(work.pdfFileSize) || 0))),
+            },
+          });
+        }
+      });
+
+      await syncCollectionDiff({
+        collection: 'prose',
+        entries: proseEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+      await syncCollectionDiff({
+        collection: 'prosePrivate',
+        entries: privateEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+    }
+
+    if (syncAll || sliceSet.has('blog')) {
+      const blogEntries = (db.blog || [])
+        .map((post, idx): { id: string; fields: Record<string, any> } | null => {
+          const id = sanitizeId(post.id);
+          if (!id || !post.title) return null;
+          return {
+            id,
+            fields: {
+              id,
+              title: String(post.title).slice(0, 240),
+              category: String(post.category || '').slice(0, 120),
+              publishedAt: String(post.publishedAt || '').slice(0, 120),
+              readingMinutes: Math.max(1, Math.min(500, Math.round(Number(post.readingMinutes) || 1))),
+              coverImage: sanitizeMediaUrl(post.coverImage, 1000),
+              excerpt: String(post.excerpt || '').slice(0, 2000),
+              content: String(post.content || '').slice(0, 200000),
+              order: Math.max(0, Math.min(100000, idx)),
+            },
+          };
+        })
+        .filter((x): x is { id: string; fields: Record<string, any> } => Boolean(x));
+
+      await syncCollectionDiff({
+        collection: 'blogPosts',
+        entries: blogEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+    }
+
+    if (syncAll || sliceSet.has('products')) {
+      const validTypes = new Set(['paper_book', 'ebook', 'wip_gdoc', 'poem_frame', 'painting']);
+      const prodEntries: Array<{ id: string; fields: Record<string, any> }> = [];
+      const secretEntries: Array<{ id: string; fields: Record<string, any> }> = [];
+
+      (db.products || []).forEach((prod, idx) => {
+        const id = sanitizeId(prod.id);
+        if (!id || !prod.title) return;
+        const pType = validTypes.has(prod.type) ? prod.type : 'paper_book';
+        prodEntries.push({
+          id,
+          fields: {
+            id,
+            type: pType,
+            title: String(prod.title).slice(0, 240),
+            subtitle: String(prod.subtitle || '').slice(0, 300),
+            priceUah: Math.max(0, Math.min(1000000, Number(prod.priceUah) || 0)),
+            discountPercent: Math.max(0, Math.min(90, Number(prod.discountPercent) || 0)),
+            promoActive: Boolean(prod.promoActive),
+            promoLabel: String(prod.promoLabel || '').slice(0, 120),
+            coverImage: sanitizeMediaUrl(prod.coverImage, 1000),
+            description: String(prod.description || '').slice(0, 10000),
+            sampleExcerpt: String(prod.sampleExcerpt || '').slice(0, 10000),
+            formats: String(prod.formats || '').slice(0, 200),
+            pages: Math.max(0, Math.min(50000, Math.round(Number(prod.pages) || 0))),
+            year: Math.max(0, Math.min(2200, Math.round(Number(prod.year) || 0))),
+            binding: String(prod.binding || '').slice(0, 200),
+            dimensions: String(prod.dimensions || '').slice(0, 200),
+            material: String(prod.material || '').slice(0, 200),
+            progressLabel: String(prod.progressLabel || '').slice(0, 200),
+            wordCount: Math.max(0, Math.min(5000000, Math.round(Number(prod.wordCount) || 0))),
+            lastUpdated: String(prod.lastUpdated || '').slice(0, 120),
+            order: Math.max(0, Math.min(100000, idx)),
+          },
+        });
+
+        secretEntries.push({
+          id,
+          fields: {
+            id,
+            gdocGuestUrl: sanitizeHttpUrl(prod.gdocGuestUrl, 1000),
+            ebookFullText: String(prod.ebookFullText || '').slice(0, 400000),
+            ebookFileName: String(prod.ebookFileName || '').slice(0, 250),
+            ebookMimeType: String(prod.ebookMimeType || '').slice(0, 150),
+            ebookFileSize: Math.max(0, Math.min(200000000, Math.round(Number(prod.ebookFileSize) || 0))),
+            ...(prod.ebookStorageKey ? { ebookStorageKey: String(prod.ebookStorageKey).slice(0, 250) } : {}),
+          },
+        });
+      });
+
+      await syncCollectionDiff({
+        collection: 'products',
+        entries: prodEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+      await syncCollectionDiff({
+        collection: 'productSecrets',
+        entries: secretEntries,
+        docRoot: urls.docRoot,
+        writes,
+        token: auth.token,
+        deleteRemoved: true,
+      });
+    }
+
+    if (syncAll || sliceSet.has('poems') || sliceSet.has('prose')) {
+      const weeklyEntries: Array<{ id: string; fields: Record<string, any> }> = [];
+      for (const w of db.weeklyPoems || []) {
+        const id = sanitizeId(w?.id);
+        if (!id || !w.title || !w.weekKey) continue;
+        weeklyEntries.push({
+          id,
+          fields: {
+            ...w,
+            id,
+            targetType: 'poem',
+            authorName: String(w.authorName || 'Андрій Даньків').slice(0, 80),
+            title: String(w.title).slice(0, 240),
+            content: String(w.content || '').slice(0, 400000),
+            ratingAverage: Number(w.ratingAverage) || 0,
+            ratingCount: Math.max(0, Math.round(Number(w.ratingCount) || 0)),
+          },
+        });
+      }
+      for (const w of db.weeklyProse || []) {
+        const id = sanitizeId(w?.id);
+        if (!id || !w.title || !w.weekKey) continue;
+        weeklyEntries.push({
+          id,
+          fields: {
+            ...w,
+            id,
+            targetType: 'prose',
+            authorName: String(w.authorName || 'Андрій Даньків').slice(0, 80),
+            title: String(w.title).slice(0, 240),
+            content: String(w.content || '').slice(0, 400000),
+            ratingAverage: Number(w.ratingAverage) || 0,
+            ratingCount: Math.max(0, Math.round(Number(w.ratingCount) || 0)),
+          },
+        });
+      }
+      if (weeklyEntries.length > 0) {
+        await syncCollectionDiff({
+          collection: 'weeklyHighlights',
+          entries: weeklyEntries,
+          docRoot: urls.docRoot,
+          writes,
+          token: auth.token,
+          deleteRemoved: false,
+        });
+      }
+    }
+
+    if (writes.length === 0) {
+      cloudSyncState.lastSyncAt = new Date().toISOString();
+      cloudSyncState.lastSyncOk = true;
+      cloudSyncState.lastSyncError = null;
+      return true;
+    }
+
+    const commitRes = await commitWritesDetailed(writes, auth.token);
+    if (!commitRes.ok) {
+      cloudSyncState.lastSyncAt = new Date().toISOString();
+      cloudSyncState.lastSyncOk = false;
+      cloudSyncState.lastSyncError = `Commit failed (${commitRes.status})${commitRes.errorText ? `: ${commitRes.errorText}` : ''}`;
+      return false;
+    }
+
+    cloudSyncState.cloudConfigExists = true;
+    cloudSyncState.cloudConfigVerification = 'verified_exists';
+    cloudSyncState.lastSyncAt = new Date().toISOString();
+    cloudSyncState.lastSyncOk = true;
+    cloudSyncState.lastSyncError = null;
+    return true;
+  } catch (err) {
+    cloudSyncState.lastSyncAt = new Date().toISOString();
+    cloudSyncState.lastSyncOk = false;
+    cloudSyncState.lastSyncError = err instanceof Error ? err.message : String(err);
+    logFirestoreError('syncDatabaseToFirestore', err);
+    return false;
+  }
+}
+
+export function queueDatabaseSyncToFirestore(
+  db: SiteDatabase,
+  idToken: string,
+  adminUid: string,
+  slices?: string[],
+  options?: { flushImmediate?: boolean }
+): void {
+  if (!isFirestorePersistenceActive() || !idToken) return;
+
+  const mergedSlices =
+    pendingQueuedPayload?.slices && slices
+      ? Array.from(new Set([...pendingQueuedPayload.slices, ...slices]))
+      : slices;
+
+  pendingQueuedPayload = {
+    db,
+    idToken,
+    adminUid,
+    slices: mergedSlices,
+  };
+
+  if (options?.flushImmediate) {
+    void flushQueuedFirestoreSync(4500);
+    return;
+  }
+
+  if (pendingQueuedTimer) return;
+  pendingQueuedTimer = setTimeout(() => {
+    pendingQueuedTimer = null;
+    void flushQueuedFirestoreSync(4500);
+  }, 800);
+  pendingQueuedTimer.unref();
+}
+
+export async function flushQueuedFirestoreSync(timeoutMs = 4500): Promise<boolean> {
+  if (pendingQueuedTimer) {
+    clearTimeout(pendingQueuedTimer);
+    pendingQueuedTimer = null;
+  }
+
+  if (!pendingQueuedPayload && !activeSyncPromise) {
+    return true;
+  }
+
+  const runLoop = async (): Promise<boolean> => {
+    syncInProgress = true;
+    let lastOk = true;
+    try {
+      while (pendingQueuedPayload) {
+        const next = pendingQueuedPayload;
+        pendingQueuedPayload = null;
+        lastOk = await syncDatabaseToFirestore(next.db, next.idToken, next.adminUid, next.slices);
+      }
+      return lastOk;
+    } finally {
+      syncInProgress = false;
+      activeSyncPromise = null;
+    }
+  };
+
+  if (!activeSyncPromise) {
+    activeSyncPromise = runLoop();
+  }
+
+  if (!timeoutMs || timeoutMs <= 0) {
+    return activeSyncPromise;
+  }
+
+  return Promise.race([
+    activeSyncPromise,
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+  ]);
+}
+
+// ============================================================================
+// Admin Secrets, Private Prose & Orders Hydration
+// ============================================================================
+
+export async function hydrateAdminSecretsFromFirestore(
+  db: SiteDatabase,
+  tokenOverride?: string,
+  options?: { onTelegramBotToken?: (botToken: string) => void }
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  if (pendingAdminSecretsHydration) return pendingAdminSecretsHydration;
+
+  pendingAdminSecretsHydration = (async () => {
+    const auth = await resolveServerOnlyAuthToken(tokenOverride);
+    if (!auth) return false;
+
+    let changed = false;
+    try {
+      const [prodSecretsRes, prosePrivRes, telegramRes] = await Promise.all([
+        fetchFsList('productSecrets', auth.token),
+        fetchFsList('prosePrivate', auth.token),
+        fetchFsGet('adminSecrets/telegram', auth.token),
+      ]);
+
+      if (prodSecretsRes.ok && prodSecretsRes.docs.length > 0 && Array.isArray(db.products)) {
+        const secretsById = new Map<string, Record<string, any>>();
+        for (const doc of prodSecretsRes.docs) {
+          const { id, data } = fromFsDocument(doc);
+          secretsById.set(sanitizeId(data.id || id), data);
+        }
+        for (const prod of db.products) {
+          const sec = secretsById.get(sanitizeId(prod.id));
+          if (!sec) continue;
+          if (typeof sec.gdocGuestUrl === 'string' && sec.gdocGuestUrl) {
+            prod.gdocGuestUrl = sec.gdocGuestUrl;
+            changed = true;
+          }
+          if (typeof sec.ebookFullText === 'string' && sec.ebookFullText) {
+            prod.ebookFullText = sec.ebookFullText;
+            changed = true;
+          }
+          if (typeof sec.ebookFileName === 'string' && sec.ebookFileName) {
+            prod.ebookFileName = sec.ebookFileName;
+            changed = true;
+          }
+          if (typeof sec.ebookMimeType === 'string' && sec.ebookMimeType) {
+            prod.ebookMimeType = sec.ebookMimeType;
+            changed = true;
+          }
+          if (typeof sec.ebookFileSize === 'number' && sec.ebookFileSize > 0) {
+            prod.ebookFileSize = sec.ebookFileSize;
+            changed = true;
+          }
+          if (typeof sec.ebookStorageKey === 'string' && sec.ebookStorageKey) {
+            prod.ebookStorageKey = sec.ebookStorageKey;
+            changed = true;
+          }
+        }
+      }
+
+      if (prosePrivRes.ok && prosePrivRes.docs.length > 0 && Array.isArray(db.prose)) {
+        const privById = new Map<string, Record<string, any>>();
+        for (const doc of prosePrivRes.docs) {
+          const { id, data } = fromFsDocument(doc);
+          privById.set(sanitizeId(data.id || id), data);
+        }
+        for (const work of db.prose) {
+          const priv = privById.get(sanitizeId(work.id));
+          if (!priv) continue;
+          if (typeof priv.content === 'string' && priv.content) {
+            work.content = priv.content;
+            changed = true;
+          }
+          if (Array.isArray(priv.chapters) && priv.chapters.length > 0) {
+            work.chapters = priv.chapters;
+            changed = true;
+          }
+          if (typeof priv.pdfStorageKey === 'string' && priv.pdfStorageKey) {
+            work.pdfStorageKey = priv.pdfStorageKey;
+            changed = true;
+          }
+          if (typeof priv.pdfFileName === 'string' && priv.pdfFileName) {
+            work.pdfFileName = priv.pdfFileName;
+            changed = true;
+          }
+          if (typeof priv.pdfFileSize === 'number' && priv.pdfFileSize > 0) {
+            work.pdfFileSize = priv.pdfFileSize;
+            changed = true;
+          }
+        }
+      }
+
+      if (telegramRes.ok && telegramRes.doc) {
+        const { data } = fromFsDocument(telegramRes.doc);
+        if (typeof data.telegramBotToken === 'string' && data.telegramBotToken.trim()) {
+          options?.onTelegramBotToken?.(data.telegramBotToken.trim());
+          changed = true;
+        }
+      }
+
+      cloudSyncState.adminSecretsHydrated = true;
+      return changed;
+    } catch (err) {
+      logFirestoreError('hydrateAdminSecretsFromFirestore', err);
+      return false;
+    } finally {
+      pendingAdminSecretsHydration = null;
+    }
+  })();
+
+  return pendingAdminSecretsHydration;
+}
+
+export async function syncAdminTelegramTokenToFirestore(
+  botToken: string,
+  adminToken?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const urls = getBaseUrls();
+  if (!urls) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+
+  const res = await commitWritesDetailed(
+    [
+      buildUpdateWithServerUpdatedAt(`${urls.docRoot}/adminSecrets/telegram`, {
+        id: 'telegram',
+        telegramBotToken: String(botToken || '').trim().slice(0, 200),
+      }),
+    ],
+    auth.token
+  );
+  return res.ok;
+}
+
+export async function hydrateSingleAuthorizedProse(
+  db: SiteDatabase,
+  proseId: string,
+  bearerToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const safeId = sanitizeId(proseId);
+  if (!safeId || !bearerToken) return false;
+  const work = (db.prose || []).find((p) => p.id === safeId);
+  if (!work) return false;
+
+  const res = await fetchFsGet(`prosePrivate/${safeId}`, bearerToken);
+  if (!res.ok || !res.doc) return false;
+  const { data } = fromFsDocument(res.doc);
+  let changed = false;
+  if (typeof data.content === 'string' && data.content) {
+    work.content = data.content;
+    changed = true;
+  }
+  if (Array.isArray(data.chapters) && data.chapters.length > 0) {
+    work.chapters = data.chapters;
+    changed = true;
+  }
+  return changed;
+}
+
+// ============================================================================
+// Community State Hydration (Chat, Donations, Reviews, Votes, Profiles)
+// ============================================================================
+
+function mergePublicProfileIntoGuestAccount(
+  db: SiteDatabase,
+  uid: string,
+  data: Record<string, any>,
+  doc: FsDocument
+): boolean {
+  const safeFbUid = sanitizeId(uid);
+  if (!safeFbUid) return false;
+  if (!Array.isArray(db.guestAccounts)) db.guestAccounts = [];
+
+  const likedPoemIds = Array.isArray(data.likedPoemIds)
+    ? Array.from(new Set(data.likedPoemIds.map((v: unknown) => sanitizeId(v)).filter(Boolean))).slice(0, 500)
+    : undefined;
+  const rawLikedSongs = Array.isArray(data.likedRadioTrackIds)
+    ? data.likedRadioTrackIds
+    : Array.isArray(data.likedSongIds)
+      ? data.likedSongIds
+      : undefined;
+  const likedSongIds = rawLikedSongs
+    ? Array.from(new Set(rawLikedSongs.map((v: unknown) => sanitizeId(v)).filter(Boolean))).slice(0, 500)
+    : undefined;
+
+  const docUpdatedAt =
+    typeof data.updatedAt === 'string' && data.updatedAt
+      ? data.updatedAt
+      : doc.updateTime || new Date().toISOString();
+  const docCreatedAt =
+    typeof data.createdAt === 'string' && data.createdAt
+      ? data.createdAt
+      : doc.createTime || docUpdatedAt;
+
+  const guestUid = sanitizeId(data.guestUid);
+  let existing = db.guestAccounts.find(
+    (a) => a.googleUid === safeFbUid || a.uid === safeFbUid || (guestUid && a.uid === guestUid)
+  );
+
+  if (!existing) {
+    const newAcc: GuestAccountRecord = {
+      uid: guestUid || safeFbUid,
+      googleUid: safeFbUid,
+      displayName:
+        typeof data.displayName === 'string' && data.displayName.trim()
+          ? data.displayName.trim().slice(0, 80)
+          : 'Читач',
+      email: '',
+      emailVerified: true,
+      ...(typeof data.photoUrl === 'string' && data.photoUrl ? { photoUrl: data.photoUrl } : {}),
+      ...(likedPoemIds ? { likedPoemIds, likedUpdatedAt: docUpdatedAt } : {}),
+      ...(likedSongIds ? { likedSongIds, songLikesUpdatedAt: docUpdatedAt } : {}),
+      ...(typeof data.totalTimeSeconds === 'number'
+        ? { totalTimeSeconds: Math.max(0, Math.round(data.totalTimeSeconds)) }
+        : {}),
+      ...(typeof data.purchasesCount === 'number'
+        ? { purchasesCount: Math.max(0, Math.round(data.purchasesCount)) }
+        : {}),
+      ...(typeof data.donorChatText === 'string' && data.donorChatText
+        ? { donorChatText: data.donorChatText }
+        : {}),
+      ...(typeof data.lastSeenAt === 'string' && data.lastSeenAt ? { lastSeenAt: data.lastSeenAt } : {}),
+      createdAt: docCreatedAt,
+      updatedAt: docUpdatedAt,
+    };
+    db.guestAccounts.push(newAcc);
+    return true;
+  }
+
+  let changed = false;
+  if (!existing.googleUid) {
+    existing.googleUid = safeFbUid;
+    changed = true;
+  }
+  const remoteMs = parseIsoTimestampMs(docUpdatedAt);
+  const localSongMs = parseIsoTimestampMs(existing.songLikesUpdatedAt);
+  if (likedSongIds && (remoteMs > localSongMs || !existing.likedSongIds?.length)) {
+    const merged = Array.from(new Set([...(existing.likedSongIds || []), ...likedSongIds])).slice(0, 500);
+    if (merged.length !== (existing.likedSongIds?.length || 0)) {
+      existing.likedSongIds = merged;
+      existing.songLikesUpdatedAt = docUpdatedAt;
+      changed = true;
+    }
+  }
+  const localPoemMs = parseIsoTimestampMs(existing.likedUpdatedAt);
+  if (likedPoemIds && (remoteMs > localPoemMs || !existing.likedPoemIds?.length)) {
+    const merged = Array.from(new Set([...(existing.likedPoemIds || []), ...likedPoemIds])).slice(0, 500);
+    if (merged.length !== (existing.likedPoemIds?.length || 0)) {
+      existing.likedPoemIds = merged;
+      existing.likedUpdatedAt = docUpdatedAt;
+      changed = true;
+    }
+  }
+  if (typeof data.totalTimeSeconds === 'number' && data.totalTimeSeconds > (existing.totalTimeSeconds || 0)) {
+    existing.totalTimeSeconds = Math.max(0, Math.round(data.totalTimeSeconds));
+    changed = true;
+  }
+  if (typeof data.purchasesCount === 'number' && data.purchasesCount > (existing.purchasesCount || 0)) {
+    existing.purchasesCount = Math.max(0, Math.round(data.purchasesCount));
+    changed = true;
+  }
+  if (typeof data.donorChatText === 'string' && data.donorChatText && !existing.donorChatText) {
+    existing.donorChatText = data.donorChatText;
+    changed = true;
+  }
+  return changed;
+}
+
+export async function hydrateCommunityStateFromFirestore(
+  db: SiteDatabase,
+  tokenOverride?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  if (pendingCommunityHydration) return pendingCommunityHydration;
+
+  pendingCommunityHydration = (async () => {
+    const auth = await resolveServerOnlyAuthToken(tokenOverride);
+    const token = auth?.token || null;
+
+    let changed = false;
+    try {
+      const [chatRes, donationsRes, reviewsRes, votesRes, profilesRes] = await Promise.all([
+        fetchFsList('chatMessages', token),
+        fetchFsList('donations', token),
+        fetchFsList('reviews', token),
+        fetchFsList('workVotes', token),
+        fetchFsList('publicProfiles', token),
+      ]);
+
+      const chatCutoffIso = maxIsoTimestamp(db.chatClearedAt, db.activityResetAt);
+      const chatCutoffMs = parseIsoTimestampMs(chatCutoffIso);
+
+      if (chatRes.ok && chatRes.docs.length > 0) {
+        if (!Array.isArray(db.chatMessages)) db.chatMessages = [];
+        const existingIds = new Set(db.chatMessages.map((m) => m?.id).filter(Boolean));
+        for (const doc of chatRes.docs) {
+          const { id, data } = fromFsDocument(doc);
+          const msgId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+          if (!msgId || existingIds.has(msgId)) continue;
+          const createdAt =
+            typeof data.createdAt === 'string' && data.createdAt
+              ? data.createdAt
+              : doc.createTime || new Date().toISOString();
+          if (chatCutoffMs > 0 && parseIsoTimestampMs(createdAt) <= chatCutoffMs) {
+            continue;
+          }
+          db.chatMessages.push({
+            id: msgId,
+            authorUid: String(data.authorUid || ''),
+            authorName: String(data.authorName || 'Читач'),
+            ...(typeof data.authorPhotoUrl === 'string' && data.authorPhotoUrl
+              ? { authorPhotoUrl: data.authorPhotoUrl }
+              : {}),
+            ...(typeof data.isAdmin === 'boolean' ? { isAdmin: data.isAdmin } : {}),
+            text: String(data.text || ''),
+            ...(data.replyTo && typeof data.replyTo === 'object' ? { replyTo: data.replyTo } : {}),
+            createdAt,
+          });
+          existingIds.add(msgId);
+          changed = true;
+        }
+        db.chatMessages.sort((a, b) => parseIsoTimestampMs(a.createdAt) - parseIsoTimestampMs(b.createdAt));
+      }
+
+      const resetMs = parseIsoTimestampMs(db.activityResetAt);
+      if (donationsRes.ok && donationsRes.docs.length > 0) {
+        if (!Array.isArray(db.donations)) db.donations = [];
+        const byId = new Map(db.donations.map((d) => [d.id, d]));
+        for (const doc of donationsRes.docs) {
+          const { id, data } = fromFsDocument(doc);
+          const donId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+          if (!donId || byId.has(donId)) continue;
+          const donatedAt = String(data.donatedAt || data.createdAt || doc.createTime || new Date().toISOString());
+          if (resetMs > 0 && parseIsoTimestampMs(donatedAt) <= resetMs) continue;
+          db.donations.push({
+            id: donId,
+            ...(typeof data.guestUid === 'string' && data.guestUid ? { guestUid: data.guestUid } : {}),
+            displayName: String(data.displayName || 'Добродій'),
+            ...(typeof data.photoUrl === 'string' && data.photoUrl ? { photoUrl: data.photoUrl } : {}),
+            amountUah: Number(data.amountUah) || 0,
+            ...(typeof data.note === 'string' && data.note ? { note: data.note } : {}),
+            ...(typeof data.isAnonymous === 'boolean' ? { isAnonymous: data.isAnonymous } : {}),
+            donatedAt,
+          });
+          changed = true;
+        }
+      }
+
+      const deletedSet = new Set(Array.isArray(db.deletedReviewIds) ? db.deletedReviewIds : []);
+      for (const dId of deletedReviewIdsQueue) deletedSet.add(dId);
+
+      if (reviewsRes.ok && reviewsRes.docs.length > 0) {
+        if (!Array.isArray(db.reviews)) db.reviews = [];
+        const existingRevIds = new Set(db.reviews.map((r) => r.id));
+        for (const doc of reviewsRes.docs) {
+          const { id, data } = fromFsDocument(doc);
+          const revId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+          if (!revId || deletedSet.has(revId) || existingRevIds.has(revId)) continue;
+          const createdAt = String(data.createdAt || doc.createTime || new Date().toISOString());
+          if (resetMs > 0 && parseIsoTimestampMs(createdAt) <= resetMs) continue;
+          db.reviews.push({
+            id: revId,
+            targetType: (data.targetType === 'prose' || data.targetType === 'product' ? data.targetType : 'poem') as any,
+            targetId: String(data.targetId || ''),
+            authorUid: String(data.authorUid || ''),
+            authorName: String(data.authorName || 'Читач'),
+            ...(typeof data.authorPhotoUrl === 'string' && data.authorPhotoUrl
+              ? { authorPhotoUrl: data.authorPhotoUrl }
+              : {}),
+            rating: typeof data.rating === 'number' ? data.rating : null,
+            comment: String(data.comment || ''),
+            createdAt,
+          } as ReviewItem);
+          existingRevIds.add(revId);
+          changed = true;
+        }
+      }
+
+      if (votesRes.ok && votesRes.docs.length > 0) {
+        for (const doc of votesRes.docs) {
+          const { data } = fromFsDocument(doc);
+          const createdAt = String(data.updatedAt || data.createdAt || doc.updateTime || '');
+          if (resetMs > 0 && parseIsoTimestampMs(createdAt) <= resetMs) continue;
+          const targetId = String(data.targetId || '');
+          const userId = String(data.userId || '');
+          const rating = Number(data.rating);
+          if (!targetId || !userId || !Number.isFinite(rating) || rating <= 0) continue;
+          const map =
+            data.targetType === 'prose'
+              ? db.proseVotes
+              : data.targetType === 'product'
+                ? db.productVotes
+                : db.poemVotes;
+          if (!map[targetId]) map[targetId] = {};
+          if (map[targetId][userId] !== rating) {
+            map[targetId][userId] = rating;
+            changed = true;
+          }
+        }
+      }
+
+      if (profilesRes.ok && profilesRes.docs.length > 0) {
+        for (const doc of profilesRes.docs) {
+          const { id, data } = fromFsDocument(doc);
+          const fbUid = sanitizeId(typeof data.uid === 'string' && data.uid ? data.uid : id);
+          if (!fbUid) continue;
+          if (mergePublicProfileIntoGuestAccount(db, fbUid, data, doc)) {
+            changed = true;
+          }
+        }
+      }
+
+      if (auth) {
+        const gaRes = await hydrateGuestAccountsFromFirestore(db, auth.token);
+        if (gaRes.changed) changed = true;
+      }
+
+      if (pruneDbByResetTimestamps(db)) {
+        changed = true;
+      }
+      if (reconcileSongLikesFromAccounts(db)) {
+        changed = true;
+      }
+
+      cloudSyncState.communityHydrated = true;
+      return changed || true;
+    } catch (err) {
+      logFirestoreError('hydrateCommunityStateFromFirestore', err);
+      return false;
+    } finally {
+      pendingCommunityHydration = null;
+    }
+  })();
+
+  return pendingCommunityHydration;
+}
+
+// ============================================================================
+// Guest Likes, User Profiles, Poem Likes & Song Likes
+// ============================================================================
+
+export async function hydratePoemLikesFromFirestore(tokenOverride?: string): Promise<{
+  ok: boolean;
+  likesByPoemId: Map<string, Set<string>>;
+  likesByUid: Map<string, Set<string>>;
+}> {
+  const likesByPoemId = new Map<string, Set<string>>();
+  const likesByUid = new Map<string, Set<string>>();
+  if (!isFirestorePersistenceActive()) {
+    return { ok: true, likesByPoemId, likesByUid };
+  }
+  const auth = await resolveServerOnlyAuthToken(tokenOverride);
+  const res = await fetchFsList('poemLikes', auth?.token);
+  if (!res.ok) {
+    return { ok: false, likesByPoemId, likesByUid };
+  }
+  for (const doc of res.docs) {
+    const { data } = fromFsDocument(doc);
+    const poemId = sanitizeId(data.poemId);
+    const userId = sanitizeId(data.userId);
+    if (!poemId || !userId) continue;
+    let pSet = likesByPoemId.get(poemId);
+    if (!pSet) {
+      pSet = new Set<string>();
+      likesByPoemId.set(poemId, pSet);
+    }
+    pSet.add(userId);
+    let uSet = likesByUid.get(userId);
+    if (!uSet) {
+      uSet = new Set<string>();
+      likesByUid.set(userId, uSet);
+    }
+    uSet.add(poemId);
+  }
+  return { ok: true, likesByPoemId, likesByUid };
+}
+
+export async function hydrateGuestLikesFromFirestore(
+  firebaseUid: string,
+  idToken: string
+): Promise<{
+  ok: boolean;
+  found?: boolean;
+  hasLikedField?: boolean;
+  likedPoemIds: string[];
+  hasLikedSongsField?: boolean;
+  likedSongIds: string[];
+  updatedAt?: string;
+  donorChatText?: string;
+  totalTimeSeconds?: number;
+  purchasesCount?: number;
+}> {
+  if (!isFirestorePersistenceActive()) {
+    return { ok: true, found: false, hasLikedField: false, likedPoemIds: [], hasLikedSongsField: false, likedSongIds: [] };
+  }
+  const safeUid = sanitizeId(firebaseUid);
+  if (!safeUid || !idToken) {
+    return { ok: false, found: false, likedPoemIds: [], likedSongIds: [] };
+  }
+
+  const [userRes, profileRes] = await Promise.all([
+    fetchFsGet(`users/${safeUid}`, idToken),
+    fetchFsGet(`publicProfiles/${safeUid}`, idToken),
+  ]);
+
+  if (!userRes.ok && userRes.status !== 404 && !profileRes.ok && profileRes.status !== 404) {
+    return { ok: false, found: false, likedPoemIds: [], likedSongIds: [] };
+  }
+
+  const userData = userRes.doc ? fromFsDocument(userRes.doc).data : {};
+  const profData = profileRes.doc ? fromFsDocument(profileRes.doc).data : {};
+  const found = Boolean(userRes.doc || profileRes.doc);
+
+  const hasLikedField =
+    Array.isArray(userData.likedPoemIds) || Array.isArray(profData.likedPoemIds);
+  const likedPoemIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(userData.likedPoemIds) ? userData.likedPoemIds : []),
+        ...(Array.isArray(profData.likedPoemIds) ? profData.likedPoemIds : []),
+      ]
+        .map((id: unknown) => sanitizeId(id))
+        .filter(Boolean)
+    )
+  ).slice(0, 500);
+
+  const rawUserSongs = Array.isArray(userData.likedRadioTrackIds)
+    ? userData.likedRadioTrackIds
+    : Array.isArray(userData.likedSongIds)
+      ? userData.likedSongIds
+      : null;
+  const rawProfSongs = Array.isArray(profData.likedRadioTrackIds)
+    ? profData.likedRadioTrackIds
+    : Array.isArray(profData.likedSongIds)
+      ? profData.likedSongIds
+      : null;
+  const hasLikedSongsField = rawUserSongs !== null || rawProfSongs !== null;
+  const likedSongIds = Array.from(
+    new Set(
+      [...(rawUserSongs || []), ...(rawProfSongs || [])]
+        .map((id: unknown) => sanitizeId(id))
+        .filter(Boolean)
+    )
+  ).slice(0, 500);
+
+  const updatedAt = maxIsoTimestamp(
+    userData.updatedAt || userRes.doc?.updateTime,
+    profData.updatedAt || profileRes.doc?.updateTime
+  ) || undefined;
+
+  return {
+    ok: true,
+    found,
+    hasLikedField,
+    likedPoemIds,
+    hasLikedSongsField,
+    likedSongIds,
+    updatedAt,
+    donorChatText:
+      typeof profData.donorChatText === 'string' && profData.donorChatText
+        ? profData.donorChatText
+        : typeof userData.donorChatText === 'string'
+          ? userData.donorChatText
+          : undefined,
+    totalTimeSeconds:
+      typeof profData.totalTimeSeconds === 'number'
+        ? profData.totalTimeSeconds
+        : typeof userData.totalTimeSeconds === 'number'
+          ? userData.totalTimeSeconds
+          : undefined,
+    purchasesCount: typeof profData.purchasesCount === 'number' ? profData.purchasesCount : undefined,
+  };
+}
+
+export async function syncGuestLikesToFirestore(
+  payload: {
+    firebaseUid: string;
+    email?: string;
+    displayName?: string;
+    likedPoemIds: string[];
+    likedSongIds?: string[];
+    photoUrl?: string;
+    guestUid?: string;
+    totalTimeSeconds?: number;
+    purchasesCount?: number;
+    donorChatText?: string;
+  },
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+
+  const fbUid = sanitizeId(payload.firebaseUid);
+  if (!fbUid) return false;
+
+  const likedPoemIds = Array.from(
+    new Set((payload.likedPoemIds || []).map((id) => sanitizeId(id)).filter(Boolean))
+  ).slice(0, 500);
+  const likedRadioTrackIds = Array.from(
+    new Set((payload.likedSongIds || []).map((id) => sanitizeId(id)).filter(Boolean))
+  ).slice(0, 500);
+  const displayName = (String(payload.displayName || 'Читач').trim() || 'Читач').slice(0, 80);
+  const email = typeof payload.email === 'string' ? payload.email.trim().slice(0, 254) : '';
+  const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  const photoUrl = sanitizeMediaUrl(payload.photoUrl, 500);
+  const guestUid = sanitizeId(payload.guestUid);
+
+  const [existingUserResp, existingProfResp] = await Promise.all([
+    hasValidEmail
+      ? fetchFsGet(`users/${fbUid}`, idToken)
+      : Promise.resolve<{ status: number; ok: boolean; doc?: FsDocument }>({ status: 404, ok: false }),
+    fetchFsGet(`publicProfiles/${fbUid}`, idToken),
+  ]);
+
+  const buildWrites = (includePrivileged: boolean) => {
+    const writes: any[] = [];
+    if (hasValidEmail) {
+      const existingCreatedAt = existingUserResp.doc?.fields?.createdAt;
+      writes.push(
+        buildUpdateWithServerUpdatedAt(
+          `${urls.docRoot}/users/${fbUid}`,
+          {
+            uid: fbUid,
+            email,
+            displayName,
+            likedPoemIds,
+            likedRadioTrackIds,
+            ...(includePrivileged && payload.donorChatText
+              ? { donorChatText: String(payload.donorChatText).slice(0, 120) }
+              : {}),
+            ...(includePrivileged && typeof payload.totalTimeSeconds === 'number'
+              ? { totalTimeSeconds: Math.max(0, Math.round(payload.totalTimeSeconds)) }
+              : {}),
+            lastSeenAt: new Date().toISOString(),
+          },
+          existingCreatedAt
+            ? { timestampCreatedAtField: existingCreatedAt }
+            : { transformCreatedAt: true }
+        )
+      );
+    }
+
+    const existingProfCreatedAt = existingProfResp.doc?.fields?.createdAt;
+    writes.push(
+      buildUpdateWithServerUpdatedAt(
+        `${urls.docRoot}/publicProfiles/${fbUid}`,
+        {
+          uid: fbUid,
+          displayName,
+          ...(photoUrl ? { photoUrl } : {}),
+          likedPoemIds,
+          likedRadioTrackIds,
+          ...(includePrivileged && guestUid ? { guestUid } : {}),
+          ...(includePrivileged && typeof payload.totalTimeSeconds === 'number'
+            ? { totalTimeSeconds: Math.max(0, Math.round(payload.totalTimeSeconds)) }
+            : {}),
+          ...(includePrivileged && typeof payload.purchasesCount === 'number'
+            ? { purchasesCount: Math.max(0, Math.round(payload.purchasesCount)) }
+            : {}),
+          ...(includePrivileged && payload.donorChatText
+            ? { donorChatText: String(payload.donorChatText).slice(0, 80) }
+            : {}),
+          lastSeenAt: new Date().toISOString(),
+        },
+        existingProfCreatedAt
+          ? { timestampCreatedAtField: existingProfCreatedAt }
+          : { transformCreatedAt: true }
+      )
+    );
+    return writes;
+  };
+
+  const firstAttempt = await commitWritesDetailed(buildWrites(true), idToken);
+  if (firstAttempt.ok) return true;
+  if (firstAttempt.status === 403) {
+    const fallbackAttempt = await commitWritesDetailed(buildWrites(false), idToken);
+    return fallbackAttempt.ok;
+  }
+  return false;
+}
+
+export async function syncPublicUserProfileToFirestore(
+  payload: {
+    firebaseUid: string;
+    guestUid?: string;
+    displayName?: string;
+    photoUrl?: string;
+    likedPoemIds?: string[];
+    likedSongIds?: string[];
+    totalTimeSeconds?: number;
+    purchasesCount?: number;
+    donorChatText?: string;
+  },
+  token?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls) return false;
+  const auth = await resolveServerOnlyAuthToken(token);
+  if (!auth) return false;
+
+  const fbUid = sanitizeId(payload.firebaseUid);
+  if (!fbUid) return false;
+
+  const existing = await fetchFsGet(`publicProfiles/${fbUid}`, auth.token);
+  const existingCreatedAt = existing.doc?.fields?.createdAt;
+  const existingData = existing.doc ? fromFsDocument(existing.doc).data : {};
+
+  const displayName = (String(payload.displayName || existingData.displayName || 'Читач').trim() || 'Читач').slice(0, 80);
+  const photoUrl = sanitizeMediaUrl(payload.photoUrl, 500);
+  const guestUid = sanitizeId(payload.guestUid);
+
+  const buildWrite = (includePrivileged: boolean) =>
+    buildUpdateWithServerUpdatedAt(
+      `${urls.docRoot}/publicProfiles/${fbUid}`,
+      {
+        uid: fbUid,
+        displayName,
+        ...(photoUrl ? { photoUrl } : {}),
+        ...(Array.isArray(payload.likedPoemIds)
+          ? { likedPoemIds: Array.from(new Set(payload.likedPoemIds.map(sanitizeId).filter(Boolean))).slice(0, 500) }
+          : Array.isArray(existingData.likedPoemIds)
+            ? { likedPoemIds: existingData.likedPoemIds }
+            : {}),
+        ...(Array.isArray(payload.likedSongIds)
+          ? { likedRadioTrackIds: Array.from(new Set(payload.likedSongIds.map(sanitizeId).filter(Boolean))).slice(0, 500) }
+          : Array.isArray(existingData.likedRadioTrackIds)
+            ? { likedRadioTrackIds: existingData.likedRadioTrackIds }
+            : {}),
+        ...(includePrivileged && guestUid ? { guestUid } : {}),
+        ...(includePrivileged && typeof payload.totalTimeSeconds === 'number'
+          ? { totalTimeSeconds: Math.max(0, Math.round(payload.totalTimeSeconds)) }
+          : {}),
+        ...(includePrivileged && typeof payload.purchasesCount === 'number'
+          ? { purchasesCount: Math.max(0, Math.round(payload.purchasesCount)) }
+          : {}),
+        ...(includePrivileged && payload.donorChatText
+          ? { donorChatText: String(payload.donorChatText).slice(0, 80) }
+          : {}),
+        lastSeenAt: new Date().toISOString(),
+      },
+      existingCreatedAt
+        ? { timestampCreatedAtField: existingCreatedAt }
+        : { transformCreatedAt: true }
+    );
+
+  const res = await commitWritesDetailed([buildWrite(true)], auth.token);
+  if (res.ok) return true;
+  if (res.status === 403) {
+    const retry = await commitWritesDetailed([buildWrite(false)], auth.token);
+    return retry.ok;
+  }
+  return false;
+}
+
+export async function syncPoemLikeEntryToFirestore(
+  payload: { poemId: string; firebaseUid: string; liked: boolean },
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+  const poemId = sanitizeId(payload.poemId);
+  const fbUid = sanitizeId(payload.firebaseUid);
+  if (!poemId || !fbUid) return false;
+  const docId = sanitizeCompositeId(`${poemId}__${fbUid}`);
+
+  if (payload.liked) {
+    const res = await commitWritesDetailed(
+      [
+        {
+          update: {
+            name: `${urls.docRoot}/poemLikes/${docId}`,
+            fields: toFsFields({
+              id: docId,
+              poemId,
+              userId: fbUid,
+            }),
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
+      ],
+      idToken
+    );
+    return res.ok;
+  }
+
+  const res = await commitWritesDetailed(
+    [{ delete: `${urls.docRoot}/poemLikes/${docId}` }],
+    idToken
+  );
+  return res.ok;
+}
+
+export async function syncUserPoemLikeEntriesToFirestore(
+  payload: { firebaseUid: string; likedPoemIds: string[] },
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+  const fbUid = sanitizeId(payload.firebaseUid);
+  if (!fbUid) return false;
+
+  const writes = Array.from(new Set((payload.likedPoemIds || []).map(sanitizeId).filter(Boolean)))
+    .slice(0, 200)
+    .map((poemId) => {
+      const docId = sanitizeCompositeId(`${poemId}__${fbUid}`);
+      return {
+        update: {
+          name: `${urls.docRoot}/poemLikes/${docId}`,
+          fields: toFsFields({ id: docId, poemId, userId: fbUid }),
+        },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      };
+    });
+
+  if (writes.length === 0) return true;
+  const res = await commitWritesDetailed(writes, idToken);
+  return res.ok;
+}
+
+export async function syncSingleSongLikesToFirestore(
+  songId: string,
+  likedUids: string[],
+  adminToken?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+
+  const safeSongId = sanitizeId(songId);
+  if (!safeSongId) return false;
+  const cleanUids = Array.from(new Set((likedUids || []).map(sanitizeId).filter(Boolean))).slice(0, 20000);
+
+  if (cleanUids.length === 0) {
+    const delRes = await commitWritesDetailed(
+      [{ delete: `${urls.docRoot}/songLikes/${safeSongId}` }],
+      auth.token
+    );
+    return delRes.ok;
+  }
+
+  const res = await commitWritesDetailed(
+    [
+      buildUpdateWithServerUpdatedAt(`${urls.docRoot}/songLikes/${safeSongId}`, {
+        id: safeSongId,
+        songId: safeSongId,
+        likedUids: cleanUids,
+      }),
+    ],
+    auth.token
+  );
+  return res.ok;
+}
+
+export async function deleteGuestAccountFromFirestore(params: {
+  firebaseUid?: string;
+  likedPoemIds?: string[];
+  idToken?: string;
+  adminToken?: string;
+}): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls) return false;
+  const fbUid = sanitizeId(params.firebaseUid);
+  if (!fbUid) return true;
+
+  const tok = params.adminToken || params.idToken;
+  const auth = await resolveServerOnlyAuthToken(tok);
+  const writes: any[] = [];
+
+  if (params.adminToken) {
+    writes.push(
+      { delete: `${urls.docRoot}/users/${fbUid}` },
+      { delete: `${urls.docRoot}/publicProfiles/${fbUid}` }
+    );
+  }
+  for (const poemId of params.likedPoemIds || []) {
+    const safePoem = sanitizeId(poemId);
+    if (safePoem) {
+      writes.push({ delete: `${urls.docRoot}/poemLikes/${sanitizeCompositeId(`${safePoem}__${fbUid}`)}` });
+    }
+  }
+
+  let ok = true;
+  if (writes.length > 0 && auth) {
+    const res = await commitWritesDetailed(writes, auth.token);
+    if (!res.ok) ok = false;
+  }
+  await deleteGuestAccountDocFromFirestore(fbUid, params.adminToken);
+  return ok;
+}
+
+// ============================================================================
+// Reviews & Work Votes
+// ============================================================================
+
+export async function syncWorkVoteToFirestore(
+  payload: {
+    targetType: 'poem' | 'prose' | 'product';
+    targetId: string;
+    firebaseUid: string;
+    rating: number;
+  },
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+  const targetId = sanitizeId(payload.targetId);
+  const fbUid = sanitizeId(payload.firebaseUid);
+  if (!targetId || !fbUid) return false;
+
+  const docId = sanitizeCompositeId(`${payload.targetType}__${targetId}__${fbUid}`);
+  const existing = await fetchFsGet(`workVotes/${docId}`, idToken);
+  const existingCreatedAt = existing.doc?.fields?.createdAt;
+
+  const res = await commitWritesDetailed(
+    [
+      buildUpdateWithServerUpdatedAt(
+        `${urls.docRoot}/workVotes/${docId}`,
+        {
+          id: docId,
+          targetType: payload.targetType,
+          targetId,
+          userId: fbUid,
+          rating: Math.max(0.1, Math.min(5, Number(payload.rating) || 5)),
+        },
+        existingCreatedAt
+          ? { timestampCreatedAtField: existingCreatedAt }
+          : { transformCreatedAt: true }
+      ),
+    ],
+    idToken
+  );
+  return res.ok;
+}
+
+export async function deleteWorkVoteFromFirestore(
+  payload: { targetType: 'poem' | 'prose' | 'product'; targetId: string; firebaseUid: string },
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+  const targetId = sanitizeId(payload.targetId);
+  const fbUid = sanitizeId(payload.firebaseUid);
+  if (!targetId || !fbUid) return false;
+  const docId = sanitizeCompositeId(`${payload.targetType}__${targetId}__${fbUid}`);
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/workVotes/${docId}` }], idToken);
+  return res.ok;
+}
+
+export async function syncReviewToFirestore(
+  payload: {
+    id: string;
+    targetType: 'poem' | 'prose' | 'product';
+    targetId: string;
+    firebaseUid: string;
+    authorName: string;
+    authorPhotoUrl?: string;
+    rating: number | null;
+    comment: string;
+  },
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+
+  const revId = sanitizeId(payload.id);
+  const targetId = sanitizeId(payload.targetId);
+  const authorUid = sanitizeId(payload.firebaseUid);
+  if (!revId || !targetId || !authorUid) return false;
+
+  const photoUrl = sanitizeMediaUrl(payload.authorPhotoUrl, 500);
+  const res = await commitWritesDetailed(
+    [
+      {
+        update: {
+          name: `${urls.docRoot}/reviews/${revId}`,
+          fields: toFsFields({
+            id: revId,
+            targetType: payload.targetType,
+            targetId,
+            authorUid,
+            authorName: (String(payload.authorName || 'Читач').trim() || 'Читач').slice(0, 80),
+            ...(photoUrl ? { authorPhotoUrl: photoUrl } : {}),
+            rating:
+              typeof payload.rating === 'number' && payload.rating >= 0.1
+                ? Math.min(5, payload.rating)
+                : null,
+            comment: String(payload.comment || '').slice(0, 1500),
+          }),
+        },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ],
+    idToken
+  );
+  return res.ok;
+}
+
+export async function updateSingleReviewInFirestore(
+  reviewId: string,
+  comment: string,
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+  const revId = sanitizeId(reviewId);
+  if (!revId) return false;
+  const existing = await fetchFsGet(`reviews/${revId}`, idToken);
+  if (!existing.ok || !existing.doc) return false;
+
+  const nextFields = { ...(existing.doc.fields || {}), comment: { stringValue: String(comment || '').slice(0, 1500) } };
+  const res = await commitWritesDetailed(
+    [
+      {
+        update: {
+          name: `${urls.docRoot}/reviews/${revId}`,
+          fields: nextFields,
+        },
+        updateMask: { fieldPaths: ['comment'] },
+      },
+    ],
+    idToken
+  );
+  return res.ok;
+}
+
+export async function deleteSingleReviewInFirestore(
+  reviewId: string,
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+  const revId = sanitizeId(reviewId);
+  if (!revId) return false;
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/reviews/${revId}` }], idToken);
+  return res.ok;
+}
+
+export function markReviewDeletedInFirestoreSync(reviewId: string): boolean {
+  const revId = sanitizeId(reviewId);
+  if (revId) deletedReviewIdsQueue.add(revId);
+  return true;
+}
+
+export async function deleteReviewsForTargetInFirestore(
+  targetType: 'poem' | 'prose' | 'product',
+  targetId: string,
+  adminToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !adminToken) return false;
+  const listRes = await fetchFsList('reviews', adminToken);
+  if (!listRes.ok) return false;
+
+  const writes: any[] = [];
+  for (const doc of listRes.docs) {
+    const { id, data } = fromFsDocument(doc);
+    if (data.targetType === targetType && data.targetId === targetId) {
+      writes.push({ delete: `${urls.docRoot}/reviews/${sanitizeId(id)}` });
+    }
+  }
+  if (writes.length === 0) return true;
+  const res = await commitWritesDetailed(writes, adminToken);
+  return res.ok;
+}
+
+// ============================================================================
+// Chat Messages
+// ============================================================================
+
+export async function syncChatMessageToFirestore(
+  payload: {
+    id: string;
+    firebaseUid: string;
+    authorName: string;
+    authorPhotoUrl?: string;
+    isAdmin?: boolean;
+    text: string;
+    replyTo?: { id: string; authorUid: string; authorName: string; text: string };
+  },
+  idToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+
+  const msgId = sanitizeId(payload.id);
+  const authorUid = sanitizeId(payload.firebaseUid);
+  if (!msgId || !authorUid || !payload.text) return false;
+
+  const photoUrl = sanitizeMediaUrl(payload.authorPhotoUrl, 500);
+  const replyTo =
+    payload.replyTo && sanitizeId(payload.replyTo.id) && sanitizeId(payload.replyTo.authorUid)
+      ? {
+          id: sanitizeId(payload.replyTo.id),
+          authorUid: sanitizeId(payload.replyTo.authorUid),
+          authorName: (String(payload.replyTo.authorName || 'Читач').trim() || 'Читач').slice(0, 80),
+          text: String(payload.replyTo.text || '...').slice(0, 180) || '...',
+        }
+      : undefined;
+
+  const res = await commitWritesDetailed(
+    [
+      {
+        update: {
+          name: `${urls.docRoot}/chatMessages/${msgId}`,
+          fields: toFsFields({
+            id: msgId,
+            authorUid,
+            authorName: (String(payload.authorName || 'Читач').trim() || 'Читач').slice(0, 80),
+            ...(photoUrl ? { authorPhotoUrl: photoUrl } : {}),
+            ...(typeof payload.isAdmin === 'boolean' ? { isAdmin: payload.isAdmin } : {}),
+            text: String(payload.text).slice(0, 600),
+            ...(replyTo ? { replyTo } : {}),
+          }),
+        },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ],
+    idToken
+  );
+  return res.ok;
+}
+
+export async function deleteChatMessageInFirestore(messageId: string, idToken: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !idToken) return false;
+  const msgId = sanitizeId(messageId);
+  if (!msgId) return false;
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/chatMessages/${msgId}` }], idToken);
+  return res.ok;
+}
+
+export async function purgeChatMessagesInFirestore(
+  adminToken?: string
+): Promise<{ ok: boolean; deletedDocs: number }> {
+  if (!isFirestorePersistenceActive()) return { ok: true, deletedDocs: 0 };
+  const urls = getBaseUrls();
+  if (!urls) return { ok: true, deletedDocs: 0 };
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return { ok: false, deletedDocs: 0 };
+
+  const listRes = await fetchFsList('chatMessages', auth.token);
+  if (!listRes.ok) return { ok: false, deletedDocs: 0 };
+
+  const writes = listRes.docs
+    .map((doc) => doc.name)
+    .filter(Boolean)
+    .map((name) => ({ delete: name }));
+  if (writes.length === 0) return { ok: true, deletedDocs: 0 };
+
+  const commitRes = await commitWritesDetailed(writes, auth.token);
+  return { ok: commitRes.ok, deletedDocs: commitRes.ok ? writes.length : 0 };
+}
+
+// ============================================================================
+// Donations & Orders
+// ============================================================================
+
+export async function syncDonationToFirestore(
+  donation: {
+    id: string;
+    guestUid?: string;
+    displayName: string;
+    photoUrl?: string;
+    amountUah: number;
+    note?: string;
+    isAnonymous?: boolean;
+    donatedAt: string;
+  },
+  adminToken?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+
+  const donId = sanitizeId(donation.id);
+  if (!donId) return false;
+  const existing = await fetchFsGet(`donations/${donId}`, auth.token);
+  const existingCreatedAt = existing.doc?.fields?.createdAt;
+  const photoUrl = sanitizeMediaUrl(donation.photoUrl, 500);
+  const guestUid = sanitizeId(donation.guestUid);
+
+  const fieldsObj = {
+    id: donId,
+    ...(guestUid ? { guestUid } : {}),
+    displayName: (String(donation.displayName || 'Добродій').trim() || 'Добродій').slice(0, 80),
+    ...(photoUrl ? { photoUrl } : {}),
+    amountUah: Math.max(1, Math.min(10000000, Number(donation.amountUah) || 1)),
+    ...(donation.note ? { note: String(donation.note).slice(0, 200) } : {}),
+    ...(typeof donation.isAnonymous === 'boolean' ? { isAnonymous: donation.isAnonymous } : {}),
+    donatedAt: String(donation.donatedAt || new Date().toISOString()).slice(0, 64),
+  };
+
+  if (existingCreatedAt) {
+    const res = await commitWritesDetailed(
+      [
+        {
+          update: {
+            name: `${urls.docRoot}/donations/${donId}`,
+            fields: { ...toFsFields(fieldsObj), createdAt: existingCreatedAt },
+          },
+          updateMask: {
+            fieldPaths: ['guestUid', 'displayName', 'photoUrl', 'amountUah', 'note', 'isAnonymous', 'donatedAt'],
+          },
+        },
+      ],
+      auth.token
+    );
+    return res.ok;
+  }
+
+  const res = await commitWritesDetailed(
+    [
+      {
+        update: {
+          name: `${urls.docRoot}/donations/${donId}`,
+          fields: toFsFields(fieldsObj),
+        },
+        updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+      },
+    ],
+    auth.token
+  );
+  return res.ok;
+}
+
+export async function deleteDonationInFirestore(donationId: string, adminToken: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !adminToken) return false;
+  const donId = sanitizeId(donationId);
+  if (!donId) return false;
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/donations/${donId}` }], adminToken);
+  return res.ok;
+}
+
+export async function hydrateAdminDonationsFromFirestore(
+  db: SiteDatabase,
+  adminToken?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  const res = await fetchFsList('donations', auth?.token);
+  if (!res.ok) return false;
+  const resetMs = parseIsoTimestampMs(db.activityResetAt);
+  if (!Array.isArray(db.donations)) db.donations = [];
+  const existingIds = new Set(db.donations.map((d) => d.id));
+  let changed = false;
+
+  for (const doc of res.docs) {
+    const { id, data } = fromFsDocument(doc);
+    const donId = sanitizeId(data.id || id);
+    if (!donId || existingIds.has(donId)) continue;
+    const donatedAt = String(data.donatedAt || data.createdAt || doc.createTime || new Date().toISOString());
+    if (resetMs > 0 && parseIsoTimestampMs(donatedAt) <= resetMs) continue;
+    db.donations.push({
+      id: donId,
+      ...(typeof data.guestUid === 'string' && data.guestUid ? { guestUid: data.guestUid } : {}),
+      displayName: String(data.displayName || 'Добродій'),
+      ...(typeof data.photoUrl === 'string' && data.photoUrl ? { photoUrl: data.photoUrl } : {}),
+      amountUah: Number(data.amountUah) || 0,
+      ...(typeof data.note === 'string' && data.note ? { note: data.note } : {}),
+      ...(typeof data.isAnonymous === 'boolean' ? { isAnonymous: data.isAnonymous } : {}),
+      donatedAt,
+    });
+    existingIds.add(donId);
+    changed = true;
+  }
+  return changed;
+}
+
+export async function refreshDonationsFromFirestoreIfStale(db: SiteDatabase): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const now = Date.now();
+  if (now - lastDonationsRefreshMs < 30_000) return false;
+  lastDonationsRefreshMs = now;
+  return hydrateAdminDonationsFromFirestore(db);
+}
+
+export async function syncOrderToFirestore(
+  orderRecord: OrderRecord,
+  targetUid?: string,
+  adminToken?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+
+  const orderId = sanitizeId(orderRecord.orderCode);
+  if (!orderId) return false;
+  const existing = await fetchFsGet(`orders/${orderId}`, auth.token);
+  const existingCreatedAt = existing.doc?.fields?.createdAt;
+
+  const guestUid = sanitizeId(targetUid || orderRecord.guestUid);
+  const validItems = (Array.isArray(orderRecord.items) ? orderRecord.items : [])
+    .slice(0, 50)
+    .map((item) => ({
+      productId: sanitizeId(item.productId) || 'item',
+      orderCode: sanitizeId(item.orderCode || orderId) || orderId,
+      title: String(item.title || 'Замовлення').slice(0, 240),
+      type: item.type,
+      ...(item.proseId && sanitizeId(item.proseId) ? { proseId: sanitizeId(item.proseId) } : {}),
+      purchasedAt: String(item.purchasedAt || orderRecord.createdAt || new Date().toISOString()).slice(0, 64),
+      ...(item.gdocGuestUrl ? { gdocGuestUrl: sanitizeHttpUrl(item.gdocGuestUrl, 1000) } : {}),
+      ...(item.downloadUrl ? { downloadUrl: String(item.downloadUrl).slice(0, 500) } : {}),
+      ...(item.ebookFileName ? { ebookFileName: String(item.ebookFileName).slice(0, 250) } : {}),
+      ...(typeof item.ebookFileSize === 'number' ? { ebookFileSize: Math.max(0, Math.round(item.ebookFileSize)) } : {}),
+      ...(item.pdfFileName ? { pdfFileName: String(item.pdfFileName).slice(0, 250) } : {}),
+      ...(typeof item.pdfFileSize === 'number' ? { pdfFileSize: Math.max(0, Math.round(item.pdfFileSize)) } : {}),
+      ...(typeof item.hasPdf === 'boolean' ? { hasPdf: item.hasPdf } : {}),
+      ...(item.formats ? { formats: String(item.formats).slice(0, 200) } : {}),
+      ...(item.progressLabel ? { progressLabel: String(item.progressLabel).slice(0, 200) } : {}),
+      ...(item.shippingSummary ? { shippingSummary: String(item.shippingSummary).slice(0, 300) } : {}),
+      ...(item.paymentTransactionId ? { paymentTransactionId: String(item.paymentTransactionId).slice(0, 128) } : {}),
+    }));
+
+  if (validItems.length === 0) return false;
+
+  const fieldsObj: Record<string, any> = {
+    id: orderId,
+    orderCode: orderId,
+    ...(guestUid ? { guestUid } : {}),
+    buyerName: (String(orderRecord.buyerName || orderRecord.buyerNameMasked || 'Покупець').trim() || 'Покупець').slice(0, 120),
+    buyerEmail: (String(orderRecord.buyerEmail || orderRecord.buyerEmailMasked || 'n/a@example.com').trim() || 'n/a@example.com').slice(0, 254),
+    ...(orderRecord.buyerNameMasked ? { buyerNameMasked: String(orderRecord.buyerNameMasked).slice(0, 120) } : {}),
+    ...(orderRecord.buyerEmailMasked ? { buyerEmailMasked: String(orderRecord.buyerEmailMasked).slice(0, 254) } : {}),
+    ...(orderRecord.buyerEmailHash ? { buyerEmailHash: String(orderRecord.buyerEmailHash).slice(0, 128) } : {}),
+    ...(orderRecord.encryptedPii ? { encryptedPii: orderRecord.encryptedPii } : {}),
+    ...(typeof orderRecord.integrityVerified === 'boolean' ? { integrityVerified: orderRecord.integrityVerified } : {}),
+    ...(typeof orderRecord.piiLocked === 'boolean' ? { piiLocked: orderRecord.piiLocked } : {}),
+    totalUah: Math.max(0, Math.min(10000000, Number(orderRecord.totalUah) || 0)),
+    ...(orderRecord.payment && orderRecord.payment.status === 'paid'
+      ? {
+          payment: {
+            status: 'paid',
+            providerLabel: String(orderRecord.payment.providerLabel || '').slice(0, 120),
+            method: orderRecord.payment.method,
+            ...(orderRecord.payment.cardBrand ? { cardBrand: String(orderRecord.payment.cardBrand).slice(0, 40) } : {}),
+            ...(orderRecord.payment.cardLast4 ? { cardLast4: String(orderRecord.payment.cardLast4).slice(0, 8) } : {}),
+            ...(orderRecord.payment.cardFingerprint
+              ? { cardFingerprint: String(orderRecord.payment.cardFingerprint).slice(0, 128) }
+              : {}),
+            ...(orderRecord.payment.encryptionProtocol
+              ? { encryptionProtocol: String(orderRecord.payment.encryptionProtocol).slice(0, 120) }
+              : {}),
+            ...(orderRecord.payment.receiptSignature
+              ? { receiptSignature: String(orderRecord.payment.receiptSignature).slice(0, 256) }
+              : {}),
+            transactionId: String(orderRecord.payment.transactionId || orderId).slice(0, 128),
+            paidAt: String(orderRecord.payment.paidAt || new Date().toISOString()).slice(0, 64),
+          },
+        }
+      : {}),
+    items: validItems,
+  };
+
+  const res = await commitWritesDetailed(
+    [
+      buildUpdateWithServerUpdatedAt(
+        `${urls.docRoot}/orders/${orderId}`,
+        fieldsObj,
+        existingCreatedAt
+          ? { timestampCreatedAtField: existingCreatedAt }
+          : { transformCreatedAt: true }
+      ),
+    ],
+    auth.token
+  );
+  return res.ok;
+}
+
+export async function hydrateAdminOrdersFromFirestore(
+  db: SiteDatabase,
+  adminToken?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+  const res = await fetchFsList('orders', auth.token);
+  if (!res.ok) return false;
+  if (!Array.isArray(db.orders)) db.orders = [];
+  const byCode = new Map(db.orders.map((o) => [o.orderCode, o]));
+  let changed = false;
+
+  for (const doc of res.docs) {
+    const { id, data } = fromFsDocument(doc);
+    const orderCode = sanitizeId(data.orderCode || id);
+    if (!orderCode || byCode.has(orderCode)) continue;
+    db.orders.push({
+      orderCode,
+      ...(typeof data.guestUid === 'string' && data.guestUid ? { guestUid: data.guestUid } : {}),
+      buyerName: String(data.buyerName || ''),
+      buyerEmail: String(data.buyerEmail || ''),
+      ...(typeof data.buyerNameMasked === 'string' ? { buyerNameMasked: data.buyerNameMasked } : {}),
+      ...(typeof data.buyerEmailMasked === 'string' ? { buyerEmailMasked: data.buyerEmailMasked } : {}),
+      ...(typeof data.buyerEmailHash === 'string' ? { buyerEmailHash: data.buyerEmailHash } : {}),
+      ...(data.encryptedPii && typeof data.encryptedPii === 'object' ? { encryptedPii: data.encryptedPii } : {}),
+      ...(typeof data.integrityVerified === 'boolean' ? { integrityVerified: data.integrityVerified } : {}),
+      ...(typeof data.piiLocked === 'boolean' ? { piiLocked: data.piiLocked } : {}),
+      totalUah: Number(data.totalUah) || 0,
+      ...(data.payment && typeof data.payment === 'object' ? { payment: data.payment } : {}),
+      items: Array.isArray(data.items) ? data.items : [],
+      createdAt: String(data.createdAt || doc.createTime || new Date().toISOString()),
+    } as OrderRecord);
+    byCode.set(orderCode, db.orders[db.orders.length - 1]);
+    changed = true;
+  }
+  return changed;
+}
+
+export async function syncPendingDonationsAndOrdersToFirestore(
+  db: SiteDatabase,
+  adminToken: string
+): Promise<void> {
+  if (!isFirestorePersistenceActive() || !adminToken) return;
+  const tasks: Promise<unknown>[] = [];
+  for (const d of (db.donations || []).slice(0, 50)) {
+    tasks.push(syncDonationToFirestore(d, adminToken));
+  }
+  for (const o of (db.orders || []).slice(0, 50)) {
+    if (!o.payment || o.payment.status === 'paid') {
+      tasks.push(syncOrderToFirestore(o, o.guestUid, adminToken));
+    }
+  }
+  await Promise.allSettled(tasks);
+}
+
+// ============================================================================
+// Submissions, Site Feedback & Weekly Highlights
+// ============================================================================
+
+export async function syncPoemSubmissionToFirestore(sub: any, token: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !token) return false;
+  const id = sanitizeId(sub?.id);
+  const authorUid = sanitizeId(sub?.authorUid);
+  if (!id || !authorUid) return false;
+
+  const existing = await fetchFsGet(`poemSubmissions/${id}`, token);
+  const existingCreatedAt = existing.doc?.fields?.createdAt;
+  const scTrack = cleanSoundCloudTrackForRule(sub.soundcloudTrack);
+  const scTracks = Array.isArray(sub.soundcloudTracks)
+    ? sub.soundcloudTracks.map(cleanSoundCloudTrackForRule).filter(Boolean).slice(0, 10)
+    : undefined;
+
+  const res = await commitWritesDetailed(
+    [
+      buildUpdateWithServerUpdatedAt(
+        `${urls.docRoot}/poemSubmissions/${id}`,
+        {
+          id,
+          authorUid,
+          authorName: (String(sub.authorName || 'Читач').trim() || 'Читач').slice(0, 80),
+          ...(sub.authorPhotoUrl && sanitizeMediaUrl(sub.authorPhotoUrl, 500)
+            ? { authorPhotoUrl: sanitizeMediaUrl(sub.authorPhotoUrl, 500) }
+            : {}),
+          title: (String(sub.title || 'Без назви').trim() || 'Без назви').slice(0, 200),
+          cycle: String(sub.cycle || '').slice(0, 160),
+          year: Math.max(1900, Math.min(2200, Math.round(Number(sub.year) || 2026))),
+          content: String(sub.content || ' ').slice(0, 50000),
+          ...(sub.note ? { note: String(sub.note).slice(0, 1000) } : {}),
+          ...(sub.fontSize ? { fontSize: String(sub.fontSize).slice(0, 10) } : {}),
+          ...(sub.textAlign ? { textAlign: String(sub.textAlign).slice(0, 10) } : {}),
+          ...(sub.lineSpacing ? { lineSpacing: String(sub.lineSpacing).slice(0, 10) } : {}),
+          ...(sub.textColor ? { textColor: String(sub.textColor).slice(0, 32) } : {}),
+          ...(sub.backgroundColor ? { backgroundColor: String(sub.backgroundColor).slice(0, 32) } : {}),
+          ...(sub.imageUrl && sanitizeMediaUrl(sub.imageUrl, 1000)
+            ? { imageUrl: sanitizeMediaUrl(sub.imageUrl, 1000) }
+            : {}),
+          ...(sub.imagePalette ? { imagePalette: sub.imagePalette } : {}),
+          ...(scTrack ? { soundcloudTrack: scTrack } : {}),
+          ...(scTracks && scTracks.length > 0 ? { soundcloudTracks: scTracks } : {}),
+          status: sub.status === 'approved' || sub.status === 'rejected' ? sub.status : 'pending',
+          ...(sub.workStatus ? { workStatus: sub.workStatus } : {}),
+          ...(sub.moderationNote ? { moderationNote: String(sub.moderationNote).slice(0, 1000) } : {}),
+          ...(sub.publishedPoemId && sanitizeId(sub.publishedPoemId)
+            ? { publishedPoemId: sanitizeId(sub.publishedPoemId) }
+            : {}),
+        },
+        existingCreatedAt
+          ? { timestampCreatedAtField: existingCreatedAt }
+          : { transformCreatedAt: true }
+      ),
+    ],
+    token
+  );
+  return res.ok;
+}
+
+export async function deletePoemSubmissionInFirestore(subId: string, token: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !token) return false;
+  const id = sanitizeId(subId);
+  if (!id) return false;
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/poemSubmissions/${id}` }], token);
+  return res.ok;
+}
+
+export async function hydrateAdminPoemSubmissionsFromFirestore(
+  db: SiteDatabase,
+  adminToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+  const res = await fetchFsList('poemSubmissions', auth.token);
+  if (!res.ok) return false;
+  if (!Array.isArray(db.poemSubmissions)) db.poemSubmissions = [];
+  const existingIds = new Set(db.poemSubmissions.map((s) => s.id));
+  let changed = false;
+  for (const doc of res.docs) {
+    const { id, data } = fromFsDocument(doc);
+    const subId = sanitizeId(data.id || id);
+    if (!subId || existingIds.has(subId)) continue;
+    db.poemSubmissions.push({
+      ...data,
+      id: subId,
+      createdAt: String(data.createdAt || doc.createTime || new Date().toISOString()),
+      updatedAt: String(data.updatedAt || doc.updateTime || new Date().toISOString()),
+    } as any);
+    existingIds.add(subId);
+    changed = true;
+  }
+  return changed;
+}
+
+export async function hydrateUserPoemSubmissionsFromFirestore(
+  db: SiteDatabase,
+  fbUid: string,
+  idToken: string
+): Promise<boolean> {
+  return hydrateAdminPoemSubmissionsFromFirestore(db, idToken).then((changed) => {
+    void fbUid;
+    return changed;
+  });
+}
+
+export async function syncProseSubmissionToFirestore(sub: any, token: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !token) return false;
+  const id = sanitizeId(sub?.id);
+  const authorUid = sanitizeId(sub?.authorUid);
+  if (!id || !authorUid) return false;
+
+  const existing = await fetchFsGet(`proseSubmissions/${id}`, token);
+  const existingCreatedAt = existing.doc?.fields?.createdAt;
+  const safeMood = (Array.isArray(sub.moodboardUrls) ? sub.moodboardUrls : [])
+    .map((u: unknown) => sanitizeMediaUrl(u, 1000))
+    .filter(Boolean)
+    .slice(0, 8);
+
+  const res = await commitWritesDetailed(
+    [
+      buildUpdateWithServerUpdatedAt(
+        `${urls.docRoot}/proseSubmissions/${id}`,
+        {
+          id,
+          authorUid,
+          authorName: (String(sub.authorName || 'Читач').trim() || 'Читач').slice(0, 80),
+          ...(sub.authorPhotoUrl && sanitizeMediaUrl(sub.authorPhotoUrl, 500)
+            ? { authorPhotoUrl: sanitizeMediaUrl(sub.authorPhotoUrl, 500) }
+            : {}),
+          title: (String(sub.title || 'Без назви').trim() || 'Без назви').slice(0, 240),
+          genre: String(sub.genre || '').slice(0, 120),
+          ...(sub.slogan ? { slogan: String(sub.slogan).slice(0, 500) } : {}),
+          ...(sub.excerpt ? { excerpt: String(sub.excerpt).slice(0, 2000) } : {}),
+          content: String(sub.content || ' ').slice(0, 250000),
+          pages: Math.max(1, Math.min(50000, Math.round(Number(sub.pages) || 1))),
+          ...(typeof sub.totalWords === 'number'
+            ? { totalWords: Math.max(0, Math.min(500000, Math.round(sub.totalWords))) }
+            : {}),
+          ...(safeMood.length > 0 ? { moodboardUrls: safeMood } : {}),
+          status: sub.status === 'approved' || sub.status === 'rejected' ? sub.status : 'pending',
+          ...(sub.workStatus ? { workStatus: sub.workStatus } : {}),
+          ...(sub.moderationNote ? { moderationNote: String(sub.moderationNote).slice(0, 1000) } : {}),
+          ...(sub.publishedProseId && sanitizeId(sub.publishedProseId)
+            ? { publishedProseId: sanitizeId(sub.publishedProseId) }
+            : {}),
+        },
+        existingCreatedAt
+          ? { timestampCreatedAtField: existingCreatedAt }
+          : { transformCreatedAt: true }
+      ),
+    ],
+    token
+  );
+  return res.ok;
+}
+
+export async function deleteProseSubmissionInFirestore(subId: string, token: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !token) return false;
+  const id = sanitizeId(subId);
+  if (!id) return false;
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/proseSubmissions/${id}` }], token);
+  return res.ok;
+}
+
+export async function hydrateAdminProseSubmissionsFromFirestore(
+  db: SiteDatabase,
+  adminToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+  const res = await fetchFsList('proseSubmissions', auth.token);
+  if (!res.ok) return false;
+  if (!Array.isArray(db.proseSubmissions)) db.proseSubmissions = [];
+  const existingIds = new Set(db.proseSubmissions.map((s) => s.id));
+  let changed = false;
+  for (const doc of res.docs) {
+    const { id, data } = fromFsDocument(doc);
+    const subId = sanitizeId(data.id || id);
+    if (!subId || existingIds.has(subId)) continue;
+    db.proseSubmissions.push({
+      ...data,
+      id: subId,
+      createdAt: String(data.createdAt || doc.createTime || new Date().toISOString()),
+      updatedAt: String(data.updatedAt || doc.updateTime || new Date().toISOString()),
+    } as any);
+    existingIds.add(subId);
+    changed = true;
+  }
+  return changed;
+}
+
+export async function hydrateUserProseSubmissionsFromFirestore(
+  db: SiteDatabase,
+  _fbUid: string,
+  idToken: string
+): Promise<boolean> {
+  return hydrateAdminProseSubmissionsFromFirestore(db, idToken);
+}
+
+export async function syncSiteFeedbackToFirestore(record: any, token: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !token) return false;
+  const id = sanitizeId(record?.id);
+  if (!id) return false;
+
+  const existing = await fetchFsGet(`siteFeedback/${id}`, token);
+  const existingCreatedAt = existing.doc?.fields?.createdAt;
+  const authorUid = sanitizeId(record.firebaseUid);
+  const guestUid = sanitizeId(record.guestUid);
+  const clientId = sanitizeId(record.clientId);
+
+  const res = await commitWritesDetailed(
+    [
+      buildUpdateWithServerUpdatedAt(
+        `${urls.docRoot}/siteFeedback/${id}`,
+        {
+          id,
+          ...(authorUid ? { authorUid } : {}),
+          ...(guestUid ? { guestUid } : {}),
+          ...(clientId ? { clientId } : {}),
+          displayName: (String(record.displayName || 'Гість').trim() || 'Гість').slice(0, 80),
+          ...(record.authorPhotoUrl && sanitizeMediaUrl(record.authorPhotoUrl, 500)
+            ? { authorPhotoUrl: sanitizeMediaUrl(record.authorPhotoUrl, 500) }
+            : {}),
+          ...(record.contact ? { contact: String(record.contact).slice(0, 100) } : {}),
+          message: (String(record.message || ' ').trim() || ' ').slice(0, 2000),
+          readByAdmin: Boolean(record.readByAdmin),
+          readByUser: record.readByUser !== false,
+          ...(record.adminReply ? { adminReply: String(record.adminReply).slice(0, 2000) } : {}),
+          ...(record.adminReplyAt ? { adminReplyAt: String(record.adminReplyAt).slice(0, 64) } : {}),
+          ...(record.adminReplyAuthorName
+            ? { adminReplyAuthorName: String(record.adminReplyAuthorName).slice(0, 80) }
+            : {}),
+        },
+        existingCreatedAt
+          ? { timestampCreatedAtField: existingCreatedAt }
+          : { transformCreatedAt: true }
+      ),
+    ],
+    token
+  );
+  return res.ok;
+}
+
+export async function hydrateAdminSiteFeedbackFromFirestore(
+  db: SiteDatabase,
+  adminToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+  const res = await fetchFsList('siteFeedback', auth.token);
+  if (!res.ok) return false;
+  if (!Array.isArray(db.feedback)) db.feedback = [];
+  const existingIds = new Set(db.feedback.map((f) => f.id));
+  let changed = false;
+
+  for (const doc of res.docs) {
+    const { id, data } = fromFsDocument(doc);
+    const fbId = sanitizeId(data.id || id);
+    if (!fbId || existingIds.has(fbId)) continue;
+    db.feedback.push({
+      id: fbId,
+      ...(typeof data.authorUid === 'string' && data.authorUid ? { firebaseUid: data.authorUid } : {}),
+      ...(typeof data.guestUid === 'string' && data.guestUid ? { guestUid: data.guestUid } : {}),
+      ...(typeof data.clientId === 'string' && data.clientId ? { clientId: data.clientId } : {}),
+      displayName: String(data.displayName || 'Гість'),
+      ...(typeof data.authorPhotoUrl === 'string' ? { authorPhotoUrl: data.authorPhotoUrl } : {}),
+      ...(typeof data.contact === 'string' ? { contact: data.contact } : {}),
+      message: String(data.message || ''),
+      readByAdmin: Boolean(data.readByAdmin),
+      readByUser: data.readByUser !== false,
+      ...(typeof data.adminReply === 'string' ? { adminReply: data.adminReply } : {}),
+      ...(typeof data.adminReplyAt === 'string' ? { adminReplyAt: data.adminReplyAt } : {}),
+      ...(typeof data.adminReplyAuthorName === 'string' ? { adminReplyAuthorName: data.adminReplyAuthorName } : {}),
+      createdAt: String(data.createdAt || doc.createTime || new Date().toISOString()),
+      updatedAt: String(data.updatedAt || doc.updateTime || new Date().toISOString()),
+    });
+    existingIds.add(fbId);
+    changed = true;
+  }
+  return changed;
+}
+
+export async function hydrateUserSiteFeedbackFromFirestore(
+  db: SiteDatabase,
+  _fbUid: string,
+  idToken: string
+): Promise<boolean> {
+  return hydrateAdminSiteFeedbackFromFirestore(db, idToken);
+}
+
+export async function deleteSiteFeedbackInFirestore(feedbackId: string, adminToken: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !adminToken) return false;
+  const id = sanitizeId(feedbackId);
+  if (!id) return false;
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/siteFeedback/${id}` }], adminToken);
+  return res.ok;
+}
+
+export async function deleteWeeklyHighlightInFirestore(
+  highlightId: string,
+  adminToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !adminToken) return false;
+  const id = sanitizeId(highlightId);
+  if (!id) return false;
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/weeklyHighlights/${id}` }], adminToken);
+  return res.ok;
+}
+
+// ============================================================================
+// Purge Helpers (Reset for Launch & Activity Reset)
+// ============================================================================
+
+async function purgeCollectionsList(
+  collections: string[],
+  adminToken?: string
+): Promise<{ ok: boolean; deletedDocs: number; failedCollections: string[] }> {
+  if (!isFirestorePersistenceActive()) {
+    return { ok: true, deletedDocs: 0, failedCollections: [] };
+  }
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) {
+    return { ok: false, deletedDocs: 0, failedCollections: [...collections] };
+  }
+
+  let deletedDocs = 0;
+  const failedCollections: string[] = [];
+
+  for (const col of collections) {
+    const listRes = await fetchFsList(col, auth.token);
+    if (!listRes.ok) {
+      failedCollections.push(col);
+      continue;
+    }
+    const writes = listRes.docs
+      .map((doc) => doc.name)
+      .filter(Boolean)
+      .map((name) => ({ delete: name }));
+    if (writes.length === 0) continue;
+    const commitRes = await commitWritesDetailed(writes, auth.token);
+    if (commitRes.ok) {
+      deletedDocs += writes.length;
+    } else {
+      failedCollections.push(col);
+    }
+  }
+
+  return {
+    ok: failedCollections.length === 0,
+    deletedDocs,
+    failedCollections,
+  };
+}
+
+export async function purgeActivityCollectionsInFirestore(
+  adminToken?: string
+): Promise<{ ok: boolean; deletedDocs: number; failedCollections: string[] }> {
+  return purgeCollectionsList(
+    [
+      'poemLikes',
+      'songLikes',
+      'reviews',
+      'workVotes',
+      'chatMessages',
+      'donations',
+      'orders',
+      'siteFeedback',
+      'weeklyHighlights',
+      'poemSubmissions',
+      'proseSubmissions',
+      'users',
+      'publicProfiles',
+    ],
+    adminToken
+  );
+}
+
+export async function purgeLeaderboardCollectionsInFirestore(
+  adminToken?: string
+): Promise<{ ok: boolean; deletedDocs: number; failedCollections: string[] }> {
+  return purgeCollectionsList(
+    ['poemLikes', 'songLikes', 'reviews', 'workVotes', 'donations', 'users', 'publicProfiles'],
+    adminToken
+  );
+}
+
+// ============================================================================
+// Chunked Public & Private Media Assets
+// ============================================================================
+
+const MEDIA_CHUNK_BYTES = 480_000; // Multiple of 3 -> 640,000 base64 chars (< 750,000 rule limit)
+
+function splitBufferToBase64Chunks(buffer: Buffer): string[] {
+  const chunks: string[] = [];
+  for (let offset = 0; offset < buffer.byteLength; offset += MEDIA_CHUNK_BYTES) {
+    const slice = buffer.subarray(offset, offset + MEDIA_CHUNK_BYTES);
+    chunks.push(slice.toString('base64'));
+  }
+  return chunks;
+}
+
+function makePrivateAssetDocId(kind: 'ebook' | 'prose_pdf', storageKey: string): string {
+  const hash = crypto.createHash('sha1').update(`${kind}:${storageKey}`).digest('hex').slice(0, 12);
+  const safeTail = sanitizeId(storageKey).slice(0, 96);
+  return `${kind}_${hash}_${safeTail}`.slice(0, 128);
+}
+
+export async function saveMediaAssetToFirestore(
+  filename: string,
+  mimeType: string,
+  buffer: Buffer,
+  token?: string,
+  options?: { ownerUid?: string }
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const urls = getBaseUrls();
+  if (!urls || !buffer || buffer.byteLength === 0) return false;
+  const auth = await resolveServerOnlyAuthToken(token);
+  if (!auth) return false;
+
+  const assetId = sanitizeId(filename);
+  if (!assetId) return false;
+  const ownerUid = sanitizeId(options?.ownerUid);
+
+  const writes: any[] = [];
+  if (buffer.byteLength <= MEDIA_CHUNK_BYTES) {
+    writes.push(
+      buildUpdateWithServerUpdatedAt(`${urls.docRoot}/mediaAssets/${assetId}`, {
+        id: assetId,
+        filename: String(filename).slice(0, 128),
+        mimeType: String(mimeType).slice(0, 32),
+        dataBase64: buffer.toString('base64'),
+        chunkCount: 0,
+        totalSize: buffer.byteLength,
+        ...(ownerUid ? { ownerUid } : {}),
+      })
+    );
+  } else {
+    const chunks = splitBufferToBase64Chunks(buffer);
+    if (chunks.length > 25) return false;
+    writes.push(
+      buildUpdateWithServerUpdatedAt(`${urls.docRoot}/mediaAssets/${assetId}`, {
+        id: assetId,
+        filename: String(filename).slice(0, 128),
+        mimeType: String(mimeType).slice(0, 32),
+        dataBase64: '',
+        chunkCount: chunks.length,
+        totalSize: buffer.byteLength,
+        ...(ownerUid ? { ownerUid } : {}),
+      })
+    );
+    chunks.forEach((b64, idx) => {
+      const chunkId = sanitizeCompositeId(`${assetId}__part_${idx}`);
+      writes.push(
+        buildUpdateWithServerUpdatedAt(`${urls.docRoot}/mediaAssetChunks/${chunkId}`, {
+          id: chunkId,
+          assetId,
+          partIndex: idx,
+          dataBase64: b64,
+          ...(ownerUid ? { ownerUid } : {}),
+        })
+      );
+    });
+  }
+
+  const res = await commitWritesDetailed(writes, auth.token);
+  return res.ok;
+}
+
+export async function loadMediaAssetFromFirestore(
+  filename: string
+): Promise<{ mimeType: string; buffer: Buffer } | null> {
+  if (!isFirestorePersistenceActive()) return null;
+  const assetId = sanitizeId(filename);
+  if (!assetId) return null;
+
+  const auth = await resolveServerOnlyAuthToken();
+  const rootRes = await fetchFsGet(`mediaAssets/${assetId}`, auth?.token);
+  if (rootRes.status === 404) return null;
+  if (!rootRes.ok || !rootRes.doc) {
+    throw new Error(`Firestore media asset fetch failed (${rootRes.status})`);
+  }
+
+  const { data } = fromFsDocument(rootRes.doc);
+  const mimeType = typeof data.mimeType === 'string' ? data.mimeType : 'application/octet-stream';
+  const chunkCount = typeof data.chunkCount === 'number' ? data.chunkCount : 0;
+
+  if (chunkCount <= 0) {
+    const b64 = typeof data.dataBase64 === 'string' ? data.dataBase64 : '';
+    if (!b64) return null;
+    return { mimeType, buffer: Buffer.from(b64, 'base64') };
+  }
+
+  const partBuffers: Buffer[] = [];
+  for (let i = 0; i < chunkCount; i += 1) {
+    const chunkId = sanitizeCompositeId(`${assetId}__part_${i}`);
+    const chunkRes = await fetchFsGet(`mediaAssetChunks/${chunkId}`, auth?.token);
+    if (!chunkRes.ok || !chunkRes.doc) {
+      throw new Error(`Firestore media asset fetch failed (chunk ${i}: ${chunkRes.status})`);
+    }
+    const cData = fromFsDocument(chunkRes.doc).data;
+    if (typeof cData.dataBase64 !== 'string' || !cData.dataBase64) {
+      throw new Error(`Firestore media asset fetch failed (empty chunk ${i})`);
+    }
+    partBuffers.push(Buffer.from(cData.dataBase64, 'base64'));
+  }
+
+  return { mimeType, buffer: Buffer.concat(partBuffers) };
+}
+
+export async function savePrivateMediaAssetToFirestore(
+  kind: 'ebook' | 'prose_pdf',
+  storageKey: string,
+  mimeType: string,
+  buffer: Buffer,
+  token?: string,
+  options?: { fileName?: string }
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const urls = getBaseUrls();
+  if (!urls || !storageKey || !buffer || buffer.byteLength === 0) return false;
+  const auth = await resolveServerOnlyAuthToken(token);
+  if (!auth) return false;
+
+  const assetId = makePrivateAssetDocId(kind, storageKey);
+  const fileName = String(options?.fileName || path.basename(storageKey) || 'file').slice(0, 250);
+  const writes: any[] = [];
+
+  if (buffer.byteLength <= MEDIA_CHUNK_BYTES) {
+    writes.push(
+      buildUpdateWithServerUpdatedAt(`${urls.docRoot}/privateMediaAssets/${assetId}`, {
+        id: assetId,
+        kind,
+        storageKey: String(storageKey).slice(0, 250),
+        fileName,
+        mimeType: String(mimeType || 'application/octet-stream').slice(0, 150),
+        fileSize: buffer.byteLength,
+        chunkCount: 0,
+        dataBase64: buffer.toString('base64'),
+      })
+    );
+  } else {
+    const chunks = splitBufferToBase64Chunks(buffer);
+    if (chunks.length > 100) return false;
+    writes.push(
+      buildUpdateWithServerUpdatedAt(`${urls.docRoot}/privateMediaAssets/${assetId}`, {
+        id: assetId,
+        kind,
+        storageKey: String(storageKey).slice(0, 250),
+        fileName,
+        mimeType: String(mimeType || 'application/octet-stream').slice(0, 150),
+        fileSize: buffer.byteLength,
+        chunkCount: chunks.length,
+        dataBase64: '',
+      })
+    );
+    chunks.forEach((b64, idx) => {
+      const chunkId = sanitizeCompositeId(`${assetId}__part_${idx}`);
+      writes.push(
+        buildUpdateWithServerUpdatedAt(`${urls.docRoot}/privateMediaChunks/${chunkId}`, {
+          id: chunkId,
+          assetId,
+          partIndex: idx,
+          dataBase64: b64,
+        })
+      );
+    });
+  }
+
+  const res = await commitWritesDetailed(writes, auth.token);
+  return res.ok;
+}
+
+export async function hasPrivateMediaAssetInFirestore(
+  kind: 'ebook' | 'prose_pdf',
+  storageKey: string,
+  token?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive() || !storageKey) return false;
+  const auth = await resolveServerOnlyAuthToken(token);
+  if (!auth) return false;
+  const assetId = makePrivateAssetDocId(kind, storageKey);
+  const res = await fetchFsGet(`privateMediaAssets/${assetId}`, auth.token);
+  return res.ok && Boolean(res.doc);
+}
+
+export async function loadPrivateMediaAssetFromFirestore(
+  kind: 'ebook' | 'prose_pdf',
+  storageKey: string,
+  token?: string
+): Promise<{ mimeType: string; fileName: string; buffer: Buffer } | null> {
+  if (!isFirestorePersistenceActive() || !storageKey) return null;
+  const auth = await resolveServerOnlyAuthToken(token);
+  if (!auth) return null;
+  const assetId = makePrivateAssetDocId(kind, storageKey);
+  const rootRes = await fetchFsGet(`privateMediaAssets/${assetId}`, auth.token);
+  if (!rootRes.ok || !rootRes.doc) return null;
+
+  const { data } = fromFsDocument(rootRes.doc);
+  const mimeType = typeof data.mimeType === 'string' ? data.mimeType : 'application/octet-stream';
+  const fileName = typeof data.fileName === 'string' ? data.fileName : path.basename(storageKey);
+  const chunkCount = typeof data.chunkCount === 'number' ? data.chunkCount : 0;
+
+  if (chunkCount <= 0) {
+    const b64 = typeof data.dataBase64 === 'string' ? data.dataBase64 : '';
+    if (!b64) return null;
+    return { mimeType, fileName, buffer: Buffer.from(b64, 'base64') };
+  }
+
+  const parts: Buffer[] = [];
+  for (let i = 0; i < chunkCount; i += 1) {
+    const chunkId = sanitizeCompositeId(`${assetId}__part_${i}`);
+    const chunkRes = await fetchFsGet(`privateMediaChunks/${chunkId}`, auth.token);
+    if (!chunkRes.ok || !chunkRes.doc) return null;
+    const cData = fromFsDocument(chunkRes.doc).data;
+    if (typeof cData.dataBase64 !== 'string' || !cData.dataBase64) return null;
+    parts.push(Buffer.from(cData.dataBase64, 'base64'));
+  }
+
+  return { mimeType, fileName, buffer: Buffer.concat(parts) };
+}
+
+export async function deletePrivateMediaAssetFromFirestore(
+  kind: 'ebook' | 'prose_pdf',
+  storageKey: string,
+  token?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive() || !storageKey) return true;
+  const urls = getBaseUrls();
+  if (!urls) return true;
+  const auth = await resolveServerOnlyAuthToken(token);
+  if (!auth) return false;
+
+  const assetId = makePrivateAssetDocId(kind, storageKey);
+  const rootRes = await fetchFsGet(`privateMediaAssets/${assetId}`, auth.token);
+  if (rootRes.status === 404) return true;
+  if (!rootRes.ok || !rootRes.doc) return false;
+
+  const { data } = fromFsDocument(rootRes.doc);
+  const chunkCount = typeof data.chunkCount === 'number' ? data.chunkCount : 0;
+  const writes: any[] = [{ delete: `${urls.docRoot}/privateMediaAssets/${assetId}` }];
+  for (let i = 0; i < chunkCount; i += 1) {
+    const chunkId = sanitizeCompositeId(`${assetId}__part_${i}`);
+    writes.push({ delete: `${urls.docRoot}/privateMediaChunks/${chunkId}` });
+  }
+
+  const res = await commitWritesDetailed(writes, auth.token);
+  return res.ok;
+}
+
+export async function backupReferencedLocalMediaToFirestore(
+  db: SiteDatabase,
+  token?: string,
+  dataDir?: string
+): Promise<number> {
+  if (!isFirestorePersistenceActive() || !dataDir) return 0;
+  const auth = await resolveServerOnlyAuthToken(token);
+  if (!auth) return 0;
+
+  const uploadNames = new Set<string>();
+  const addUrl = (u?: string) => {
+    if (typeof u === 'string' && u.startsWith('/uploads/')) {
+      const name = path.basename(u.slice('/uploads/'.length).split('?')[0]);
+      if (name) uploadNames.add(name);
+    }
+  };
+
+  addUrl(db.authorPhotoUrl);
+  for (const u of db.authorPhotos || []) addUrl(u);
+  for (const p of db.poems || []) addUrl(p.imageUrl);
+  for (const w of db.prose || []) {
+    for (const u of w.moodboardUrls || []) addUrl(u);
+  }
+  for (const b of db.blog || []) addUrl(b.coverImage);
+  for (const p of db.products || []) addUrl(p.coverImage);
+  for (const c of db.songCollections || []) {
+    for (const u of c.photos || []) addUrl(u);
+  }
+
+  let backedUp = 0;
+  const uploadsDir = path.join(dataDir, 'uploads');
+  for (const name of uploadNames) {
+    const fullPath = path.join(uploadsDir, name);
+    try {
+      if (!fs.existsSync(fullPath)) continue;
+      const assetId = sanitizeId(name);
+      const exists = await fetchFsGet(`mediaAssets/${assetId}`, auth.token);
+      if (exists.ok && exists.doc) continue;
+      const buf = await fs.promises.readFile(fullPath);
+      const ext = path.extname(name).toLowerCase();
+      const mime =
+        ext === '.png'
+          ? 'image/png'
+          : ext === '.webp'
+            ? 'image/webp'
+            : ext === '.gif'
+              ? 'image/gif'
+              : 'image/jpeg';
+      const ok = await saveMediaAssetToFirestore(name, mime, buf, auth.token);
+      if (ok) backedUp += 1;
+    } catch {
+      // Non-fatal backup error
+    }
+  }
+  return backedUp;
 }
 
 // ============================================================================
@@ -550,6 +4199,7 @@ export async function deleteGuestAccountDocFromFirestore(
   uid: string,
   serverTokenOverride?: string
 ): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
   const urls = getBaseUrls();
   if (!urls) return true;
   const safeUid = sanitizeId(uid);
@@ -581,6 +4231,7 @@ export async function syncGuestAccountToFirestore(
   account: GuestAccountRecord,
   serverTokenOverride?: string
 ): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
   const urls = getBaseUrls();
   if (!urls) return true;
   const safeUid = sanitizeId(account.uid);
@@ -613,10 +4264,8 @@ export async function syncGuestAccountToFirestore(
         );
         const localMaxMs = getGuestAccountFreshnessMs(account);
         if (remoteMaxMs > localMaxMs && localMaxMs > 0) {
-          // Remote document is strictly newer than local payload; do not overwrite fresher Firestore state
           return true;
         }
-        // Preserve strictly newer PIN or like sub-states if cloud sub-timestamp is ahead
         const remotePinMs = parseIsoTimestampMs(remoteAcc.pinUpdatedAt);
         const localPinMs = parseIsoTimestampMs(account.pinUpdatedAt);
         if (remotePinMs > localPinMs && localPinMs > 0) {
@@ -743,6 +4392,7 @@ export async function hydrateGuestAccountsFromFirestore(
   db: SiteDatabase,
   serverTokenOverride?: string
 ): Promise<{ ok: boolean; changed: boolean }> {
+  if (!isFirestorePersistenceActive()) return { ok: true, changed: false };
   const urls = getBaseUrls();
   if (!urls) return { ok: true, changed: false };
   const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
@@ -804,7 +4454,6 @@ export async function hydrateGuestAccountsFromFirestore(
 
       const beforeJson = JSON.stringify(existing);
 
-      // Pin state merged independently by pinUpdatedAt
       const localPinMs = parseIsoTimestampMs(existing.pinUpdatedAt);
       const cloudPinMs = parseIsoTimestampMs(cloudAcc.pinUpdatedAt);
       const useCloudPin =
@@ -828,7 +4477,6 @@ export async function hydrateGuestAccountsFromFirestore(
         if (cloudAcc.pinUpdatedAt) existing.pinUpdatedAt = cloudAcc.pinUpdatedAt;
       }
 
-      // Poem likes merged independently by likedUpdatedAt
       const localLikeMs = parseIsoTimestampMs(existing.likedUpdatedAt);
       const cloudLikeMs = parseIsoTimestampMs(cloudAcc.likedUpdatedAt);
       if (cloudLikeMs > localLikeMs || (cloudLikeMs === localLikeMs && cloudIsFresher && cloudAcc.likedPoemIds)) {
@@ -836,7 +4484,6 @@ export async function hydrateGuestAccountsFromFirestore(
         if (cloudAcc.likedUpdatedAt) existing.likedUpdatedAt = cloudAcc.likedUpdatedAt;
       }
 
-      // Song likes merged independently by songLikesUpdatedAt
       const localSongLikeMs = parseIsoTimestampMs(existing.songLikesUpdatedAt);
       const cloudSongLikeMs = parseIsoTimestampMs(cloudAcc.songLikesUpdatedAt);
       if (
@@ -847,7 +4494,6 @@ export async function hydrateGuestAccountsFromFirestore(
         if (cloudAcc.songLikesUpdatedAt) existing.songLikesUpdatedAt = cloudAcc.songLikesUpdatedAt;
       }
 
-      // Seen section items: union
       if (cloudAcc.seenSectionItems) {
         const nextSeen = { ...(existing.seenSectionItems || {}) };
         for (const sec of ['poetry', 'prose', 'blog', 'store'] as const) {
@@ -863,7 +4509,6 @@ export async function hydrateGuestAccountsFromFirestore(
         }
       }
 
-      // Numeric stats
       if (typeof cloudAcc.totalTimeSeconds === 'number') {
         existing.totalTimeSeconds = Math.max(existing.totalTimeSeconds || 0, cloudAcc.totalTimeSeconds);
       }
@@ -871,14 +4516,12 @@ export async function hydrateGuestAccountsFromFirestore(
         existing.purchasesCount = Math.max(existing.purchasesCount || 0, cloudAcc.purchasesCount);
       }
 
-      // Uploaded avatars union
       if (Array.isArray(cloudAcc.uploadedAvatars) && cloudAcc.uploadedAvatars.length > 0) {
         existing.uploadedAvatars = Array.from(
           new Set([...(existing.uploadedAvatars || []), ...cloudAcc.uploadedAvatars])
         ).slice(0, 20);
       }
 
-      // Scalar profile fields: apply only if cloud record is strictly newer
       if (cloudIsFresher) {
         if (cloudAcc.displayName) existing.displayName = cloudAcc.displayName;
         if (cloudAcc.email && !existing.email) existing.email = cloudAcc.email;
@@ -920,7 +4563,6 @@ export async function hydrateGuestAccountsFromFirestore(
 
 // ============================================================================
 // Server-only paymentIntents collection (allow read, write: if false in rules)
-// Covers Monobank acquiring invoices + Monobank Jar payment/donation intents.
 // ============================================================================
 
 export interface FirestorePaymentInvoiceIntent {
@@ -1144,6 +4786,7 @@ export async function syncPaymentIntentToFirestore(
   record: FirestorePaymentIntentRecord,
   serverTokenOverride?: string
 ): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
   const urls = getBaseUrls();
   if (!urls) return true;
 
@@ -1188,7 +4831,6 @@ export async function syncPaymentIntentToFirestore(
           remoteRank > localRank ||
           (remoteRank === localRank && existingParsed.updatedAtMs > localUpdatedAtMs)
         ) {
-          // Never downgrade terminal payment status or overwrite fresher payment state
           return true;
         }
       }
@@ -1280,6 +4922,7 @@ export async function syncPaymentIntentToFirestore(
 export async function hydratePaymentIntentsFromFirestore(
   serverTokenOverride?: string
 ): Promise<{ ok: boolean; records: FirestorePaymentIntentRecord[] }> {
+  if (!isFirestorePersistenceActive()) return { ok: true, records: [] };
   const urls = getBaseUrls();
   if (!urls) return { ok: true, records: [] };
   const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
@@ -1315,6 +4958,7 @@ export async function anonymizePaymentIntentsInFirestore(
   emailNorm?: string,
   serverTokenOverride?: string
 ): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
   const urls = getBaseUrls();
   if (!urls) return true;
   const uidSet = new Set(targetUids.map((u) => u.trim()).filter(Boolean));
@@ -1361,5 +5005,3 @@ export async function anonymizePaymentIntentsInFirestore(
   }
   return allOk;
 }
-
-export * from './firestoreStubs.ts';

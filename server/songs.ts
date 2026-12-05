@@ -22,21 +22,26 @@ import type {
 } from './seedData.ts';
 import {
   checkRateLimit,
+  consumePendingCloudSyncSlices,
   ensureDatabase,
   getCatalogRevision,
   getClientIpHash,
   saveDatabase,
   triggerImmediateGcsBackup,
   verifySameOrigin,
+  type CloudSyncSlice,
 } from './db.ts';
 import {
   authenticateGuestRequest,
   ensureAllPublicStateHydrated,
+  extractBearerToken,
   getCachedAdminToken,
   tryAuthenticateOptionalGuest,
 } from './auth.ts';
 import {
   buildCollectionTrackLikeKey,
+  isFirestorePersistenceActive,
+  syncDatabaseToFirestore,
   syncGuestLikesToFirestore,
   syncSingleSongLikesToFirestore,
 } from './firestoreSync.ts';
@@ -72,6 +77,27 @@ export function bumpSongsResponseVersion(): number {
 
 export function resetSongsResponseCache(): void {
   songsResponseVersion += 1;
+}
+
+async function flushSongsSliceToFirestoreNow(
+  req: Request,
+  res: Response,
+  db: SiteDatabase,
+  fallbackSlices: CloudSyncSlice[] = ['songs']
+): Promise<void> {
+  const dirtySlices = consumePendingCloudSyncSlices();
+  res.locals.skipAutoCloudSync = true;
+  if (!isFirestorePersistenceActive()) return;
+  const token = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+  const adminUid =
+    (typeof res.locals.adminUid === 'string' && res.locals.adminUid) ||
+    getCachedAdminToken()?.uid ||
+    '';
+  if (token && adminUid) {
+    const targetSlices: CloudSyncSlice[] =
+      dirtySlices.length > 0 ? dirtySlices : fallbackSlices;
+    await syncDatabaseToFirestore(db, token, adminUid, targetSlices).catch(() => false);
+  }
 }
 
 function stripControlChars(value: string): string {
@@ -2075,6 +2101,12 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
             }
           : {}),
       });
+      await flushSongsSliceToFirestoreNow(
+        req,
+        res,
+        db,
+        migratedAccountLikes ? ['songs', 'community'] : ['songs']
+      );
     }
 
     const allEnriched = db.songs
@@ -2091,7 +2123,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     res.status(addedSongsRaw.length > 0 ? 201 : 200).json(payload);
   });
 
-  app.put('/api/author/songs/:id', (req: Request, res: Response) => {
+  app.put('/api/author/songs/:id', async (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -2141,11 +2173,12 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       slices: ['songs'],
     });
     void triggerImmediateGcsBackup('songs_updated');
+    await flushSongsSliceToFirestoreNow(req, res, db);
 
     res.json({ song: enrichSongForViewer(db.songs[index], db) });
   });
 
-  app.delete('/api/author/songs/:id', (req: Request, res: Response) => {
+  app.delete('/api/author/songs/:id', async (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -2176,6 +2209,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       slices: ['songs'],
     });
     void triggerImmediateGcsBackup('songs_updated');
+    await flushSongsSliceToFirestoreNow(req, res, db);
 
     res.json({ deletedId: songId });
   });
@@ -2442,6 +2476,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
         ...(collectionArtwork ? { artworkUrl: collectionArtwork } : {}),
       },
     });
+    await flushSongsSliceToFirestoreNow(req, res, db);
 
     res.status(201).json({
       collection: enrichSongCollectionForViewer(record, db),
@@ -2540,6 +2575,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       slices: ['songs'],
     });
     void triggerImmediateGcsBackup('songs_updated');
+    await flushSongsSliceToFirestoreNow(req, res, db);
 
     res.json({
       collection: enrichSongCollectionForViewer(updated, db),
@@ -2547,7 +2583,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     });
   });
 
-  app.delete('/api/author/song-collections/:id', (req: Request, res: Response) => {
+  app.delete('/api/author/song-collections/:id', async (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -2574,6 +2610,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       slices: ['songs'],
     });
     void triggerImmediateGcsBackup('songs_updated');
+    await flushSongsSliceToFirestoreNow(req, res, db);
 
     res.json({
       deletedId: collectionId,
@@ -2590,7 +2627,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     res.json({ submissions });
   });
 
-  app.post('/api/author/song-submissions/:id/approve', (req: Request, res: Response) => {
+  app.post('/api/author/song-submissions/:id/approve', async (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -2721,6 +2758,13 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       });
     }
 
+    await flushSongsSliceToFirestoreNow(
+      req,
+      res,
+      db,
+      migratedAccountLikes ? ['songs', 'community'] : ['songs']
+    );
+
     res.json({
       submission: toPublicSongSubmission(updatedSub),
       song: enrichSongForViewer(targetSong, db),
@@ -2778,6 +2822,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       slices: ['songs'],
       bumpCatalogRevision: false,
     });
+    void triggerImmediateGcsBackup('songs_updated');
 
     res.json({
       submission: toPublicSongSubmission(updatedSub),
@@ -2809,6 +2854,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       slices: ['songs'],
       bumpCatalogRevision: false,
     });
+    void triggerImmediateGcsBackup('songs_updated');
 
     res.json({ deletedId: subId });
   });
