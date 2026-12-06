@@ -153,9 +153,11 @@ async function startServer() {
         // Firestore is the durable store when GCS backup is off: retry until hydrated.
         const delaysMs = [0, 1500, 3000, 6000, 12000];
         for (const delay of delaysMs) {
+          if (isFirestoreQuotaBlocked()) return;
           if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+          if (isFirestoreQuotaBlocked()) return;
           await ensureAllPublicStateHydrated(initialDb);
-          if (cloudSyncState.publicHydrated) return;
+          if (cloudSyncState.publicHydrated || isFirestoreQuotaBlocked()) return;
         }
         console.error('Initial catalog hydration did not complete after retries');
       })().catch((err) => {

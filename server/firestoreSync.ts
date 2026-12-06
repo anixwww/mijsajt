@@ -175,14 +175,38 @@ export function clearFirestoreCollectionCache(): void {
   collectionDiffCache.clear();
 }
 
+function extractCleanFirestoreError(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: { message?: unknown; status?: unknown };
+      message?: unknown;
+    };
+    const msg =
+      typeof parsed?.error?.message === 'string'
+        ? parsed.error.message
+        : typeof parsed?.message === 'string'
+          ? parsed.message
+          : trimmed;
+    return msg.replace(/\s+/g, ' ').trim().slice(0, 260);
+  } catch {
+    return trimmed.replace(/\s+/g, ' ').trim().slice(0, 260);
+  }
+}
+
 function recordQuotaExhausted(context: string, detail?: string): void {
+  const wasBlocked = isFirestoreQuotaBlocked();
   quotaBlockedUntilMs = Date.now() + QUOTA_COOLDOWN_MS;
   lastQuotaErrorAt = new Date().toISOString();
-  lastQuotaError = detail
-    ? `${context}: ${detail}`.slice(0, 300)
+  const cleanDetail = detail ? extractCleanFirestoreError(detail) : '';
+  lastQuotaError = cleanDetail
+    ? `${context}: ${cleanDetail}`.slice(0, 280)
     : `${context}: Firestore quota exceeded (HTTP 429)`;
   cloudSyncState.lastSyncError = lastQuotaError;
-  logFirestoreError(context, lastQuotaError);
+  if (!wasBlocked && process.env.NODE_ENV !== 'test' && !process.env.NODE_TEST_CONTEXT) {
+    console.warn(`[FirestoreSync] ${lastQuotaError}`);
+  }
 }
 
 export function getFirestoreSyncStatus() {
@@ -614,10 +638,11 @@ async function commitWritesDetailed(
       });
       if (!res.ok) {
         const errorText = await res.text().catch(() => '');
+        const cleanError = extractCleanFirestoreError(errorText);
         if (res.status === 429) {
-          recordQuotaExhausted('commitWrites', errorText);
+          recordQuotaExhausted('commitWrites', cleanError);
         }
-        return { status: res.status, ok: false, errorText: errorText.slice(0, 300) };
+        return { status: res.status, ok: false, errorText: cleanError };
       }
     } catch (err) {
       return {
@@ -2765,7 +2790,9 @@ export async function syncDatabaseToFirestore(
         }
         cloudSyncState.lastSyncOk = false;
         cloudSyncState.lastSyncError = `Partial commit failed [${failedLabels.join(', ')}]${lastErrText ? `: ${lastErrText}` : ''}`;
-        logFirestoreError('syncDatabaseToFirestore', cloudSyncState.lastSyncError);
+        if (!isFirestoreQuotaBlocked()) {
+          logFirestoreError('syncDatabaseToFirestore', cloudSyncState.lastSyncError);
+        }
         return false;
       }
       cloudSyncState.lastSyncAt = new Date().toISOString();
@@ -3376,7 +3403,7 @@ export async function hydrateCommunityStateFromFirestore(
         }
       }
 
-      if (auth) {
+      if (auth && !isFirestoreQuotaBlocked()) {
         const gaRes = await hydrateGuestAccountsFromFirestore(db, auth.token);
         if (gaRes.changed) changed = true;
       }
@@ -3386,6 +3413,10 @@ export async function hydrateCommunityStateFromFirestore(
       }
       if (reconcileSongLikesFromAccounts(db)) {
         changed = true;
+      }
+
+      if (isFirestoreQuotaBlocked() && !changed) {
+        return false;
       }
 
       cloudSyncState.communityHydrated = true;
@@ -6103,6 +6134,7 @@ export async function deleteGuestAccountDocFromFirestore(
   serverTokenOverride?: string
 ): Promise<boolean> {
   if (!isFirestorePersistenceActive()) return true;
+  if (isFirestoreQuotaBlocked()) return false;
   const urls = getBaseUrls();
   if (!urls) return true;
   const safeUid = sanitizeId(uid);
@@ -6120,8 +6152,9 @@ export async function deleteGuestAccountDocFromFirestore(
     if (!res.ok) {
       if (auth.isServerToken && (res.status === 401 || res.status === 403)) {
         markServerFirestoreTokenForbidden();
+      } else if (res.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('deleteGuestAccountDocFromFirestore', `Delete failed (${res.status}) for ${safeUid}`);
       }
-      logFirestoreError('deleteGuestAccountDocFromFirestore', `Delete failed (${res.status}) for ${safeUid}`);
     }
     return res.ok;
   } catch (err) {
@@ -6135,6 +6168,7 @@ export async function syncGuestAccountToFirestore(
   serverTokenOverride?: string
 ): Promise<boolean> {
   if (!isFirestorePersistenceActive()) return true;
+  if (isFirestoreQuotaBlocked()) return false;
   const urls = getBaseUrls();
   if (!urls) return true;
   const safeUid = sanitizeId(account.uid);
@@ -6149,11 +6183,12 @@ export async function syncGuestAccountToFirestore(
     const existingResp = await fetchFsGet(`guestAccounts/${safeUid}`, auth.token);
     if (auth.isServerToken && (existingResp.status === 401 || existingResp.status === 403)) {
       markServerFirestoreTokenForbidden();
-      logFirestoreError('syncGuestAccountToFirestore', `Forbidden (${existingResp.status}) for ${safeUid}`);
       return false;
     }
     if (existingResp.status !== 200 && existingResp.status !== 404) {
-      logFirestoreError('syncGuestAccountToFirestore', `GET status ${existingResp.status} for ${safeUid}`);
+      if (existingResp.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('syncGuestAccountToFirestore', `GET status ${existingResp.status} for ${safeUid}`);
+      }
       return false;
     }
 
@@ -6281,8 +6316,9 @@ export async function syncGuestAccountToFirestore(
     if (!res.ok) {
       if (auth.isServerToken && (res.status === 401 || res.status === 403)) {
         markServerFirestoreTokenForbidden();
+      } else if (res.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('syncGuestAccountToFirestore', `Commit failed (${res.status}) for ${safeUid}`);
       }
-      logFirestoreError('syncGuestAccountToFirestore', `Commit failed (${res.status}) for ${safeUid}`);
     }
     return res.ok;
   } catch (err) {
@@ -6296,6 +6332,7 @@ export async function hydrateGuestAccountsFromFirestore(
   serverTokenOverride?: string
 ): Promise<{ ok: boolean; changed: boolean }> {
   if (!isFirestorePersistenceActive()) return { ok: true, changed: false };
+  if (isFirestoreQuotaBlocked()) return { ok: false, changed: false };
   const urls = getBaseUrls();
   if (!urls) return { ok: true, changed: false };
   const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
@@ -6308,11 +6345,12 @@ export async function hydrateGuestAccountsFromFirestore(
     const listRes = await fetchFsList('guestAccounts', auth.token);
     if (auth.isServerToken && (listRes.status === 401 || listRes.status === 403)) {
       markServerFirestoreTokenForbidden();
-      logFirestoreError('hydrateGuestAccountsFromFirestore', `Forbidden (${listRes.status})`);
       return { ok: false, changed: false };
     }
     if (!listRes.ok) {
-      logFirestoreError('hydrateGuestAccountsFromFirestore', `List failed (${listRes.status})`);
+      if (listRes.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('hydrateGuestAccountsFromFirestore', `List failed (${listRes.status})`);
+      }
       return { ok: false, changed: false };
     }
 
@@ -6690,6 +6728,7 @@ export async function syncPaymentIntentToFirestore(
   serverTokenOverride?: string
 ): Promise<boolean> {
   if (!isFirestorePersistenceActive()) return true;
+  if (isFirestoreQuotaBlocked()) return false;
   const urls = getBaseUrls();
   if (!urls) return true;
 
@@ -6707,11 +6746,12 @@ export async function syncPaymentIntentToFirestore(
     const existingResp = await fetchFsGet(`paymentIntents/${docId}`, auth.token);
     if (auth.isServerToken && (existingResp.status === 401 || existingResp.status === 403)) {
       markServerFirestoreTokenForbidden();
-      logFirestoreError('syncPaymentIntentToFirestore', `Forbidden (${existingResp.status}) for ${docId}`);
       return false;
     }
     if (existingResp.status !== 200 && existingResp.status !== 404) {
-      logFirestoreError('syncPaymentIntentToFirestore', `GET status ${existingResp.status} for ${docId}`);
+      if (existingResp.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('syncPaymentIntentToFirestore', `GET status ${existingResp.status} for ${docId}`);
+      }
       return false;
     }
 
@@ -6812,8 +6852,9 @@ export async function syncPaymentIntentToFirestore(
     if (!res.ok) {
       if (auth.isServerToken && (res.status === 401 || res.status === 403)) {
         markServerFirestoreTokenForbidden();
+      } else if (res.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('syncPaymentIntentToFirestore', `Commit failed (${res.status}) for ${docId}`);
       }
-      logFirestoreError('syncPaymentIntentToFirestore', `Commit failed (${res.status}) for ${docId}`);
     }
     return res.ok;
   } catch (err) {
@@ -6826,6 +6867,7 @@ export async function hydratePaymentIntentsFromFirestore(
   serverTokenOverride?: string
 ): Promise<{ ok: boolean; records: FirestorePaymentIntentRecord[] }> {
   if (!isFirestorePersistenceActive()) return { ok: true, records: [] };
+  if (isFirestoreQuotaBlocked()) return { ok: false, records: [] };
   const urls = getBaseUrls();
   if (!urls) return { ok: true, records: [] };
   const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
@@ -6838,11 +6880,12 @@ export async function hydratePaymentIntentsFromFirestore(
     const listRes = await fetchFsList('paymentIntents', auth.token);
     if (auth.isServerToken && (listRes.status === 401 || listRes.status === 403)) {
       markServerFirestoreTokenForbidden();
-      logFirestoreError('hydratePaymentIntentsFromFirestore', `Forbidden (${listRes.status})`);
       return { ok: false, records: [] };
     }
     if (!listRes.ok) {
-      logFirestoreError('hydratePaymentIntentsFromFirestore', `List failed (${listRes.status})`);
+      if (listRes.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('hydratePaymentIntentsFromFirestore', `List failed (${listRes.status})`);
+      }
       return { ok: false, records: [] };
     }
 
