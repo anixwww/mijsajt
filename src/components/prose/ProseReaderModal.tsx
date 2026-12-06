@@ -1731,25 +1731,16 @@ export function ProseReaderModal({
                         )}
 
                         {activeWork.userRating !== null && (
-                          <>
-                            <span aria-hidden="true" className="text-parchment dark:text-[#454545]">
-                              ·
-                            </span>
-                            <span className="text-pine-deep dark:text-silver font-medium">
-                              Ваша: {activeWork.userRating.toFixed(1)}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={ratingSubmittingId === activeWork.id}
-                              onClick={() => handleWithdrawRating(activeWork)}
-                              title="Відкликати свою оцінку"
-                              aria-label="Відкликати свою оцінку"
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-transparent text-xs font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
-                            >
-                              <Trash2 className="w-3 h-3" strokeWidth={1.8} />
-                              <span>Прибрати</span>
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            disabled={ratingSubmittingId === activeWork.id}
+                            onClick={() => handleWithdrawRating(activeWork)}
+                            title="Відкликати свою оцінку"
+                            aria-label="Відкликати свою оцінку"
+                            className="inline-flex items-center justify-center p-1 rounded-md bg-transparent text-xs font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.8} />
+                          </button>
                         )}
                       </div>
                     </div>

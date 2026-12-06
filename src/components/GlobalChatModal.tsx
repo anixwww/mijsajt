@@ -27,7 +27,6 @@ import type {
   UserTopBadges,
 } from '../types.ts';
 import { useUiStore } from '../store/useUiStore.ts';
-import { shouldShowChatMessage, useChatSystemFilters } from '../utils/chatFeedSettings.ts';
 import {
   doesChatSongMatchActive,
   refreshCatalogForNewsMessageIfNeeded,
@@ -179,10 +178,9 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const authorMetaByUidRef = useRef<Record<string, ChatAuthorMeta>>(
     initialCacheRef.current?.authorMetaByUid || {}
   );
-  const [chatFilters] = useChatSystemFilters();
   const visibleMessages = useMemo(
-    () => messages.filter((m) => shouldShowChatMessage(m, chatFilters)),
-    [messages, chatFilters]
+    () => messages.filter((m) => !m.isSystem && m.authorUid !== 'system_news'),
+    [messages]
   );
   const listRef = useRef<ListImperativeAPI | null>(null);
   const messagesCountRef = useRef(visibleMessages.length);
@@ -831,14 +829,19 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             refreshCatalogForNewsMessageIfNeeded(incoming);
             mergeIncomingMessagesRef.current([incoming], 'merge');
             setError(null);
-            if (shouldAutoScrollRef.current) {
-              window.requestAnimationFrame(() => scrollToBottomRef.current(true));
-            } else {
-              const myUid = guestUserRef.current?.uid;
-              const myFbUid = guestUserRef.current?.firebaseUid;
-              const fromMe = incoming.authorUid === myUid || (myFbUid && incoming.authorUid === myFbUid);
-              if (!fromMe) {
-                setUnreadWhileScrolled((c) => c + 1);
+            const isSystemIncoming = Boolean(
+              incoming.isSystem || incoming.authorUid === 'system_news'
+            );
+            if (!isSystemIncoming) {
+              if (shouldAutoScrollRef.current) {
+                window.requestAnimationFrame(() => scrollToBottomRef.current(true));
+              } else {
+                const myUid = guestUserRef.current?.uid;
+                const myFbUid = guestUserRef.current?.firebaseUid;
+                const fromMe = incoming.authorUid === myUid || (myFbUid && incoming.authorUid === myFbUid);
+                if (!fromMe) {
+                  setUnreadWhileScrolled((c) => c + 1);
+                }
               }
             }
             return;
@@ -2181,7 +2184,13 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         <div className="px-4 sm:px-5 h-14 sm:h-[60px] flex items-center justify-between gap-2 bg-transparent shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="min-w-0">
-              <p className="text-xs text-parchment/85 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+              <h2
+                id="global-chat-title"
+                className="text-sm font-bold text-ink dark:text-paper leading-tight"
+              >
+                Чат
+              </h2>
+              <p className="text-xs text-ink-muted dark:text-parchment/85 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
                 <span
                   className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
                     wsStatus === 'connected' || firestoreConnected
@@ -2314,6 +2323,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
         {/* Pinned Message Banner at top of chat window */}
         {chatMeta.pinnedMessage &&
+          !chatMeta.pinnedMessage.isSystem &&
+          chatMeta.pinnedMessage.authorUid !== 'system_news' &&
           (() => {
             const pinnedMeta = chatMeta.pinnedMessage;
             const liveMsg = messages.find((m) => m.id === pinnedMeta.id);
@@ -2636,9 +2647,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               </div>
               <p className="text-sm font-semibold text-paper">Поки немає повідомлень</p>
               <p className="text-xs text-parchment/80 max-w-xs leading-relaxed">
-                {messages.length > 0
-                  ? 'Сповіщення приховані фільтрами. Напишіть повідомлення або змініть налаштування в меню.'
-                  : 'Напишіть першим, щоб почати розмову з читачами сайту.'}
+                Напишіть першим, щоб почати розмову з читачами сайту.
               </p>
             </div>
           ) : (

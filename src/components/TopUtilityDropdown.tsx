@@ -16,12 +16,12 @@ import {
   Mail,
   Menu,
   MessageSquare,
+  Newspaper,
   Pencil,
   RefreshCw,
   Trash2,
   Table,
   User,
-  UserX,
   X,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
@@ -306,6 +306,8 @@ export function TopUtilityDropdown({
   const setSnowfallEnabled = useUiStore((s) => s.setSnowfallEnabled);
   const heroMarqueeVisible = useUiStore((s) => s.heroMarqueeVisible);
   const setHeroMarqueeVisible = useUiStore((s) => s.setHeroMarqueeVisible);
+  const heroNewsVisible = useUiStore((s) => s.heroNewsVisible);
+  const setHeroNewsVisible = useUiStore((s) => s.setHeroNewsVisible);
   const [chatFilters, updateChatFilters] = useChatSystemFilters();
   const [chatSettingsExpanded, setChatSettingsExpanded] = useState(false);
   const enabledChatFiltersCount = getEnabledChatFiltersCount(chatFilters);
@@ -890,6 +892,16 @@ export function TopUtilityDropdown({
     );
   };
 
+  const handleToggleHeroNewsVisible = () => {
+    const next = !heroNewsVisible;
+    setHeroNewsVisible(next);
+    trackClick(
+      'settings:hero_news',
+      `Новини на головній: ${next ? 'Показано' : 'Приховано'}`,
+      'action'
+    );
+  };
+
   const handleToggleChatFilter = (
     key: keyof ChatSystemNotificationFilters,
     label: string
@@ -898,7 +910,7 @@ export function TopUtilityDropdown({
     updateChatFilters({ [key]: nextValue });
     trackClick(
       `settings:chat_filter_${key}`,
-      `Фільтр чату (${label}): ${nextValue ? 'Увімкнено' : 'Вимкнено'}`,
+      `Налаштування новин (${label}): ${nextValue ? 'Увімкнено' : 'Вимкнено'}`,
       'action'
     );
   };
@@ -1710,6 +1722,40 @@ export function TopUtilityDropdown({
                     </div>
 
                     <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
+
+                    {/* Home News Visibility Toggle Row */}
+                    <div
+                      role="menuitem"
+                      onClick={handleToggleHeroNewsVisible}
+                      className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors bg-paper-sand dark:bg-night-elevated ${
+                            heroNewsVisible
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-pine dark:text-silver'
+                          }`}
+                        >
+                          <Newspaper className="w-4 h-4" strokeWidth={1.85} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                            Новини на головній
+                          </p>
+                          <p className="text-xs text-ink-muted dark:text-parchment truncate">
+                            {heroNewsVisible ? 'Увімкнено' : 'Вимкнено'}
+                          </p>
+                        </div>
+                      </div>
+                      <ToggleSwitchControl
+                        checked={heroNewsVisible}
+                        label="Увімкнути або вимкнути новини на головній сторінці"
+                        onToggle={handleToggleHeroNewsVisible}
+                      />
+                    </div>
+
+                    <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
                     <div>
                       <button
                         type="button"
@@ -1720,16 +1766,16 @@ export function TopUtilityDropdown({
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span className="w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 bg-paper-sand dark:bg-night-elevated text-emerald-700 dark:text-emerald-300">
-                            <MessageSquare className="w-4 h-4" strokeWidth={1.85} />
+                            <BellRing className="w-4 h-4" strokeWidth={1.85} />
                           </span>
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                              Чат
+                              Налаштування новин
                             </p>
                             <p className="text-xs text-ink-muted dark:text-parchment truncate">
                               {enabledChatFiltersCount === 3
                                 ? 'Усі сповіщення увімкнено'
-                                : `Сповіщення в чаті: ${enabledChatFiltersCount}/3`}
+                                : `Сповіщення новин: ${enabledChatFiltersCount}/3`}
                             </p>
                           </div>
                         </div>
@@ -1748,33 +1794,37 @@ export function TopUtilityDropdown({
                         >
                           <div className="flex items-center justify-between gap-2 px-0.5">
                             <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted dark:text-parchment/80">
-                              Сповіщення в чаті
+                              Сповіщення в новинах
                             </span>
                             <span className="text-xs font-mono tabular-nums text-ink-muted dark:text-parchment/70">
                               {enabledChatFiltersCount}/3
                             </span>
                           </div>
 
-                          {/* Дії юзерів */}
+                          {/* Дії користувачів */}
                           <div
                             role="menuitemcheckbox"
                             aria-checked={chatFilters.userActions}
-                            onClick={() => handleToggleChatFilter('userActions', 'дії юзерів')}
+                            onClick={() =>
+                              handleToggleChatFilter('userActions', 'дії користувачів')
+                            }
                             className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/75 dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
                           >
                             <div className="min-w-0">
                               <p className="text-xs font-medium text-ink dark:text-cream truncate">
-                                Дії юзерів
+                                Дії користувачів
                               </p>
                               <p className="text-xs text-ink-muted dark:text-parchment/70 truncate">
-                                Лайки, оцінки та коментарі
+                                Вподобайки, оцінки та коментарі
                               </p>
                             </div>
                             <ToggleSwitchControl
                               size="sm"
                               checked={chatFilters.userActions}
-                              label="Показувати сповіщення про дії юзерів у чаті"
-                              onToggle={() => handleToggleChatFilter('userActions', 'дії юзерів')}
+                              label="Показувати сповіщення про дії користувачів у новинах"
+                              onToggle={() =>
+                                handleToggleChatFilter('userActions', 'дії користувачів')
+                              }
                             />
                           </div>
 
@@ -1796,7 +1846,7 @@ export function TopUtilityDropdown({
                             <ToggleSwitchControl
                               size="sm"
                               checked={chatFilters.adminActions}
-                              label="Показувати сповіщення про дії адміна у чаті"
+                              label="Показувати сповіщення про дії адміна у новинах"
                               onToggle={() => handleToggleChatFilter('adminActions', 'дії адміна')}
                             />
                           </div>
@@ -1819,7 +1869,7 @@ export function TopUtilityDropdown({
                             <ToggleSwitchControl
                               size="sm"
                               checked={chatFilters.donations}
-                              label="Показувати сповіщення про донати у чаті"
+                              label="Показувати сповіщення про донати у новинах"
                               onToggle={() => handleToggleChatFilter('donations', 'донати')}
                             />
                           </div>
@@ -1920,45 +1970,29 @@ export function TopUtilityDropdown({
                 {guestUser && onLogout && (
                   <>
                     <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
-                    <div className="space-y-1">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={async () => {
-                          setMenuOpen(false);
-                          await onLogout('lock');
-                        }}
-                        className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer text-left"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 inline-flex items-center justify-center shrink-0">
-                            <LogOut className="w-4 h-4" strokeWidth={1.9} />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 truncate">
-                              Вийти
-                            </p>
-                            <p className="text-xs text-ink-muted dark:text-parchment truncate">
-                              Завершити поточну сесію
-                            </p>
-                          </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={async () => {
+                        setMenuOpen(false);
+                        await onLogout('lock');
+                      }}
+                      className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer text-left"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 inline-flex items-center justify-center shrink-0">
+                          <LogOut className="w-4 h-4" strokeWidth={1.9} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 truncate">
+                            Вийти
+                          </p>
+                          <p className="text-xs text-ink-muted dark:text-parchment truncate">
+                            Завершити поточну сесію
+                          </p>
                         </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={async () => {
-                          setMenuOpen(false);
-                          await onLogout('forget');
-                        }}
-                        title="Вийти та не запам’ятовувати акаунт на цьому пристрої"
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer text-left"
-                      >
-                        <UserX className="w-3.5 h-3.5 shrink-0 opacity-75" strokeWidth={1.85} />
-                        <span>Забути пристрій</span>
-                      </button>
-                    </div>
+                      </div>
+                    </button>
                   </>
                 )}
                 <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />

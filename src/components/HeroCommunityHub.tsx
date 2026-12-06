@@ -5,49 +5,36 @@ import {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
-  Clock,
-  CornerUpLeft,
   Crown,
   Heart,
-  Lock,
-  Maximize2,
-  Minimize2,
   Pause,
   Pin,
   PinOff,
   Play,
-  SendHorizontal,
   SmilePlus,
   Trash2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import {
   CHAT_REACTION_EMOJIS,
   type ChatMessageAttachment,
   type ChatMetaState,
-  type ChatMutedUserEntry,
   type GlobalChatMessage,
   type GuestUser,
   type Song,
   type UserLeaderboardResponse,
-  type UserTopBadges,
 } from '../types.ts';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import {
   clearCachedGlobalChatState,
   deleteChatMessageDirectInFirestore,
-  generateChatMessageId,
   getCachedGlobalChatState,
   prewarmChatFirestore,
   saveCachedGlobalChatState,
-  sendChatMessageDirectToFirestore,
   subscribeGlobalChatMessages,
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
@@ -65,25 +52,18 @@ import { LEADERBOARD_REFRESH_EVENT } from '../utils/pendingPayments.ts';
 import { getSectionUrl } from '../utils/urlRouting.ts';
 import { fetchJsonWithRetry } from '../utils/safeFetchJson.ts';
 import {
-  applyMentionToDraft,
-  useChatMentionAutocomplete,
-} from '../utils/useChatMentionAutocomplete.ts';
-import { doesMessageMentionUser } from '../utils/chatMentions.ts';
-import {
   ChatAvatar,
   formatMessageTime,
   renderHighlightedText,
   SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
-import { UserRankBadges } from './UserRankBadges.tsx';
 
 interface HeroCommunityHubProps {
   guestUser: GuestUser;
   isAdmin: boolean;
-  showChat?: boolean;
+  showNews?: boolean;
   getGuestToken?: (forceRefresh?: boolean) => Promise<string | null>;
   getAdminToken?: (forceRefresh?: boolean) => Promise<string | null>;
-  onOpenChat?: () => void;
   onOpenLeaderboard: () => void;
   activePlayingSongId?: string | null;
   activePlayingSongUrl?: string | null;
@@ -105,10 +85,9 @@ function formatPointsLabel(points: number): string {
 export const HeroCommunityHub = memo(function HeroCommunityHub({
   guestUser,
   isAdmin,
-  showChat = true,
+  showNews = true,
   getGuestToken,
   getAdminToken,
-  onOpenChat,
   onOpenLeaderboard,
   activePlayingSongId = null,
   activePlayingSongUrl = null,
@@ -117,7 +96,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   onPauseSong,
 }: HeroCommunityHubProps) {
   const chatModalOpen = useUiStore((s) => s.chatOpen);
-  const setChatFullscreen = useUiStore((s) => s.setChatFullscreen);
   const setActiveSection = useUiStore((s) => s.setActiveSection);
   const setDeepLinkItemId = useUiStore((s) => s.setDeepLinkItemId);
 
@@ -125,41 +103,12 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const [messages, setMessages] = useState<GlobalChatMessage[]>(initialCache.messages);
   const [chatMeta, setChatMeta] = useState<ChatMetaState>(() => initialCache.chatMeta ?? {});
   const [loadingChat, setLoadingChat] = useState(initialCache.messages.length === 0);
-  const [draft, setDraft] = useState('');
-  const [draftCursorPos, setDraftCursorPos] = useState<number | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
-  const [adminNotice, setAdminNotice] = useState<string | null>(null);
-  const [slowModeCooldownSec, setSlowModeCooldownSec] = useState(0);
-  const [myMute, setMyMute] = useState<ChatMutedUserEntry | null>(null);
-  const [replyingTo, setReplyingTo] = useState<GlobalChatMessage | null>(null);
   const [longPressMenuId, setLongPressMenuId] = useState<string | null>(null);
   const [reactionPickerId, setReactionPickerId] = useState<string | null>(null);
-  const [muteMenuId, setMuteMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [liveBadges, setLiveBadges] = useState<UserTopBadges | undefined>(guestUser.badges);
-  const [savedDonorText, setSavedDonorText] = useState<string>(guestUser.donorChatText || '');
   const [chatFilters] = useChatSystemFilters();
-  const hasUnreadReply = useAuthStore((s) => s.hasUnreadReply);
-  const unreadChatMentionsCount = useAuthStore((s) => s.unreadChatMentionsCount);
-  const chatMinimized = useUiStore((s) => s.heroChatMinimized);
-  const toggleHeroChatMinimized = useUiStore((s) => s.toggleHeroChatMinimized);
   const heroMarqueeVisible = useUiStore((s) => s.heroMarqueeVisible);
-  const setHeroChatUnreadPing = useUiStore((s) => s.setHeroChatUnreadPing);
-  const [lastReadChatMs, setLastReadChatMs] = useState<number>(() => {
-    if (typeof window === 'undefined' || !guestUser?.uid) return Date.now();
-    try {
-      const key = `dankiv_last_read_chat_reply:${guestUser.uid}`;
-      const raw = localStorage.getItem(key);
-      const parsed = raw ? Number(raw) : NaN;
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
-      const now = Date.now();
-      localStorage.setItem(key, now.toString());
-      return now;
-    } catch {
-      return Date.now();
-    }
-  });
-
 
   const [topDonors, setTopDonors] = useState<UserLeaderboardResponse['donors']>([]);
   const [topActivity, setTopActivity] = useState<UserLeaderboardResponse['activity']>([]);
@@ -168,7 +117,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const marqueeContainerRef = useRef<HTMLDivElement | null>(null);
   const marqueeTrackRef = useRef<HTMLDivElement | null>(null);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
-  const chatInputRef = useRef<HTMLInputElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const wsAuthedRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -176,7 +124,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const shouldAutoScrollRef = useRef(true);
   const pendingIdsRef = useRef<Set<string>>(new Set());
   const deletedIdsRef = useRef<Set<string>>(new Set());
-  const pendingSendTimersRef = useRef<Map<string, number>>(new Map());
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const authorMetaByUidRef = useRef<Record<string, ChatAuthorMeta>>(initialCache.authorMetaByUid);
@@ -201,15 +148,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     },
     []
   );
-
-  const clearPendingTimer = useCallback((messageId?: string) => {
-    if (!messageId) return;
-    const timer = pendingSendTimersRef.current.get(messageId);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      pendingSendTimersRef.current.delete(messageId);
-    }
-  }, []);
 
   const scrollChatToBottom = useCallback(() => {
     const el = listContainerRef.current;
@@ -324,15 +262,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   mergeIncomingRef.current = mergeIncomingMessages;
 
   useEffect(() => {
-    if (slowModeCooldownSec <= 0) return;
-    const timer = window.setInterval(() => {
-      setSlowModeCooldownSec((prev) => (prev > 1 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [slowModeCooldownSec]);
-
-  useEffect(() => {
-    if (!showChat) return;
+    if (!showNews) return;
     if (chatModalOpen) {
       const cached = getCachedGlobalChatState();
       if (cached.messages.length > 0) {
@@ -386,10 +316,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
           hasMore?: boolean;
           onlineCount?: number;
           chatMeta?: ChatMetaState;
-          currentUserBadges?: UserTopBadges;
-          currentUserDonorText?: string;
-          myMute?: ChatMutedUserEntry | null;
-          mutedUsers?: Record<string, ChatMutedUserEntry>;
         };
         if (unmounted) return;
         if (Array.isArray(json.messages)) {
@@ -403,15 +329,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             authorMetaByUidRef.current,
             json.chatMeta
           );
-        }
-        if (json.currentUserBadges !== undefined) {
-          setLiveBadges(json.currentUserBadges);
-        }
-        if (typeof json.currentUserDonorText === 'string') {
-          setSavedDonorText(json.currentUserDonorText);
-        }
-        if (json.myMute !== undefined) {
-          setMyMute(json.myMute);
         }
       } catch {
         // Ignore transient network errors
@@ -467,12 +384,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             id?: string;
             reactions?: Record<string, string[]>;
             onlineCount?: number;
-            badges?: UserTopBadges;
-            donorChatText?: string;
             authenticated?: boolean;
-            myMute?: ChatMutedUserEntry | null;
-            mutedUsers?: Record<string, ChatMutedUserEntry>;
-            retryAfterSec?: number;
             error?: string;
           };
 
@@ -496,20 +408,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
           if (payload.type === 'chat:auth') {
             wsAuthedRef.current = Boolean(payload.authenticated);
-            if (payload.authenticated) {
-              setLiveBadges(payload.badges);
-              if (typeof payload.donorChatText === 'string') {
-                setSavedDonorText(payload.donorChatText);
-              }
-              if (payload.myMute !== undefined) {
-                setMyMute(payload.myMute);
-              }
-            }
-            return;
-          }
-
-          if (payload.type === 'chat:self-mute') {
-            setMyMute(payload.myMute ?? null);
             return;
           }
 
@@ -527,15 +425,9 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
           if (payload.type === 'chat:cleared') {
             deletedIdsRef.current.clear();
             pendingIdsRef.current.clear();
-            for (const timer of pendingSendTimersRef.current.values()) {
-              window.clearTimeout(timer);
-            }
-            pendingSendTimersRef.current.clear();
             setMessages([]);
-            setReplyingTo(null);
             setLongPressMenuId(null);
             setReactionPickerId(null);
-            setMuteMenuId(null);
             setConfirmDeleteId(null);
             const nextMeta: ChatMetaState = payload.chatMeta || {
               pinnedMessage: null,
@@ -549,8 +441,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
           }
 
           if (payload.type === 'chat:message' && payload.message) {
-            clearPendingTimer(payload.clientMessageId);
-            clearPendingTimer(payload.message.id);
             pendingIdsRef.current.delete(payload.message.id);
             if (payload.clientMessageId) {
               pendingIdsRef.current.delete(payload.clientMessageId);
@@ -600,14 +490,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
           }
 
           if (payload.type === 'chat:error' && payload.error) {
-            if (payload.clientMessageId) {
-              clearPendingTimer(payload.clientMessageId);
-              pendingIdsRef.current.delete(payload.clientMessageId);
-              setMessages((prev) => prev.filter((msg) => msg.id !== payload.clientMessageId));
-            }
-            if (typeof payload.retryAfterSec === 'number' && payload.retryAfterSec > 0) {
-              setSlowModeCooldownSec(payload.retryAfterSec);
-            }
             setChatError(payload.error);
           }
         } catch {
@@ -648,20 +530,16 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         window.clearInterval(pingTimerRef.current);
         pingTimerRef.current = null;
       }
-      for (const timer of pendingSendTimersRef.current.values()) {
-        window.clearTimeout(timer);
-      }
-      pendingSendTimersRef.current.clear();
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
     };
-  }, [showChat, chatModalOpen, clearPendingTimer, resolveToken, scrollChatToBottom]);
+  }, [showNews, chatModalOpen, resolveToken, scrollChatToBottom]);
 
-  // Fetch Top Donors and Top Activity for the semi-transparent marquee above chat
+  // Fetch Top Donors and Top Activity for the semi-transparent marquee above news
   const fetchMarqueeData = useCallback(async () => {
-    if (!showChat) return;
+    if (!heroMarqueeVisible) return;
     try {
       const token = await resolveToken();
       const headers: Record<string, string> = {};
@@ -683,10 +561,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     } catch {
       // Ignore transient leaderboard fetch failures for optional marquee
     }
-  }, [resolveToken, showChat]);
+  }, [heroMarqueeVisible, resolveToken]);
 
   useEffect(() => {
-    if (!showChat) return;
+    if (!heroMarqueeVisible) return;
     void fetchMarqueeData();
     const onRefresh = () => {
       void fetchMarqueeData();
@@ -701,138 +579,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
       window.removeEventListener(LEADERBOARD_REFRESH_EVENT, onRefresh);
       window.clearInterval(interval);
     };
-  }, [fetchMarqueeData, showChat]);
-
-  const sendViaHttp = async (params: {
-    id: string;
-    cleanText: string;
-    replyToId?: string;
-    token: string;
-    skipFirestoreSync?: boolean;
-  }) => {
-    const res = await fetch('/api/chat/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${params.token}`,
-      },
-      body: JSON.stringify({
-        id: params.id,
-        text: params.cleanText,
-        clientMessageId: params.id,
-        ...(params.replyToId ? { replyToId: params.replyToId } : {}),
-        ...(params.skipFirestoreSync ? { skipFirestoreSync: true } : {}),
-      }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      message?: GlobalChatMessage;
-      retryAfterSec?: number;
-      error?: string;
-    };
-    if (!res.ok) {
-      pendingIdsRef.current.delete(params.id);
-      if (typeof data.retryAfterSec === 'number' && data.retryAfterSec > 0) {
-        setSlowModeCooldownSec(data.retryAfterSec);
-      }
-      if (!params.skipFirestoreSync) {
-        setMessages((prev) => prev.filter((msg) => msg.id !== params.id));
-        setChatError(data.error || 'Не вдалося надіслати повідомлення.');
-      }
-      return;
-    }
-    if (data.message) {
-      pendingIdsRef.current.delete(params.id);
-      mergeIncomingRef.current([data.message], 'merge');
-      window.requestAnimationFrame(scrollChatToBottom);
-    }
-  };
-
-  const isUserMutedActive = Boolean(
-    !isAdmin &&
-      myMute &&
-      (!myMute.mutedUntil ||
-        (Number.isFinite(Date.parse(myMute.mutedUntil)) && Date.parse(myMute.mutedUntil) > Date.now()))
-  );
-  const isAdminOnlyLocked = Boolean(chatMeta.adminOnly && !isAdmin);
-  const isComposerLocked = isUserMutedActive || isAdminOnlyLocked;
-
-  const {
-    suggestions: mentionSuggestions,
-    activeIndex: mentionIndex,
-    setActiveIndex: setMentionIndex,
-  } = useChatMentionAutocomplete({
-    enabled: showChat && !chatMinimized && !isComposerLocked,
-    draft,
-    cursorPos: draftCursorPos,
-    messages,
-    currentUserUid: guestUser.uid,
-    currentUserFirebaseUid: guestUser.firebaseUid,
-    resolveToken: () => resolveToken(false),
-    limit: 7,
-  });
-
-  const handleApplyMention = useCallback(
-    (displayName: string) => {
-      const cursor = chatInputRef.current?.selectionStart ?? draftCursorPos;
-      const { nextDraft, nextCursor } = applyMentionToDraft(displayName, draft, cursor);
-      setDraft(nextDraft);
-      setDraftCursorPos(nextCursor);
-      window.requestAnimationFrame(() => {
-        const el = chatInputRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(nextCursor, nextCursor);
-        }
-      });
-    },
-    [draft, draftCursorPos]
-  );
-
-  const showAdminFlash = useCallback((msg: string) => {
-    setAdminNotice(msg);
-    window.setTimeout(() => setAdminNotice(null), 2400);
-  }, []);
-
-  const handleMuteUser = useCallback(
-    async (targetUid: string, displayName: string, durationMinutes: number, unmute = false) => {
-      if (!isAdmin) return;
-      setChatError(null);
-      setLongPressMenuId(null);
-      setMuteMenuId(null);
-      try {
-        const token = await resolveToken(true);
-        if (!token) return;
-        const res = await fetch('/api/chat/moderation/mute', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            targetUid,
-            displayName,
-            durationMinutes,
-            unmute,
-          }),
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        if (!res.ok) {
-          setChatError(data.error || 'Не вдалося оновити блокування.');
-          return;
-        }
-        showAdminFlash(
-          unmute
-            ? `${displayName} розблоковано`
-            : `${displayName} заблоковано в чаті`
-        );
-      } catch {
-        setChatError('Помилка мережі при блокуванні.');
-      }
-    },
-    [isAdmin, resolveToken, showAdminFlash]
-  );
+  }, [fetchMarqueeData, heroMarqueeVisible]);
 
   const handleTogglePin = useCallback(
     async (msg?: GlobalChatMessage | null) => {
@@ -937,14 +684,12 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const openMessageActionMenu = useCallback((msg: GlobalChatMessage) => {
     setLongPressMenuId(msg.id);
     setReactionPickerId(null);
-    setMuteMenuId(null);
     setConfirmDeleteId(null);
   }, []);
 
   const handleToggleReactionPicker = useCallback((id: string) => {
     setReactionPickerId((prev) => (prev === id ? null : id));
     setLongPressMenuId(null);
-    setMuteMenuId(null);
     setConfirmDeleteId(null);
   }, []);
 
@@ -1063,15 +808,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     [guestUser.firebaseUid, guestUser.uid, resolveToken]
   );
 
-  const handleReplyMessage = useCallback((msg: GlobalChatMessage) => {
-    setReplyingTo(msg);
-    setLongPressMenuId(null);
-    setReactionPickerId(null);
-    setMuteMenuId(null);
-    setConfirmDeleteId(null);
-    window.requestAnimationFrame(() => chatInputRef.current?.focus());
-  }, []);
-
   const handleMessagePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>, msg: GlobalChatMessage) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1105,171 +841,16 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   useEffect(() => cancelMessageLongPress, [cancelMessageLongPress]);
 
   useEffect(() => {
-    if (!longPressMenuId && !reactionPickerId && !muteMenuId && !confirmDeleteId) return;
+    if (!longPressMenuId && !reactionPickerId && !confirmDeleteId) return;
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setLongPressMenuId(null);
       setReactionPickerId(null);
-      setMuteMenuId(null);
       setConfirmDeleteId(null);
     };
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
-  }, [confirmDeleteId, longPressMenuId, muteMenuId, reactionPickerId]);
-
-  const handleSend = async (e: FormEvent) => {
-    e.preventDefault();
-    if (isAdminOnlyLocked) {
-      setChatError('Зараз у чаті ввімкнено режим відправки лише для адміністратора.');
-      return;
-    }
-    if (isUserMutedActive) {
-      setChatError('Вам обмежено можливість писати в чат.');
-      return;
-    }
-    if (slowModeCooldownSec > 0 && !isAdmin) {
-      setChatError(`Зачекайте ${slowModeCooldownSec} с.`);
-      return;
-    }
-    const cleanText = draft.trim().slice(0, 600);
-    if (!cleanText) return;
-
-    setChatError(null);
-    shouldAutoScrollRef.current = true;
-    const replyTarget = replyingTo;
-    const replyToId = replyTarget?.id;
-    const replyPayload = replyTarget
-      ? {
-          id: replyTarget.id,
-          authorUid: replyTarget.authorUid,
-          authorName: replyTarget.authorName,
-          text: replyTarget.text.slice(0, 180),
-        }
-      : undefined;
-
-    const messageId = generateChatMessageId();
-    pendingIdsRef.current.add(messageId);
-
-    const optimistic: GlobalChatMessage = {
-      id: messageId,
-      authorUid: guestUser.firebaseUid || guestUser.uid,
-      authorName: guestUser.displayName || 'Читач',
-      ...(guestUser.photoUrl ? { authorPhotoUrl: guestUser.photoUrl } : {}),
-      ...(isAdmin ? { isAdmin: true } : {}),
-      ...(liveBadges || guestUser.badges ? { authorBadges: liveBadges || guestUser.badges } : {}),
-      ...(savedDonorText ? { authorDonorText: savedDonorText } : {}),
-      text: cleanText,
-      ...(replyPayload ? { replyTo: replyPayload } : {}),
-      createdAt: new Date().toISOString(),
-    };
-
-    setMessages((prev) => {
-      const next = [...prev, optimistic].slice(-250);
-      saveCachedGlobalChatState(next, authorMetaByUidRef.current, chatMetaRef.current);
-      return next;
-    });
-    setDraft('');
-    setDraftCursorPos(null);
-    setReplyingTo(null);
-    setLongPressMenuId(null);
-    if ((chatMetaRef.current.slowModeSeconds || 0) > 0 && !isAdmin) {
-      setSlowModeCooldownSec(chatMetaRef.current.slowModeSeconds || 0);
-    }
-    window.requestAnimationFrame(scrollChatToBottom);
-
-    try {
-      const directPromise = sendChatMessageDirectToFirestore({
-        id: messageId,
-        text: cleanText,
-        authorName: guestUser.displayName || 'Читач',
-        authorPhotoUrl: guestUser.photoUrl,
-        isAdmin,
-        ...(replyPayload ? { replyTo: replyPayload } : {}),
-      });
-      const tokenPromise = (async () => {
-        let token = await resolveToken();
-        if (token?.startsWith('guest_v1.')) {
-          const refreshed = await resolveToken(true);
-          if (refreshed) token = refreshed;
-        }
-        return token;
-      })();
-
-      const [directResult, token] = await Promise.all([directPromise, tokenPromise]);
-
-      if (directResult.ok) {
-        pendingIdsRef.current.delete(messageId);
-        if (token) {
-          const socket = wsRef.current;
-          if (socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(
-              JSON.stringify({
-                type: 'chat:send',
-                id: messageId,
-                text: cleanText,
-                clientMessageId: messageId,
-                ...(replyToId ? { replyToId } : {}),
-                skipFirestoreSync: true,
-                token,
-              })
-            );
-          } else {
-            void sendViaHttp({
-              id: messageId,
-              cleanText,
-              replyToId,
-              token,
-              skipFirestoreSync: true,
-            });
-          }
-        }
-        return;
-      }
-
-      if (directResult.permissionDenied) {
-        pendingIdsRef.current.delete(messageId);
-        setMessages((prev) => prev.filter((msg) => msg.id !== messageId));
-        setDraft(cleanText);
-        setChatError('Немає прав на надсилання повідомлення.');
-        return;
-      }
-
-      if (!token) {
-        pendingIdsRef.current.delete(messageId);
-        setMessages((prev) => prev.filter((msg) => msg.id !== messageId));
-        setDraft(cleanText);
-        setChatError('Сесія входу застаріла. Увійдіть повторно.');
-        return;
-      }
-
-      const socket = wsRef.current;
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        const fallbackTimer = window.setTimeout(() => {
-          pendingSendTimersRef.current.delete(messageId);
-          void sendViaHttp({ id: messageId, cleanText, replyToId, token });
-        }, 450);
-        pendingSendTimersRef.current.set(messageId, fallbackTimer);
-
-        socket.send(
-          JSON.stringify({
-            type: 'chat:send',
-            id: messageId,
-            text: cleanText,
-            clientMessageId: messageId,
-            ...(replyToId ? { replyToId } : {}),
-            token,
-          })
-        );
-      } else {
-        await sendViaHttp({ id: messageId, cleanText, replyToId, token });
-      }
-    } catch {
-      clearPendingTimer(messageId);
-      pendingIdsRef.current.delete(messageId);
-      setMessages((prev) => prev.filter((msg) => msg.id !== messageId));
-      setChatError('Помилка мережі при надсиланні.');
-    }
-  };
+  }, [confirmDeleteId, longPressMenuId, reactionPickerId]);
 
   const handlePlaySongAttachment = useCallback(
     (attachment: ChatMessageAttachment) => {
@@ -1400,65 +981,20 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const visibleMessages = useMemo(
     () =>
       messages
-        .filter((msg) => shouldShowChatMessage(msg, chatFilters))
+        .filter((msg) => {
+          const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
+          return isSystemMsg && shouldShowChatMessage(msg, chatFilters);
+        })
         .slice(-60),
     [messages, chatFilters]
   );
 
-  const markInlineChatRead = useCallback(() => {
-    const nowMs = Date.now();
-    setLastReadChatMs(nowMs);
-    if (guestUser?.uid) {
-      try {
-        localStorage.setItem(`dankiv_last_read_chat_reply:${guestUser.uid}`, nowMs.toString());
-      } catch {
-        // Ignore storage error
-      }
-    }
-    useAuthStore.getState().setHasUnreadReply(false);
-    useAuthStore.getState().setUnreadChatMentionsCount(0);
-  }, [guestUser?.uid]);
-
   useEffect(() => {
-    if (typeof window === 'undefined' || !guestUser?.uid) return;
-    try {
-      const key = `dankiv_last_read_chat_reply:${guestUser.uid}`;
-      const raw = localStorage.getItem(key);
-      const parsed = raw ? Number(raw) : NaN;
-      if (Number.isFinite(parsed) && parsed > 0) {
-        setLastReadChatMs(parsed);
-      } else {
-        const now = Date.now();
-        localStorage.setItem(key, now.toString());
-        setLastReadChatMs(now);
-      }
-    } catch {
-      // Ignore storage error
-    }
-  }, [guestUser?.uid]);
-
-  useEffect(() => {
-    if (!showChat || (chatMinimized && !chatModalOpen)) return;
-    markInlineChatRead();
-  }, [showChat, chatMinimized, chatModalOpen, messages.length, markInlineChatRead]);
-
-  const handleToggleChatMinimized = useCallback(() => {
-    triggerHapticFeedback(10);
-    markInlineChatRead();
-    toggleHeroChatMinimized();
-  }, [markInlineChatRead, toggleHeroChatMinimized]);
-
-  const handleOpenFullscreenChat = useCallback(() => {
-    setChatFullscreen(true);
-    onOpenChat?.();
-  }, [onOpenChat, setChatFullscreen]);
-
-  useEffect(() => {
-    if (!showChat || chatMinimized) return;
+    if (!showNews) return;
     shouldAutoScrollRef.current = true;
     const raf = window.requestAnimationFrame(scrollChatToBottom);
     return () => window.cancelAnimationFrame(raf);
-  }, [chatMinimized, showChat, scrollChatToBottom]);
+  }, [showNews, scrollChatToBottom]);
 
   // Combine Top 3 Activity and Top 20 Donors for the marquee items (section label once, followed by list)
   const marqueeItems = useMemo(() => {
@@ -1513,7 +1049,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   }, [topActivity, topDonors]);
 
   useEffect(() => {
-    if (!showChat || !heroMarqueeVisible || marqueeItems.length === 0) {
+    if (!heroMarqueeVisible || marqueeItems.length === 0) {
       setShouldScrollMarquee(false);
       return;
     }
@@ -1541,7 +1077,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     observer.observe(containerEl);
     observer.observe(trackEl);
     return () => observer.disconnect();
-  }, [showChat, heroMarqueeVisible, chatMinimized, marqueeItems]);
+  }, [heroMarqueeVisible, marqueeItems]);
 
   const marqueeDurationSec = Math.max(14, Math.round(marqueeItems.length * 2.8));
 
@@ -1636,111 +1172,38 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
       </button>
     ) : null;
 
-  const hasMinimizedChat = Boolean(showChat && chatMinimized);
-
-  const hasUnreadPing = useMemo(() => {
-    if (!hasMinimizedChat || chatModalOpen || !guestUser?.uid) return false;
-    if (hasUnreadReply || unreadChatMentionsCount > 0) return true;
-    const ownUids = new Set(
-      [guestUser.uid, guestUser.firebaseUid].filter((v): v is string => Boolean(v))
-    );
-    return messages.some((msg) => {
-      if (!msg?.id || msg.isSystem || msg.authorUid === 'system_news') return false;
-      if (ownUids.has(msg.authorUid)) return false;
-      const msgTime = Date.parse(msg.createdAt) || 0;
-      if (msgTime <= lastReadChatMs) return false;
-      const isDirectReply = Boolean(msg.replyTo && ownUids.has(msg.replyTo.authorUid));
-      const isMention = Boolean(
-        guestUser.displayName && doesMessageMentionUser(msg.text, guestUser.displayName)
-      );
-      return isDirectReply || isMention;
-    });
-  }, [
-    hasMinimizedChat,
-    chatModalOpen,
-    guestUser.uid,
-    guestUser.firebaseUid,
-    guestUser.displayName,
-    hasUnreadReply,
-    unreadChatMentionsCount,
-    messages,
-    lastReadChatMs,
-  ]);
-
-  useEffect(() => {
-    setHeroChatUnreadPing(hasUnreadPing);
-  }, [hasUnreadPing, setHeroChatUnreadPing]);
-
   const visibleMarqueeElement = heroMarqueeVisible ? marqueeElement : null;
 
-  if (!showChat) {
-    return null;
-  }
-
-  if (chatMinimized && !visibleMarqueeElement) {
+  if (!showNews && !visibleMarqueeElement) {
     return null;
   }
 
   return (
     <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-3 sm:pt-4 pb-6 sm:pb-8">
-      {hasMinimizedChat && visibleMarqueeElement && (
+      {!showNews && visibleMarqueeElement && (
         <div className="mb-1 min-h-[26px] flex items-center">{visibleMarqueeElement}</div>
       )}
 
-      {!chatMinimized && (
+      {showNews && (
         <div className="w-full flex flex-col">
           {visibleMarqueeElement && (
             <div className="mb-2 min-h-[26px] flex items-center">{visibleMarqueeElement}</div>
           )}
 
           <div className="bg-transparent border-y border-ink/10 dark:border-white/10 flex flex-col">
-            {/* Unified Chat Header */}
+            {/* Site News Header */}
             <div className="px-3.5 sm:px-4 h-12 flex items-center justify-between gap-2 bg-transparent">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-[13px] sm:text-sm font-bold text-pine-night dark:text-paper tracking-tight truncate">
-                  Чат
+                  Новини сайту
                 </span>
-                {chatMeta.adminOnly ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-300/95 shrink-0">
-                      <Lock className="w-3 h-3" />
-                      <span>Лише адмін</span>
-                    </span>
-                  ) : (chatMeta.slowModeSeconds || 0) > 0 ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-300/90 tabular-nums shrink-0">
-                      <Clock className="w-3 h-3" />
-                      <span>{chatMeta.slowModeSeconds}с</span>
-                    </span>
-                ) : null}
-              </div>
-
-              <div className="flex items-center gap-1 shrink-0">
-                {onOpenChat && (
-                  <button
-                    type="button"
-                    onClick={handleOpenFullscreenChat}
-                    aria-label="Розгорнути чат на весь екран"
-                    title="Повноекранний режим чату"
-                    className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-xl text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-paper hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <Maximize2 className="w-4 h-4" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleToggleChatMinimized}
-                  aria-expanded={true}
-                  aria-label="Згорнути чат до піктограми"
-                  title="Згорнути чат"
-                  className="shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-xl text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-paper hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  <Minimize2 className="w-4 h-4 rotate-90" />
-                </button>
               </div>
             </div>
 
-            {/* Pinned Message Banner */}
+            {/* Pinned News Banner */}
             {chatMeta.pinnedMessage &&
+              (chatMeta.pinnedMessage.isSystem ||
+                chatMeta.pinnedMessage.authorUid === 'system_news') &&
               (() => {
                 const pinnedMeta = chatMeta.pinnedMessage;
                 const liveMsg = messages.find((m) => m.id === pinnedMeta.id);
@@ -1866,18 +1329,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                 {pinnedMsg.authorName}
                               </span>
                             )}
-                            {!isSystemMsg && (
-                              <>
-                                {!isAdminMsg && (
-                                  <UserRankBadges badges={pinnedMsg.authorBadges} size="xs" />
-                                )}
-                                {isAdminMsg && (
-                                  <span className="inline-flex items-center text-xs leading-none px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
-                                    Адмін
-                                  </span>
-                                )}
-                              </>
-                            )}
                             <span className="inline-flex items-center gap-0.5 text-xs leading-none text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
                               <Pin className="w-2.5 h-2.5" />
                               Закріплено
@@ -1905,18 +1356,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                             </button>
                           )}
                         </div>
-
-                        {pinnedMsg.replyTo && (
-                          <div className="w-full text-left pl-2.5 py-0.5 border-l-2 border-pine/45 dark:border-silver/35">
-                            <span className="flex items-center gap-1 text-xs font-semibold text-pine dark:text-silver truncate">
-                              <CornerUpLeft className="w-2.5 h-2.5 shrink-0 opacity-75" />
-                              <span className="truncate">{pinnedMsg.replyTo.authorName}</span>
-                            </span>
-                            <span className="block text-xs text-ink-muted dark:text-parchment/85 truncate">
-                              {pinnedMsg.replyTo.text}
-                            </span>
-                          </div>
-                        )}
 
                         {(() => {
                           const resolvedPinnedSongAttachment = isSystemMsg
@@ -2016,22 +1455,22 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                 );
               })()}
 
-            {/* Message Feed */}
+            {/* News Feed */}
             <div
               ref={listContainerRef}
               onScroll={handleChatScroll}
-              aria-label="Чат"
+              aria-label="Новини сайту"
               className="h-[280px] sm:h-[320px] overflow-y-auto overscroll-contain px-2 sm:px-3 py-2.5 space-y-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
               {loadingChat && visibleMessages.length === 0 ? (
                 <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/70 animate-pulse">
-                  Завантаження чату...
+                  Завантаження новин...
                 </p>
               ) : visibleMessages.length === 0 ? (
                 <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/70 px-3">
-                  {messages.length > 0
-                    ? 'Сповіщення приховані фільтрами. Напишіть повідомлення або змініть налаштування в меню.'
-                    : 'Поки тихо. Напишіть перше повідомлення.'}
+                  {messages.some((m) => m.isSystem || m.authorUid === 'system_news')
+                    ? 'Сповіщення приховані фільтрами. Змініть налаштування в меню.'
+                    : 'Поки новин немає.'}
                 </p>
               ) : (
                 visibleMessages.map((msg) => {
@@ -2044,10 +1483,9 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                   const canDelete = isOwn || isAdmin;
                   const isPinnedMsg = chatMeta.pinnedMessage?.id === msg.id;
                   const isConfirmingDelete = confirmDeleteId === msg.id;
-                  const isMuteOpen = muteMenuId === msg.id;
                   const showReactionPicker = reactionPickerId === msg.id;
                   const showActionStrip =
-                    longPressMenuId === msg.id || isConfirmingDelete || isMuteOpen;
+                    longPressMenuId === msg.id || isConfirmingDelete;
                   const reactionEntries = msg.reactions
                     ? Object.entries(msg.reactions).filter(
                         ([, list]) => Array.isArray(list) && list.length > 0
@@ -2144,16 +1582,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                 {msg.authorName}
                               </span>
                             )}
-                            {!isSystemMsg && (
-                              <>
-                                {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
-                                {isAdminMsg && (
-                                  <span className="inline-flex items-center text-xs leading-none px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
-                                    Адмін
-                                  </span>
-                                )}
-                              </>
-                            )}
                             {isPinnedMsg && (
                               <span className="inline-flex items-center gap-0.5 text-xs leading-none text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
                                 <Pin className="w-2.5 h-2.5" />
@@ -2180,38 +1608,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                             >
                               <SmilePlus className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleReplyMessage(msg)}
-                              aria-label={`Відповісти ${msg.authorName}`}
-                              title="Відповісти"
-                              className="opacity-0 group-hover/msg:opacity-100 focus:opacity-100 w-7 h-7 rounded-md flex items-center justify-center text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/65 dark:hover:text-paper dark:hover:bg-white/10 transition-all cursor-pointer shrink-0"
-                            >
-                              <CornerUpLeft className="w-3.5 h-3.5" />
-                            </button>
                           </div>
                         </div>
-
-                        {msg.replyTo && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const targetEl = document.getElementById(
-                                `hero-chat-msg-${msg.replyTo!.id}`
-                              );
-                              targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            }}
-                            className="w-full text-left pl-2.5 py-0.5 border-l-2 border-pine/45 dark:border-silver/35 hover:opacity-80 transition-opacity cursor-pointer"
-                          >
-                            <span className="flex items-center gap-1 text-xs font-semibold text-pine dark:text-silver truncate">
-                              <CornerUpLeft className="w-2.5 h-2.5 shrink-0 opacity-75" />
-                              <span className="truncate">{msg.replyTo.authorName}</span>
-                            </span>
-                            <span className="block text-xs text-ink-muted dark:text-parchment/85 truncate">
-                              {msg.replyTo.text}
-                            </span>
-                          </button>
-                        )}
 
                         {(() => {
                           const resolvedMsgSongAttachment = isSystemMsg
@@ -2355,13 +1753,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           </div>
                         )}
 
-                        {/* Long-press Action Bar (Reactions + Reply + Admin moderation / Owner delete) */}
+                        {/* Long-press Action Bar (Reactions + Admin Pin/Delete) */}
                         {showActionStrip && (
                           <div className="pt-1 flex items-center gap-1.5 flex-wrap">
                             {isConfirmingDelete ? (
                               <div className="flex items-center gap-1.5 flex-wrap text-xs">
                                 <span className="text-rose-700 dark:text-rose-200 mr-1">
-                                  Видалити повідомлення?
+                                  Видалити новину?
                                 </span>
                                 <button
                                   type="button"
@@ -2376,47 +1774,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                   className="px-2.5 py-1 rounded-lg bg-ink/10 hover:bg-ink/15 dark:bg-white/10 dark:hover:bg-white/15 text-pine-night dark:text-paper cursor-pointer whitespace-nowrap"
                                 >
                                   Скасувати
-                                </button>
-                              </div>
-                            ) : isMuteOpen && isAdmin ? (
-                              <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                                <span className="text-ink-muted dark:text-parchment mr-0.5">
-                                  Мут для {msg.authorName}:
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleMuteUser(msg.authorUid, msg.authorName, 15)
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap"
-                                >
-                                  15 хв
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleMuteUser(msg.authorUid, msg.authorName, 60)
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap"
-                                >
-                                  1 год
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleMuteUser(msg.authorUid, msg.authorName, 0)
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 cursor-pointer whitespace-nowrap"
-                                >
-                                  Назавжди
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setMuteMenuId(null)}
-                                  aria-label="Закрити меню муту"
-                                  className="p-1 rounded-lg text-ink-muted hover:bg-ink/10 dark:text-parchment dark:hover:bg-white/10 cursor-pointer"
-                                >
-                                  <X className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             ) : (
@@ -2446,14 +1803,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                     );
                                   })}
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleReplyMessage(msg)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-ink/[0.08] hover:bg-ink/[0.14] dark:bg-white/[0.08] dark:hover:bg-white/15 text-xs font-medium text-pine-night dark:text-paper transition-colors cursor-pointer whitespace-nowrap"
-                                >
-                                  <CornerUpLeft className="w-3.5 h-3.5" />
-                                  <span>Відповісти</span>
-                                </button>
                                 {isAdmin && (
                                   <button
                                     type="button"
@@ -2472,16 +1821,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                     <span>{isPinnedMsg ? 'Відкріпити' : 'Закріпити'}</span>
                                   </button>
                                 )}
-                                {isAdmin && !isOwn && !isAdminMsg && !isSystemMsg && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setMuteMenuId(msg.id)}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-ink/[0.06] hover:bg-amber-500/20 dark:bg-white/[0.06] dark:hover:bg-amber-500/20 text-xs text-amber-800 dark:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
-                                  >
-                                    <VolumeX className="w-3.5 h-3.5" />
-                                    <span>Обмежити</span>
-                                  </button>
-                                )}
                                 {canDelete && (
                                   <button
                                     type="button"
@@ -2496,7 +1835,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                   type="button"
                                   onClick={() => {
                                     setLongPressMenuId(null);
-                                    setMuteMenuId(null);
                                     setConfirmDeleteId(null);
                                   }}
                                   aria-label="Сховати дії"
@@ -2515,15 +1853,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
               )}
             </div>
 
-            {/* Composer Dock */}
-            <div className="px-3 sm:px-4 py-2.5 bg-transparent space-y-2">
-              {adminNotice && (
-                <div className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/20 text-emerald-800 dark:text-emerald-200 text-xs text-center">
-                  {adminNotice}
-                </div>
-              )}
-
-              {chatError && (
+            {chatError && (
+              <div className="px-3 sm:px-4 pb-2.5">
                 <div className="px-3 py-1.5 rounded-xl bg-rose-500/12 border border-rose-500/20 text-rose-700 dark:text-rose-200 text-xs flex items-center justify-between gap-2">
                   <span className="flex-1 text-center">{chatError}</span>
                   <button
@@ -2535,139 +1866,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
-              )}
-
-              {isAdminOnlyLocked ? (
-                <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  <span>Зараз у чаті ввімкнено режим відправки лише для адміністратора.</span>
-                </div>
-              ) : isUserMutedActive ? (
-                <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
-                  <VolumeX className="w-3.5 h-3.5 shrink-0" />
-                  <span>Вам тимчасово обмежено можливість писати в чат.</span>
-                </div>
-              ) : (
-                <form onSubmit={handleSend} className="relative space-y-2">
-                  {mentionSuggestions.length > 0 && (
-                    <div className="absolute bottom-full left-0 right-0 mb-1.5 z-30 rounded-xl bg-paper dark:bg-night-deep border border-ink/12 dark:border-white/15 shadow-2xl overflow-hidden py-1 max-h-52 overflow-y-auto">
-                      {mentionSuggestions.map((person, idx) => (
-                        <button
-                          key={person.uid}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            handleApplyMention(person.displayName);
-                          }}
-                          className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
-                            idx === mentionIndex
-                              ? 'bg-ink/[0.08] dark:bg-white/12 text-pine-night dark:text-paper'
-                              : 'text-ink-muted dark:text-cream hover:bg-ink/[0.04] dark:hover:bg-white/[0.06]'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2 min-w-0">
-                            <span className="w-5 h-5 rounded-full bg-ink/10 dark:bg-night-elevated overflow-hidden flex items-center justify-center shrink-0">
-                              <ChatAvatar
-                                photoUrl={person.photoUrl}
-                                displayName={person.displayName}
-                              />
-                            </span>
-                            <span className="font-medium truncate">@{person.displayName}</span>
-                          </span>
-                          <span className="flex items-center gap-1 shrink-0">
-                            {person.isAdmin && (
-                              <span className="text-xs px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold">
-                                Адмін
-                              </span>
-                            )}
-                            {!person.isAdmin && person.badges && (
-                              <UserRankBadges badges={person.badges} size="xs" />
-                            )}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {replyingTo && (
-                    <div className="flex items-center justify-between gap-2 pl-2.5 pr-1 py-0.5 border-l-2 border-pine/45 dark:border-silver/35">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-pine dark:text-silver flex items-center gap-1 truncate">
-                          <CornerUpLeft className="w-3 h-3 shrink-0" />
-                          <span>Відповідь для {replyingTo.authorName}</span>
-                        </p>
-                        <p className="text-xs text-ink-muted dark:text-parchment/85 truncate">
-                          {replyingTo.text}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setReplyingTo(null)}
-                        aria-label="Скасувати відповідь"
-                        className="w-7 h-7 rounded-lg text-ink-muted hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/70 dark:hover:text-paper dark:hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="flex items-center gap-1.5 p-1 bg-transparent">
-                    <input
-                      ref={chatInputRef}
-                      type="text"
-                      value={draft}
-                      onChange={(e) => {
-                        setDraft(e.target.value.slice(0, 600));
-                        setDraftCursorPos(e.currentTarget.selectionStart);
-                      }}
-                      onClick={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
-                      onKeyUp={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
-                      onSelect={(e) => setDraftCursorPos(e.currentTarget.selectionStart)}
-                      onKeyDown={(e: ReactKeyboardEvent<HTMLInputElement>) => {
-                        if (mentionSuggestions.length > 0) {
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setMentionIndex((i) => (i + 1) % mentionSuggestions.length);
-                            return;
-                          }
-                          if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setMentionIndex(
-                              (i) => (i - 1 + mentionSuggestions.length) % mentionSuggestions.length
-                            );
-                            return;
-                          }
-                          if (e.key === 'Tab' || e.key === 'Enter') {
-                            e.preventDefault();
-                            const chosen = mentionSuggestions[mentionIndex];
-                            if (chosen) handleApplyMention(chosen.displayName);
-                            return;
-                          }
-                        }
-                      }}
-                      placeholder={
-                        slowModeCooldownSec > 0 && !isAdmin
-                          ? `Зачекайте ${slowModeCooldownSec} с...`
-                          : replyingTo
-                            ? `Відповісти ${replyingTo.authorName}...`
-                            : 'Повідомлення...'
-                      }
-                      disabled={isComposerLocked}
-                      maxLength={600}
-                      className="min-w-0 flex-1 bg-transparent border-0 px-2.5 py-2 text-sm text-pine-night dark:text-paper placeholder:text-ink-muted/65 dark:placeholder:text-ink-subtle focus:outline-none disabled:opacity-55"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!draft.trim() || isComposerLocked || (slowModeCooldownSec > 0 && !isAdmin)}
-                      aria-label="Надіслати повідомлення"
-                      className="inline-flex items-center justify-center w-16 sm:w-20 h-9 rounded-xl bg-pine text-paper dark:bg-silver dark:text-night hover:opacity-95 disabled:opacity-35 transition-opacity cursor-pointer disabled:pointer-events-none shrink-0"
-                    >
-                      <SendHorizontal className="w-4 h-4" strokeWidth={1.9} />
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       )}

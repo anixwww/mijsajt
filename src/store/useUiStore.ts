@@ -66,6 +66,7 @@ const SNOWFALL_STORAGE_KEY = 'dankiv_snowfall_enabled';
 const SNOWFALL_EVENT = 'dankiv:snowfall-changed';
 const HOME_COMMUNITY_HUB_STORAGE_KEY = 'dankiv_home_community_hub_enabled';
 const HERO_CHAT_MINIMIZED_STORAGE_KEY = 'dankiv_hero_chat_minimized';
+const HERO_NEWS_VISIBLE_STORAGE_KEY = 'dankiv_hero_news_visible';
 const HOME_SONGS_MINIMIZED_STORAGE_KEY = 'dankiv_home_songs_minimized_v2';
 const HERO_MARQUEE_VISIBLE_STORAGE_KEY = 'dankiv_hero_marquee_visible';
 const SONGS_WINDOW_TAB_STORAGE_KEY = 'dankiv_songs_window_tab';
@@ -124,6 +125,7 @@ interface UiState {
   snowfallEnabled: boolean;
   homeCommunityHubEnabled: boolean;
   heroChatMinimized: boolean;
+  heroNewsVisible: boolean;
   homeSongsMinimized: boolean;
   songsWindowTab: SongsWindowTab;
   songsSortMode: SongsSortMode;
@@ -168,6 +170,7 @@ interface UiState {
   setHomeCommunityHubEnabled: (enabled: boolean | ((prev: boolean) => boolean)) => void;
   setHeroChatMinimized: (minimized: boolean | ((prev: boolean) => boolean)) => void;
   toggleHeroChatMinimized: () => void;
+  setHeroNewsVisible: (visible: boolean | ((prev: boolean) => boolean)) => void;
   setHomeSongsMinimized: (minimized: boolean | ((prev: boolean) => boolean)) => void;
   toggleHomeSongsMinimized: () => void;
   setSongsWindowTab: (tab: SongsWindowTab) => void;
@@ -211,6 +214,7 @@ export const useUiStore = create<UiState>((set) => ({
   snowfallEnabled: readInitialSnowfallEnabled(),
   homeCommunityHubEnabled: readInitialHomeCommunityHubEnabled(),
   heroChatMinimized: readInitialBooleanFlag(HERO_CHAT_MINIMIZED_STORAGE_KEY, false),
+  heroNewsVisible: readInitialBooleanFlag(HERO_NEWS_VISIBLE_STORAGE_KEY, true),
   homeSongsMinimized: readInitialBooleanFlag(HOME_SONGS_MINIMIZED_STORAGE_KEY, true),
   songsWindowTab: readInitialSongsWindowTab(),
   songsSortMode: 'new',
@@ -322,6 +326,18 @@ export const useUiStore = create<UiState>((set) => ({
         heroChatMinimized: next,
         ...(next ? {} : { heroChatUnreadPing: false }),
       };
+    }),
+  setHeroNewsVisible: (visible) =>
+    set((state) => {
+      const next = typeof visible === 'function' ? visible(state.heroNewsVisible) : visible;
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(HERO_NEWS_VISIBLE_STORAGE_KEY, next ? 'true' : 'false');
+        } catch {
+          // Ignore storage error
+        }
+      }
+      return { heroNewsVisible: next };
     }),
   setHomeSongsMinimized: (minimized) =>
     set((state) => {

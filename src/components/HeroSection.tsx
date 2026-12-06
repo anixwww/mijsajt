@@ -232,28 +232,16 @@ export const HeroSection = memo(function HeroSection({
   const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, true>>({});
   const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
   const authSessionChecked = useAuthStore((s) => s.authSessionChecked);
-  const heroChatMinimized = useUiStore((s) => s.heroChatMinimized);
-  const toggleHeroChatMinimized = useUiStore((s) => s.toggleHeroChatMinimized);
-  const heroChatUnreadPing = useUiStore((s) => s.heroChatUnreadPing);
+  const hasUnreadReply = useAuthStore((s) => s.hasUnreadReply);
+  const unreadChatMentionsCount = useAuthStore((s) => s.unreadChatMentionsCount);
+  const chatOpen = useUiStore((s) => s.chatOpen);
+  const heroNewsVisible = useUiStore((s) => s.heroNewsVisible);
+  const heroMarqueeVisible = useUiStore((s) => s.heroMarqueeVisible);
   const homeSongsMinimized = useUiStore((s) => s.homeSongsMinimized);
   const toggleHomeSongsMinimized = useUiStore((s) => s.toggleHomeSongsMinimized);
-
-  const handleExpandMinimizedChat = () => {
-    triggerHapticFeedback(10);
-    if (guestUser?.uid) {
-      try {
-        localStorage.setItem(
-          `dankiv_last_read_chat_reply:${guestUser.uid}`,
-          Date.now().toString()
-        );
-      } catch {
-        // Ignore storage error
-      }
-    }
-    useAuthStore.getState().setHasUnreadReply(false);
-    useAuthStore.getState().setUnreadChatMentionsCount(0);
-    toggleHeroChatMinimized();
-  };
+  const hasChatUnread = Boolean(
+    guestUser && !chatOpen && (hasUnreadReply || unreadChatMentionsCount > 0)
+  );
 
   const handleExpandMinimizedSongs = () => {
     triggerHapticFeedback(10);
@@ -444,52 +432,49 @@ export const HeroSection = memo(function HeroSection({
                 </button>
               </m.h1>
 
-              {(heroChatMinimized || homeSongsMinimized || Boolean(activeSong)) && (
-                <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-wrap">
-                  {heroChatMinimized && (
-                    <button
-                      type="button"
-                      onClick={handleExpandMinimizedChat}
-                      aria-expanded={false}
-                      aria-label={
-                        heroChatUnreadPing
-                          ? 'Розгорнути чат — є нове згадування'
-                          : 'Розгорнути чат'
-                      }
-                      title={
-                        heroChatUnreadPing
-                          ? 'Розгорнути чат · Вас згадали в чаті'
-                          : 'Розгорнути чат'
-                      }
-                      className="relative touch-surface inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors duration-150 cursor-pointer shrink-0"
-                    >
-                      <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.9} />
-                      {heroChatUnreadPing && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-[1.5px] ring-paper dark:ring-night"
-                        />
-                      )}
-                    </button>
-                  )}
-
-                  {(homeSongsMinimized || Boolean(activeSong)) && (
-                    <HeadphonesMiniPlayer
-                      activeSong={activeSong}
-                      songPlaylist={songPlaylist}
-                      isPlaying={isPlaying}
-                      isLoopingSong={isLoopingSong}
-                      songsAriaExpanded={!homeSongsMinimized}
-                      onOpenSongs={handleExpandMinimizedSongs}
-                      onPlaySong={onPlaySong}
-                      onPause={onPause}
-                      onStopSong={onStopSong}
-                      onToggleLoopSong={onToggleLoopSong}
-                      onToggleSongLike={onToggleSongLike}
+              <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHapticFeedback(10);
+                    onOpenChat();
+                  }}
+                  aria-expanded={chatOpen}
+                  aria-label={
+                    hasChatUnread ? 'Відкрити чат — є нові відповіді' : 'Відкрити чат'
+                  }
+                  title={hasChatUnread ? 'Чат · Є нові відповіді' : 'Чат'}
+                  className={`relative touch-surface inline-flex items-center justify-center p-0.5 bg-transparent border-0 transition-colors duration-150 cursor-pointer shrink-0 ${
+                    chatOpen
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
+                  }`}
+                >
+                  <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                  {hasChatUnread && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-[1.5px] ring-paper dark:ring-night"
                     />
                   )}
-                </div>
-              )}
+                </button>
+
+                {(homeSongsMinimized || Boolean(activeSong)) && (
+                  <HeadphonesMiniPlayer
+                    activeSong={activeSong}
+                    songPlaylist={songPlaylist}
+                    isPlaying={isPlaying}
+                    isLoopingSong={isLoopingSong}
+                    songsAriaExpanded={!homeSongsMinimized}
+                    onOpenSongs={handleExpandMinimizedSongs}
+                    onPlaySong={onPlaySong}
+                    onPause={onPause}
+                    onStopSong={onStopSong}
+                    onToggleLoopSong={onToggleLoopSong}
+                    onToggleSongLike={onToggleSongLike}
+                  />
+                )}
+              </div>
             </div>
           ) : activeSong ? (
             <div className="min-w-0 flex-1 flex items-center">
@@ -530,26 +515,25 @@ export const HeroSection = memo(function HeroSection({
         </div>
       </header>
 
-      {guestUser && homeCommunityHubEnabled ? (
+      {guestUser && homeCommunityHubEnabled && (heroNewsVisible || heroMarqueeVisible) ? (
         <ErrorBoundary
           variant="section"
-          message="Чат спільноти тимчасово недоступний."
-          resetKeys={[guestUser.uid, homeCommunityHubEnabled]}
+          message="Стрічка новин тимчасово недоступна."
+          resetKeys={[guestUser.uid, homeCommunityHubEnabled, heroNewsVisible]}
         >
           <Suspense
             fallback={
               <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 py-10 text-xs text-ink-muted dark:text-parchment/60">
-                Завантаження чату і топ-10...
+                Завантаження новин і топ-10...
               </div>
             }
           >
             <HeroCommunityHub
               guestUser={guestUser}
               isAdmin={isAdmin}
-              showChat
+              showNews={heroNewsVisible}
               getGuestToken={getGuestToken}
               getAdminToken={getAdminToken}
-              onOpenChat={onOpenChat}
               onOpenLeaderboard={onOpenLeaderboard}
               activePlayingSongId={activePlayingSongId}
               activePlayingSongUrl={activeSong?.soundcloudUrl ?? null}
