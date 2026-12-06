@@ -83,6 +83,8 @@ interface StudioHomeTabProps {
   getAuthHeaders: GetAuthHeadersFn;
   setFeedback: (msg: string | null) => void;
   requestedSubTab?: HomeSubTab | null;
+  /** Limits which accordion blocks are rendered; all are shown when omitted. */
+  visibleSections?: readonly HomeAccordionSection[];
   onSubTabHandled?: () => void;
 }
 
@@ -126,8 +128,11 @@ export function StudioHomeTab({
   getAuthHeaders,
   setFeedback,
   requestedSubTab,
+  visibleSections,
   onSubTabHandled,
 }: StudioHomeTabProps) {
+  const isSectionVisible = (id: HomeAccordionSection) =>
+    !visibleSections || visibleSections.includes(id);
   const [openSection, setOpenSection] = useState<HomeAccordionSection | null>(
     () => requestedSubTab || 'texts'
   );
@@ -824,6 +829,7 @@ export function StudioHomeTab({
   return (
     <div className="space-y-3 max-w-3xl pb-4">
       {/* 1. Texts & Home Buttons */}
+      {isSectionVisible('texts') && (
       <StudioAccordionSection
         title="Тексти й кнопки головної"
         subtitle="Епіграф, назви чотирьох кнопок та лічильник відвідувачів"
@@ -935,8 +941,10 @@ export function StudioHomeTab({
           </div>
         </div>
       </StudioAccordionSection>
+      )}
 
       {/* 2. Home Repeaters */}
+      {isSectionVisible('repeaters') && (
       <StudioAccordionSection
         title="Ретранслятори вітрини"
         subtitle="Добірки віршів, прози, БДК і крамниці на головній"
@@ -1123,8 +1131,10 @@ export function StudioHomeTab({
           Визначає порядок та кількість елементів, які по черзі гортаються у чотирьох блоках вітрини.
         </p>
       </StudioAccordionSection>
+      )}
 
       {/* 3. Author Photo Gallery & Bio */}
+      {isSectionVisible('profile') && (
       <StudioAccordionSection
         title="Фотогалерея та «Про мене»"
         subtitle={`Фото для каруселі (${photosDraft.length}/20) і текст біографії`}
@@ -1259,8 +1269,10 @@ export function StudioHomeTab({
           </div>
         </div>
       </StudioAccordionSection>
+      )}
 
       {/* 4. Contacts & Monobank */}
+      {isSectionVisible('contacts') && (
       <StudioAccordionSection
         title="Контакти та Монобанк"
         subtitle="Пошта, Telegram і тексти вікна підтримки"
@@ -1396,8 +1408,10 @@ export function StudioHomeTab({
           </div>
         </div>
       </StudioAccordionSection>
+      )}
 
       {/* 5. Footer Social Links */}
+      {isSectionVisible('socials') && (
       <StudioAccordionSection
         title="Соціальні мережі у футері"
         subtitle="Увімкнення та посилання для іконок у нижній частині сайту"
@@ -1468,8 +1482,10 @@ export function StudioHomeTab({
           })}
         </div>
       </StudioAccordionSection>
+      )}
 
       {/* 6. Conversations / Interviews */}
+      {isSectionVisible('interviews') && (
       <StudioAccordionSection
         title="Розмови та інтерв’ю"
         subtitle="Додавання та редагування матеріалів у розділі «Розмови»"
@@ -1675,8 +1691,10 @@ export function StudioHomeTab({
           )}
         </div>
       </StudioAccordionSection>
+      )}
 
       {/* 7. Contact Messages Inbox */}
+      {isSectionVisible('messages') && (
       <StudioAccordionSection
         title="Звернення читачів"
         subtitle="Повідомлення з форми зворотного зв’язку"
@@ -1799,9 +1817,10 @@ export function StudioHomeTab({
           </div>
         )}
       </StudioAccordionSection>
+      )}
 
       {/* Sticky Bottom Save Bar (shown ONLY when unsaved changes exist) */}
-      {hasUnsavedChanges && (
+      {hasUnsavedChanges && (!visibleSections || visibleSections.some((id) => id !== 'interviews' && id !== 'messages')) && (
         <div
           role="region"
           aria-label="Незбережені зміни"

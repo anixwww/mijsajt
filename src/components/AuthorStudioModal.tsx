@@ -1004,6 +1004,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   getAuthHeaders={getAuthHeaders}
                   setFeedback={setFeedback}
                   requestedSubTab="interviews"
+                  visibleSections={['interviews']}
                 />
               )}
 
@@ -1058,6 +1059,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   setFeedback={setFeedback}
                   requestedSubTab={requestedHomeSubTab}
                   onSubTabHandled={() => setRequestedHomeSubTab(null)}
+                  visibleSections={['texts', 'repeaters', 'profile', 'contacts', 'socials', 'messages']}
                 />
               )}
 
