@@ -399,6 +399,7 @@ function WorkGlassVitrine({
               <button
                 type="button"
                 onClick={activeSlide.onOpen}
+                aria-label={!activeSlide.title ? `Перейти в розділ «${sectionLabel}»` : undefined}
                 className="group/item flex-1 min-w-0 h-full flex items-start justify-between gap-3.5 text-left overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver"
               >
                 <div className="min-w-0 flex-1 space-y-1">
@@ -414,24 +415,25 @@ function WorkGlassVitrine({
                       </div>
                     )}
 
-                  {renderedTitleBadge ? (
-                    <div className="flex items-center gap-2 min-w-0">
-                      <h3 className="font-serif tracking-[-0.015em] leading-snug line-clamp-1 min-w-0 text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white transition-colors duration-150">
+                  {activeSlide.title &&
+                    (renderedTitleBadge ? (
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="font-serif tracking-[-0.015em] leading-snug line-clamp-1 min-w-0 text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white transition-colors duration-150">
+                          {activeSlide.title}
+                        </h3>
+                        {renderedTitleBadge}
+                      </div>
+                    ) : (
+                      <h3
+                        className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 transition-colors duration-150 ${
+                          !activeSlide.body && !renderedMeta
+                            ? 'text-[15px] sm:text-base font-normal italic text-ink-muted dark:text-parchment group-hover/item:text-pine-night dark:group-hover/item:text-cream'
+                            : 'text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white'
+                        }`}
+                      >
                         {activeSlide.title}
                       </h3>
-                      {renderedTitleBadge}
-                    </div>
-                  ) : (
-                    <h3
-                      className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 transition-colors duration-150 ${
-                        !activeSlide.body && !renderedMeta
-                          ? 'text-[15px] sm:text-base font-normal italic text-ink-muted dark:text-parchment group-hover/item:text-pine-night dark:group-hover/item:text-cream'
-                          : 'text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white'
-                      }`}
-                    >
-                      {activeSlide.title}
-                    </h3>
-                  )}
+                    ))}
 
                   {renderedMeta && activeSlide.metaPosition === 'below-title' && (
                     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums text-ink-muted dark:text-parchment">
@@ -865,7 +867,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       return [
         {
           id: 'poem-empty-1',
-          title: 'Тут поки що тиша',
+          title: '',
           onOpen: () => onNavigateSection('poetry'),
         },
       ];
@@ -892,7 +894,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       return [
         {
           id: 'prose-empty-1',
-          title: 'Тут поки що тиша',
+          title: '',
           onOpen: () => onNavigateSection('prose'),
         },
       ];
@@ -978,7 +980,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       return [
         {
           id: 'blog-empty-1',
-          title: 'Тут поки що тиша',
+          title: '',
           onOpen: () => onNavigateSection('blog'),
         },
       ];
@@ -1104,7 +1106,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       return [
         {
           id: 'store-empty-1',
-          title: 'Тут поки що тиша',
+          title: '',
           onOpen: () => onNavigateSection('store'),
         },
       ];

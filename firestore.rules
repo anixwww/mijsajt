@@ -76,7 +76,7 @@ service cloud.firestore {
         && track.title is string && track.title.size() >= 1 && track.title.size() <= 200
         && track.artist is string && track.artist.size() >= 1 && track.artist.size() <= 140
         && isSafeHttpUrl(track.soundcloudUrl, 500)
-        && isSafeHttpUrl(track.embedTargetUrl, 500)
+        && isSafeHttpUrl(track.embedTargetUrl, 600)
         && (!('artworkUrl' in track) || isSafeMediaUrlOrEmpty(track.artworkUrl, 500));
     }
 
@@ -136,7 +136,7 @@ service cloud.firestore {
         && item.title is string && item.title.size() >= 1 && item.title.size() <= 240
         && item.outlet is string && item.outlet.size() <= 160
         && item.dateLabel is string && item.dateLabel.size() <= 80
-        && (!('content' in item) || (item.content is string && item.content.size() <= 50000))
+        && (!('content' in item) || (item.content is string && item.content.size() <= 100000))
         && (!('url' in item) || isSafeHttpUrlOrEmpty(item.url, 1000));
     }
 
@@ -448,14 +448,16 @@ service cloud.firestore {
     function isValidPoemSubmission(data, submissionId) {
       return data.keys().hasAll(['id', 'authorUid', 'authorName', 'title', 'cycle', 'year', 'content', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'authorUid', 'authorName', 'authorPhotoUrl',
+          'id', 'authorUid', 'guestUid', 'authorName', 'authorPhotoUrl',
           'title', 'cycle', 'year', 'content', 'note',
           'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
           'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
-          'status', 'workStatus', 'moderationNote', 'publishedPoemId', 'createdAt', 'updatedAt'
+          'status', 'workStatus', 'moderationNote', 'publishedPoemId',
+          'userNotifiedAt', 'readByAuthorUser', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == submissionId && isValidId(data.id)
         && data.authorUid is string && isValidId(data.authorUid)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
         && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
@@ -480,6 +482,8 @@ service cloud.firestore {
         && (!('workStatus' in data) || (data.workStatus is string && (data.workStatus == 'completed' || data.workStatus == 'in_progress')))
         && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 1000))
         && (!('publishedPoemId' in data) || (data.publishedPoemId is string && isValidId(data.publishedPoemId)))
+        && (!('userNotifiedAt' in data) || (data.userNotifiedAt is string && data.userNotifiedAt.size() <= 64))
+        && (!('readByAuthorUser' in data) || data.readByAuthorUser is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -531,13 +535,14 @@ service cloud.firestore {
     function isValidProseSubmission(data, submissionId) {
       return data.keys().hasAll(['id', 'authorUid', 'authorName', 'title', 'genre', 'content', 'pages', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'authorUid', 'authorName', 'authorPhotoUrl',
+          'id', 'authorUid', 'guestUid', 'authorName', 'authorPhotoUrl',
           'title', 'genre', 'slogan', 'excerpt', 'content', 'pages', 'totalWords',
           'moodboardUrls', 'status', 'workStatus', 'moderationNote', 'publishedProseId',
-          'createdAt', 'updatedAt'
+          'userNotifiedAt', 'readByAuthorUser', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == submissionId && isValidId(data.id)
         && data.authorUid is string && isValidId(data.authorUid)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
         && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
@@ -556,6 +561,8 @@ service cloud.firestore {
         && (!('workStatus' in data) || (data.workStatus is string && (data.workStatus == 'completed' || data.workStatus == 'in_progress')))
         && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 1000))
         && (!('publishedProseId' in data) || (data.publishedProseId is string && isValidId(data.publishedProseId)))
+        && (!('userNotifiedAt' in data) || (data.userNotifiedAt is string && data.userNotifiedAt.size() <= 64))
+        && (!('readByAuthorUser' in data) || data.readByAuthorUser is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1400,12 +1407,19 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(submissionId)
         && isValidPoemSubmission(incoming(), submissionId)
-        && incoming().authorUid == request.auth.uid
-        && incoming().status == 'pending'
-        && !('moderationNote' in incoming())
-        && !('publishedPoemId' in incoming())
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().authorUid == request.auth.uid
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedPoemId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+          )
+        );
       allow update: if isSignedIn()
         && isValidId(submissionId)
         && isValidPoemSubmission(incoming(), submissionId)
@@ -1420,7 +1434,8 @@ service cloud.firestore {
               'authorName', 'authorPhotoUrl', 'title', 'cycle', 'year', 'content', 'note',
               'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
               'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
-              'status', 'workStatus', 'moderationNote', 'publishedPoemId', 'updatedAt'
+              'status', 'workStatus', 'moderationNote', 'publishedPoemId',
+              'userNotifiedAt', 'readByAuthorUser', 'updatedAt'
             ])
           )
           || (
@@ -1429,12 +1444,21 @@ service cloud.firestore {
             && incoming().status == 'pending'
             && !('moderationNote' in incoming())
             && !('publishedPoemId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'authorName', 'authorPhotoUrl', 'title', 'cycle', 'year', 'content', 'note',
               'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
               'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
               'workStatus', 'updatedAt'
             ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status != 'pending'
+            && 'userNotifiedAt' in existing()
+            && incoming().readByAuthorUser == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readByAuthorUser', 'updatedAt'])
           )
         );
       allow delete: if isSignedIn()
@@ -1451,12 +1475,19 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(submissionId)
         && isValidProseSubmission(incoming(), submissionId)
-        && incoming().authorUid == request.auth.uid
-        && incoming().status == 'pending'
-        && !('moderationNote' in incoming())
-        && !('publishedProseId' in incoming())
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().authorUid == request.auth.uid
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedProseId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+          )
+        );
       allow update: if isSignedIn()
         && isValidId(submissionId)
         && isValidProseSubmission(incoming(), submissionId)
@@ -1470,7 +1501,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'authorName', 'authorPhotoUrl', 'title', 'genre', 'slogan', 'excerpt',
               'content', 'pages', 'totalWords', 'moodboardUrls', 'status', 'workStatus',
-              'moderationNote', 'publishedProseId', 'updatedAt'
+              'moderationNote', 'publishedProseId', 'userNotifiedAt', 'readByAuthorUser', 'updatedAt'
             ])
           )
           || (
@@ -1479,10 +1510,19 @@ service cloud.firestore {
             && incoming().status == 'pending'
             && !('moderationNote' in incoming())
             && !('publishedProseId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'authorName', 'authorPhotoUrl', 'title', 'genre', 'slogan', 'excerpt',
               'content', 'pages', 'totalWords', 'moodboardUrls', 'workStatus', 'updatedAt'
             ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status != 'pending'
+            && 'userNotifiedAt' in existing()
+            && incoming().readByAuthorUser == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readByAuthorUser', 'updatedAt'])
           )
         );
       allow delete: if isSignedIn()
@@ -1722,6 +1762,13 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'authorName', 'authorPhotoUrl', 'title', 'artist', 'note', 'updatedAt'
             ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status != 'pending'
+            && 'userNotifiedAt' in existing()
+            && incoming().readByAuthorUser == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readByAuthorUser', 'updatedAt'])
           )
         );
       allow delete: if isSignedIn()

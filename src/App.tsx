@@ -1367,6 +1367,7 @@ export default function App() {
                   onAuthorAboutUpdated={handleAuthorAboutUpdated}
                   onContactEmailUpdated={handleContactEmailUpdated}
                   onSocialLinksUpdated={handleSocialLinksUpdated}
+                  onMonobankJarUpdated={handleMonobankJarUpdated}
                   onOpenAuthorStudio={handleOpenAuthorStudio}
                   onOpenAuthModal={handleOpenAuthModalStable}
                   onSecretAdminTrigger={handleSecretAdminTrigger}

@@ -949,5 +949,108 @@ test('songSubmissions, adminSecrets/monobank, donations monobankTxId, and songLi
       updatedAt: serverTs(),
     })
   );
+
+  // Poem & prose submissions: guestUid allowed, user cannot spoof userNotifiedAt/readByAuthorUser on create,
+  // admin can set notification metadata on moderation, and owner can only mark readByAuthorUser: true afterward.
+  await assertFails(
+    alice.doc('poemSubmissions/sub_spoof_notify').set({
+      id: 'sub_spoof_notify',
+      authorUid: ALICE_UID,
+      guestUid: 'guest_alice_1',
+      authorName: 'Alice',
+      title: 'Вірш',
+      cycle: 'Спільнота',
+      year: 2026,
+      content: 'Рядки...',
+      status: 'pending',
+      userNotifiedAt: '2026-12-06T00:00:00.000Z',
+      readByAuthorUser: false,
+      createdAt: serverTs(),
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc('poemSubmissions/sub_notify').set({
+      id: 'sub_notify',
+      authorUid: ALICE_UID,
+      guestUid: 'guest_alice_1',
+      authorName: 'Alice',
+      title: 'Вірш зі сповіщенням',
+      cycle: 'Спільнота',
+      year: 2026,
+      content: 'Рядки вірша...',
+      status: 'pending',
+      createdAt: serverTs(),
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertSucceeds(
+    admin.doc('poemSubmissions/sub_notify').update({
+      status: 'approved',
+      moderationNote: 'Опубліковано!',
+      publishedPoemId: 'poem_pub_notify',
+      userNotifiedAt: '2026-12-06T01:00:00.000Z',
+      readByAuthorUser: false,
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertFails(
+    alice.doc('poemSubmissions/sub_notify').update({
+      title: 'Підміна після публікації',
+      readByAuthorUser: true,
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc('poemSubmissions/sub_notify').update({
+      readByAuthorUser: true,
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc('proseSubmissions/pr_notify').set({
+      id: 'pr_notify',
+      authorUid: ALICE_UID,
+      guestUid: 'guest_alice_1',
+      authorName: 'Alice',
+      title: 'Проза зі сповіщенням',
+      genre: 'Оповідання',
+      content: 'Текст оповідання...',
+      pages: 1,
+      status: 'pending',
+      createdAt: serverTs(),
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertSucceeds(
+    admin.doc('proseSubmissions/pr_notify').update({
+      status: 'rejected',
+      moderationNote: 'Доопрацювати',
+      userNotifiedAt: '2026-12-06T01:00:00.000Z',
+      readByAuthorUser: false,
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertFails(
+    bob.doc('proseSubmissions/pr_notify').update({
+      readByAuthorUser: true,
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc('proseSubmissions/pr_notify').update({
+      readByAuthorUser: true,
+      updatedAt: serverTs(),
+    })
+  );
 });
+
 

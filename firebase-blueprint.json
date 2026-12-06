@@ -416,7 +416,7 @@
             "title": { "type": "string", "minLength": 1, "maxLength": 200 },
             "artist": { "type": "string", "minLength": 1, "maxLength": 140 },
             "soundcloudUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
-            "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
+            "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 600 },
             "artworkUrl": { "type": "string", "minLength": 0, "maxLength": 500 }
           }
         },
@@ -431,7 +431,7 @@
               "title": { "type": "string", "minLength": 1, "maxLength": 200 },
               "artist": { "type": "string", "minLength": 1, "maxLength": 140 },
               "soundcloudUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
-              "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
+              "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 600 },
               "artworkUrl": { "type": "string", "minLength": 0, "maxLength": 500 }
             }
           }
@@ -699,6 +699,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "authorPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
@@ -730,7 +731,7 @@
             "title": { "type": "string", "minLength": 1, "maxLength": 200 },
             "artist": { "type": "string", "minLength": 1, "maxLength": 140 },
             "soundcloudUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
-            "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
+            "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 600 },
             "artworkUrl": { "type": "string", "minLength": 0, "maxLength": 500 }
           }
         },
@@ -745,7 +746,7 @@
               "title": { "type": "string", "minLength": 1, "maxLength": 200 },
               "artist": { "type": "string", "minLength": 1, "maxLength": 140 },
               "soundcloudUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
-              "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
+              "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 600 },
               "artworkUrl": { "type": "string", "minLength": 0, "maxLength": 500 }
             }
           }
@@ -754,6 +755,8 @@
         "workStatus": { "type": "string", "enum": ["completed", "in_progress"] },
         "moderationNote": { "type": "string", "minLength": 0, "maxLength": 1000 },
         "publishedPoemId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userNotifiedAt": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "readByAuthorUser": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -766,6 +769,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "authorPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
         "title": { "type": "string", "minLength": 1, "maxLength": 240 },
@@ -780,6 +784,8 @@
         "workStatus": { "type": "string", "enum": ["completed", "in_progress"] },
         "moderationNote": { "type": "string", "minLength": 0, "maxLength": 1000 },
         "publishedProseId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userNotifiedAt": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "readByAuthorUser": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -833,7 +839,7 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "guestUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "clientId": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "authorPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
         "contact": { "type": "string", "minLength": 0, "maxLength": 100 },

@@ -67,6 +67,7 @@ interface HeroSectionProps {
   onAuthorAboutUpdated: (nextAbout: string) => void;
   onContactEmailUpdated?: (nextEmail: string) => void;
   onSocialLinksUpdated?: (nextLinks: SocialLinkItem[]) => void;
+  onMonobankJarUpdated?: (nextUrl: string) => void;
   onOpenAuthorStudio: () => void;
   onOpenAuthModal: () => void;
   onSecretAdminTrigger: () => void;
@@ -179,10 +180,10 @@ export const HeroSection = memo(function HeroSection({
   authorPhotos = [],
   socialLinks,
   monobankJarUrl = '',
-  monobankModalTitle: _monobankModalTitle = 'Підтримати через Монобанк',
-  monobankModalSubtitle: _monobankModalSubtitle = '',
-  monobankCardLabel: _monobankCardLabel = 'Банка Монобанку',
-  monobankModalText: _monobankModalText = '',
+  monobankModalTitle = 'Підтримати через Монобанк',
+  monobankModalSubtitle = '',
+  monobankCardLabel = 'Банка Монобанку',
+  monobankModalText = '',
   monobankEmptyText = '',
   contactEmail = '',
   interviews = [],
@@ -194,6 +195,7 @@ export const HeroSection = memo(function HeroSection({
   onAuthorAboutUpdated,
   onContactEmailUpdated,
   onSocialLinksUpdated,
+  onMonobankJarUpdated,
   onOpenAuthorStudio,
   onOpenAuthModal,
   onSecretAdminTrigger,
@@ -692,10 +694,13 @@ export const HeroSection = memo(function HeroSection({
           <HeroActionModals
             activeModal={activeModal}
             onClose={() => setActiveModal(null)}
-            onSwitchModal={setActiveModal}
             authorAboutText={authorAboutText}
             socialLinks={socialLinks}
             monobankJarUrl={monobankJarUrl}
+            monobankModalTitle={monobankModalTitle}
+            monobankModalSubtitle={monobankModalSubtitle}
+            monobankCardLabel={monobankCardLabel}
+            monobankModalText={monobankModalText}
             monobankEmptyText={monobankEmptyText}
             contactEmail={contactEmail}
             interviews={interviews}
@@ -703,6 +708,7 @@ export const HeroSection = memo(function HeroSection({
             onAuthorAboutUpdated={onAuthorAboutUpdated}
             onContactEmailUpdated={onContactEmailUpdated}
             onSocialLinksUpdated={onSocialLinksUpdated}
+            onMonobankJarUpdated={onMonobankJarUpdated}
             onOpenAuthorStudio={onOpenAuthorStudio}
             guestUser={guestUser}
             getGuestToken={getGuestToken}
