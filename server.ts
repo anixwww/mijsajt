@@ -111,9 +111,9 @@ async function startServer() {
     if (isProductionRuntime() && !isGcsBackupConfigured()) {
       emitProductionAlert({
         alertType: 'GCS_BACKUP_NOT_CONFIGURED',
-        severity: 'CRITICAL',
+        severity: 'WARNING',
         message:
-          'GCS_BACKUP_BUCKET is not set: SQLite lives on an ephemeral disk and every deploy starts from Firestore only',
+          'GCS_BACKUP_BUCKET is not set: Firestore is the only durable store; SQLite is a cache rebuilt from Firestore on each deploy',
         context: {},
       });
     }
@@ -129,19 +129,18 @@ async function startServer() {
     });
     const needsInitialCloudHydration = shouldHydrateCatalogFromFirestore(initialDb);
     if (needsInitialCloudHydration || !wasSqliteRestoredFromGcs()) {
-      void ensureAllPublicStateHydrated(initialDb)
-        .then(async () => {
-          if (
-            !cloudSyncState.publicHydrated &&
-            cloudSyncState.cloudConfigVerification === 'error'
-          ) {
-            await new Promise((resolve) => setTimeout(resolve, 1500));
-            await ensureAllPublicStateHydrated(initialDb);
-          }
-        })
-        .catch((err) => {
-          console.error('Initial catalog hydration error:', err);
-        });
+      void (async () => {
+        // Firestore is the durable store when GCS backup is off: retry until hydrated.
+        const delaysMs = [0, 1500, 3000, 6000, 12000];
+        for (const delay of delaysMs) {
+          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+          await ensureAllPublicStateHydrated(initialDb);
+          if (cloudSyncState.publicHydrated) return;
+        }
+        console.error('Initial catalog hydration did not complete after retries');
+      })().catch((err) => {
+        console.error('Initial catalog hydration error:', err);
+      });
     } else {
       markCatalogAuthoritativeFromSqlite();
       resetLikesRuntimeCache({ markHydrated: true });
