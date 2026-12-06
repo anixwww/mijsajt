@@ -3,6 +3,7 @@ import {
   BarChart3,
   BookOpen,
   ChevronDown,
+  Cloud,
   Home,
   MessageSquare,
   Mic,
@@ -288,6 +289,9 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
   const [launchResetConfirmed, setLaunchResetConfirmed] = useState(false);
   const [launchResetting, setLaunchResetting] = useState(false);
   const [analyticsResetVersion, setAnalyticsResetVersion] = useState(0);
+  const [firestoreSyncing, setFirestoreSyncing] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [firestoreQuotaBlocked, setFirestoreQuotaBlocked] = useState(false);
 
   const getAuthHeaders = useCallback(
     async (extra?: Record<string, string>): Promise<Record<string, string> | null> => {
@@ -303,6 +307,26 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
     },
     [getAdminToken]
   );
+
+  const loadFirestoreStatus = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const headers = await getAuthHeaders();
+      if (!headers) return;
+      const res = await fetch('/api/author/firestore/status', { headers });
+      if (!res.ok) return;
+      const statusData = (await res.json()) as {
+        pendingCount?: number;
+        quotaBlocked?: boolean;
+      };
+      if (typeof statusData.pendingCount === 'number') {
+        setPendingSyncCount(statusData.pendingCount);
+      }
+      setFirestoreQuotaBlocked(Boolean(statusData.quotaBlocked));
+    } catch {
+      // Non-fatal status check
+    }
+  }, [isAdmin, getAuthHeaders]);
 
   const loadAuthorData = useCallback(async () => {
     if (!isAdmin) return;
@@ -340,13 +364,14 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
       if (typeof data.uniqueVisitors === 'number') {
         setStudioVisitors(data.uniqueVisitors);
       }
+      void loadFirestoreStatus();
     } catch {
       setFeedback('Не вдалося завантажити дані автора.');
     } finally {
       setLoading(false);
       window.dispatchEvent(new CustomEvent('dankiv:refresh-notifications'));
     }
-  }, [isAdmin, getAuthHeaders]);
+  }, [isAdmin, getAuthHeaders, loadFirestoreStatus]);
 
   useEffect(() => {
     if (!isOpen || !isAdmin) return;
@@ -563,6 +588,55 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
       setFeedback('Помилка з’єднання під час очищення бази даних.');
     } finally {
       setLaunchResetting(false);
+    }
+  };
+
+  const handleManualFirestoreSync = async () => {
+    if (firestoreSyncing) return;
+    setFirestoreSyncing(true);
+    try {
+      const headers = await getAuthHeaders();
+      if (!headers) return;
+      const res = await fetch('/api/author/firestore/sync', {
+        method: 'POST',
+        headers,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        quotaBlocked?: boolean;
+        pulledSlices?: number;
+        pushedOk?: boolean;
+        flushedPending?: number;
+        pendingCount?: number;
+        error?: string | null;
+      };
+      if (typeof data.pendingCount === 'number') {
+        setPendingSyncCount(data.pendingCount);
+      }
+      setFirestoreQuotaBlocked(Boolean(data.quotaBlocked));
+      if (!res.ok) {
+        setFeedback(data.error || 'Не вдалося синхронізувати SQLite та Firestore.');
+        return;
+      }
+      if (data.quotaBlocked) {
+        setFeedback(
+          'Денну квоту Firestore вичерпано. Дані безпечно збережені в SQLite й очікують в черзі синхронізації.'
+        );
+        return;
+      }
+      if ((data.pulledSlices || 0) > 0) {
+        await Promise.allSettled([
+          Promise.resolve(onCatalogUpdated()),
+          loadAuthorData(),
+        ]);
+      }
+      setFeedback(
+        `Синхронізацію SQLite ↔ Firestore завершено (отримано блоків: ${data.pulledSlices || 0}, передано з черги: ${data.flushedPending || 0}).`
+      );
+    } catch {
+      setFeedback('Помилка з’єднання під час синхронізації баз даних.');
+    } finally {
+      setFirestoreSyncing(false);
     }
   };
 
@@ -849,6 +923,37 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   <span>Новий товар</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={handleManualFirestoreSync}
+                disabled={firestoreSyncing}
+                title={
+                  firestoreQuotaBlocked
+                    ? 'Денна квота Firestore тимчасово вичерпана (дані в черзі SQLite)'
+                    : pendingSyncCount > 0
+                      ? `Синхронізувати SQLite та Firestore (у черзі: ${pendingSyncCount})`
+                      : 'Синхронізувати SQLite та Firestore'
+                }
+                aria-label="Синхронізувати SQLite та Firestore"
+                className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 transition-colors ${
+                  firestoreQuotaBlocked
+                    ? 'text-amber-800 dark:text-amber-200 bg-amber-100/80 dark:bg-amber-950/50 hover:bg-amber-200/80'
+                    : pendingSyncCount > 0
+                      ? 'text-pine-dark dark:text-cream bg-[#F2F6EE] dark:bg-night-elevated hover:bg-[#E7EFE0]'
+                      : 'text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-cream-soft hover:bg-paper-oat dark:hover:bg-night-elevated'
+                }`}
+              >
+                <Cloud className={`w-4 h-4 shrink-0 ${firestoreSyncing ? 'animate-pulse' : ''}`} />
+                <span className="hidden sm:inline">
+                  {firestoreSyncing ? 'Синхронізація...' : 'Синхронізувати БД'}
+                </span>
+                {pendingSyncCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full font-mono text-[11px] tabular-nums bg-pine dark:bg-silver text-white dark:text-night font-semibold">
+                    {pendingSyncCount}
+                  </span>
+                )}
+              </button>
 
               <button
                 type="button"

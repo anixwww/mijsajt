@@ -336,6 +336,12 @@ export function recordVerifiedAdminToken(token: string, claims: VerifiedFirebase
                 deletedDonationIds: res.flushedDeletedDonationIds,
                 songSubmissionIds: res.flushedSongSubmissionIds,
                 deletedSongSubmissionIds: res.flushedDeletedSongSubmissionIds,
+                poemSubmissionIds: res.flushedPoemSubmissionIds,
+                deletedPoemSubmissionIds: res.flushedDeletedPoemSubmissionIds,
+                proseSubmissionIds: res.flushedProseSubmissionIds,
+                deletedProseSubmissionIds: res.flushedDeletedProseSubmissionIds,
+                feedbackIds: res.flushedFeedbackIds,
+                deletedFeedbackIds: res.flushedDeletedFeedbackIds,
                 monobankDirty: res.flushedMonobank,
                 orderCodes: res.flushedOrderCodes,
               });
@@ -1770,6 +1776,9 @@ export function registerAuthRoutes(
       }
 
       const isAdmin = isVerifiedAdminClaims(claims);
+      if (isAdmin) {
+        recordVerifiedAdminToken(token, claims);
+      }
       const sessionToken = issueGuestSessionToken(account, 'google', 'google');
       setGuestSessionCookie(req, res, sessionToken);
       res.json({

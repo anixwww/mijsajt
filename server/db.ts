@@ -187,7 +187,14 @@ export function requeueCloudSyncSlices(slices: readonly CloudSyncSlice[]): void 
   }
 }
 
-export type DeletedEntityKind = 'song' | 'songCollection' | 'donation' | 'songSubmission';
+export type DeletedEntityKind =
+  | 'song'
+  | 'songCollection'
+  | 'donation'
+  | 'songSubmission'
+  | 'poemSubmission'
+  | 'proseSubmission'
+  | 'feedback';
 
 export function recordDeletedEntityId(
   db: SiteDatabase,
@@ -203,7 +210,13 @@ export function recordDeletedEntityId(
         ? 'deletedSongCollectionIds'
         : kind === 'donation'
           ? 'deletedDonationIds'
-          : 'deletedSongSubmissionIds';
+          : kind === 'songSubmission'
+            ? 'deletedSongSubmissionIds'
+            : kind === 'poemSubmission'
+              ? 'deletedPoemSubmissionIds'
+              : kind === 'proseSubmission'
+                ? 'deletedProseSubmissionIds'
+                : 'deletedFeedbackIds';
   const prev = Array.isArray(db[field]) ? db[field]! : [];
   if (prev.includes(cleanId)) {
     // Move to most recent tail and keep capped at 200
@@ -236,6 +249,12 @@ export function enqueuePendingFirestoreSync(
     deletedDonationIds?: readonly string[];
     songSubmissionIds?: readonly string[];
     deletedSongSubmissionIds?: readonly string[];
+    poemSubmissionIds?: readonly string[];
+    deletedPoemSubmissionIds?: readonly string[];
+    proseSubmissionIds?: readonly string[];
+    deletedProseSubmissionIds?: readonly string[];
+    feedbackIds?: readonly string[];
+    deletedFeedbackIds?: readonly string[];
     monobankDirty?: boolean;
     orderCodes?: readonly string[];
   },
@@ -254,6 +273,24 @@ export function enqueuePendingFirestoreSync(
     patch.deletedSongSubmissionIds,
     200
   );
+  const nextPoemSubmissionIds = mergeUniqueLimited(current.poemSubmissionIds, patch.poemSubmissionIds, 200);
+  const nextDeletedPoemSubmissionIds = mergeUniqueLimited(
+    current.deletedPoemSubmissionIds,
+    patch.deletedPoemSubmissionIds,
+    200
+  );
+  const nextProseSubmissionIds = mergeUniqueLimited(current.proseSubmissionIds, patch.proseSubmissionIds, 200);
+  const nextDeletedProseSubmissionIds = mergeUniqueLimited(
+    current.deletedProseSubmissionIds,
+    patch.deletedProseSubmissionIds,
+    200
+  );
+  const nextFeedbackIds = mergeUniqueLimited(current.feedbackIds, patch.feedbackIds, 200);
+  const nextDeletedFeedbackIds = mergeUniqueLimited(
+    current.deletedFeedbackIds,
+    patch.deletedFeedbackIds,
+    200
+  );
   const nextOrderCodes = mergeUniqueLimited(current.orderCodes, patch.orderCodes, 200);
   const nextMonobankDirty = Boolean(current.monobankDirty || patch.monobankDirty);
 
@@ -263,6 +300,12 @@ export function enqueuePendingFirestoreSync(
     nextDeletedDonationIds.length > 0 ||
     nextSongSubmissionIds.length > 0 ||
     nextDeletedSongSubmissionIds.length > 0 ||
+    nextPoemSubmissionIds.length > 0 ||
+    nextDeletedPoemSubmissionIds.length > 0 ||
+    nextProseSubmissionIds.length > 0 ||
+    nextDeletedProseSubmissionIds.length > 0 ||
+    nextFeedbackIds.length > 0 ||
+    nextDeletedFeedbackIds.length > 0 ||
     nextOrderCodes.length > 0 ||
     nextMonobankDirty;
 
@@ -276,6 +319,16 @@ export function enqueuePendingFirestoreSync(
     ...(nextDeletedSongSubmissionIds.length > 0
       ? { deletedSongSubmissionIds: nextDeletedSongSubmissionIds }
       : {}),
+    ...(nextPoemSubmissionIds.length > 0 ? { poemSubmissionIds: nextPoemSubmissionIds } : {}),
+    ...(nextDeletedPoemSubmissionIds.length > 0
+      ? { deletedPoemSubmissionIds: nextDeletedPoemSubmissionIds }
+      : {}),
+    ...(nextProseSubmissionIds.length > 0 ? { proseSubmissionIds: nextProseSubmissionIds } : {}),
+    ...(nextDeletedProseSubmissionIds.length > 0
+      ? { deletedProseSubmissionIds: nextDeletedProseSubmissionIds }
+      : {}),
+    ...(nextFeedbackIds.length > 0 ? { feedbackIds: nextFeedbackIds } : {}),
+    ...(nextDeletedFeedbackIds.length > 0 ? { deletedFeedbackIds: nextDeletedFeedbackIds } : {}),
     ...(nextOrderCodes.length > 0 ? { orderCodes: nextOrderCodes } : {}),
     ...(nextMonobankDirty ? { monobankDirty: true } : {}),
     updatedAt: new Date().toISOString(),
@@ -298,6 +351,12 @@ export function clearFlushedPendingFirestoreSync(
     deletedDonationIds?: readonly string[];
     songSubmissionIds?: readonly string[];
     deletedSongSubmissionIds?: readonly string[];
+    poemSubmissionIds?: readonly string[];
+    deletedPoemSubmissionIds?: readonly string[];
+    proseSubmissionIds?: readonly string[];
+    deletedProseSubmissionIds?: readonly string[];
+    feedbackIds?: readonly string[];
+    deletedFeedbackIds?: readonly string[];
     monobankDirty?: boolean;
     orderCodes?: readonly string[];
   }
@@ -322,6 +381,18 @@ export function clearFlushedPendingFirestoreSync(
     current.deletedSongSubmissionIds,
     cleared.deletedSongSubmissionIds
   );
+  const nextPoemSubmissionIds = removeSet(current.poemSubmissionIds, cleared.poemSubmissionIds);
+  const nextDeletedPoemSubmissionIds = removeSet(
+    current.deletedPoemSubmissionIds,
+    cleared.deletedPoemSubmissionIds
+  );
+  const nextProseSubmissionIds = removeSet(current.proseSubmissionIds, cleared.proseSubmissionIds);
+  const nextDeletedProseSubmissionIds = removeSet(
+    current.deletedProseSubmissionIds,
+    cleared.deletedProseSubmissionIds
+  );
+  const nextFeedbackIds = removeSet(current.feedbackIds, cleared.feedbackIds);
+  const nextDeletedFeedbackIds = removeSet(current.deletedFeedbackIds, cleared.deletedFeedbackIds);
   const nextOrderCodes = removeSet(current.orderCodes, cleared.orderCodes);
   const nextMonobankDirty = cleared.monobankDirty ? false : Boolean(current.monobankDirty);
 
@@ -331,6 +402,12 @@ export function clearFlushedPendingFirestoreSync(
     nextDeletedDonationIds.length > 0 ||
     nextSongSubmissionIds.length > 0 ||
     nextDeletedSongSubmissionIds.length > 0 ||
+    nextPoemSubmissionIds.length > 0 ||
+    nextDeletedPoemSubmissionIds.length > 0 ||
+    nextProseSubmissionIds.length > 0 ||
+    nextDeletedProseSubmissionIds.length > 0 ||
+    nextFeedbackIds.length > 0 ||
+    nextDeletedFeedbackIds.length > 0 ||
     nextOrderCodes.length > 0 ||
     nextMonobankDirty;
 
@@ -345,6 +422,16 @@ export function clearFlushedPendingFirestoreSync(
       ...(nextDeletedSongSubmissionIds.length > 0
         ? { deletedSongSubmissionIds: nextDeletedSongSubmissionIds }
         : {}),
+      ...(nextPoemSubmissionIds.length > 0 ? { poemSubmissionIds: nextPoemSubmissionIds } : {}),
+      ...(nextDeletedPoemSubmissionIds.length > 0
+        ? { deletedPoemSubmissionIds: nextDeletedPoemSubmissionIds }
+        : {}),
+      ...(nextProseSubmissionIds.length > 0 ? { proseSubmissionIds: nextProseSubmissionIds } : {}),
+      ...(nextDeletedProseSubmissionIds.length > 0
+        ? { deletedProseSubmissionIds: nextDeletedProseSubmissionIds }
+        : {}),
+      ...(nextFeedbackIds.length > 0 ? { feedbackIds: nextFeedbackIds } : {}),
+      ...(nextDeletedFeedbackIds.length > 0 ? { deletedFeedbackIds: nextDeletedFeedbackIds } : {}),
       ...(nextOrderCodes.length > 0 ? { orderCodes: nextOrderCodes } : {}),
       ...(nextMonobankDirty ? { monobankDirty: true } : {}),
       updatedAt: new Date().toISOString(),

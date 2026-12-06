@@ -340,6 +340,12 @@ export interface PendingFirestoreSyncState {
   deletedDonationIds?: string[];
   songSubmissionIds?: string[];
   deletedSongSubmissionIds?: string[];
+  poemSubmissionIds?: string[];
+  deletedPoemSubmissionIds?: string[];
+  proseSubmissionIds?: string[];
+  deletedProseSubmissionIds?: string[];
+  feedbackIds?: string[];
+  deletedFeedbackIds?: string[];
   monobankDirty?: boolean;
   orderCodes?: string[];
   updatedAt?: string;
@@ -373,8 +379,10 @@ export interface SiteDatabase {
   contactMessages: ContactMessageRecord[];
   poems: RawPoem[];
   poemSubmissions: PoemSubmissionRecord[];
+  deletedPoemSubmissionIds?: string[];
   prose: RawProseWork[];
   proseSubmissions: ProseSubmissionRecord[];
+  deletedProseSubmissionIds?: string[];
   proseTags: ProseTag[];
   proseAuthDiscountPercent: number;
   proseTelegramDiscountPercent: number;
@@ -403,6 +411,7 @@ export interface SiteDatabase {
   donations: DonorRecord[];
   deletedDonationIds?: string[];
   feedback: FeedbackRecord[];
+  deletedFeedbackIds?: string[];
   chatMessages: GlobalChatMessage[];
   chatMeta?: ChatMetaState;
   chatReports?: ChatReportRecord[];

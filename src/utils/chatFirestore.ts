@@ -1,4 +1,5 @@
 import type { ChatMetaState, GlobalChatMessage, UserTopBadges } from '../types.ts';
+import { getFirebaseAuth, getFirestoreDb } from '../firebase.ts';
 
 const CHAT_CACHE_STORAGE_KEY = 'dankiv_global_chat_cache_v1';
 const CHAT_CACHE_LIMIT = 250;
@@ -209,7 +210,8 @@ export function purgeCachedGlobalChatState(): void {
 }
 
 export function prewarmChatFirestore(): void {
-  // Chat now runs solely over WebSocket + Express REST API backed by Cloud SQL PostgreSQL.
+  if (typeof window === 'undefined') return;
+  void getFirestoreDb().catch(() => {});
 }
 
 export function generateChatMessageId(): string {
@@ -222,23 +224,173 @@ export function generateChatMessageId(): string {
   return `chat_${Date.now().toString(36)}_${rand}`;
 }
 
-export async function subscribeGlobalChatMessages(_options: {
+function toIsoTimestamp(value: unknown): string {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toDate' in value &&
+    typeof (value as { toDate?: unknown }).toDate === 'function'
+  ) {
+    try {
+      return (value as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+function sanitizeChatPhotoUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 500);
+  if (!trimmed) return undefined;
+  if (
+    /^https?:\/\/.+/.test(trimmed) ||
+    /^\/(uploads|src\/assets)\/.+/.test(trimmed) ||
+    /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,.+/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function fsDocToGlobalChatMessage(
+  docId: string,
+  data: Record<string, unknown>
+): GlobalChatMessage | null {
+  const id = typeof data.id === 'string' && data.id.trim() ? data.id.trim() : docId;
+  const authorUid = typeof data.authorUid === 'string' ? data.authorUid.trim() : '';
+  const authorName = typeof data.authorName === 'string' ? data.authorName.trim() : '';
+  const text = typeof data.text === 'string' ? data.text : '';
+  if (!id || !authorUid || !authorName || !text) return null;
+
+  let replyTo: GlobalChatMessage['replyTo'] | undefined;
+  if (data.replyTo && typeof data.replyTo === 'object' && !Array.isArray(data.replyTo)) {
+    const r = data.replyTo as Record<string, unknown>;
+    if (
+      typeof r.id === 'string' &&
+      typeof r.authorUid === 'string' &&
+      typeof r.authorName === 'string' &&
+      typeof r.text === 'string'
+    ) {
+      replyTo = {
+        id: r.id,
+        authorUid: r.authorUid,
+        authorName: r.authorName,
+        text: r.text,
+      };
+    }
+  }
+
+  return {
+    id,
+    authorUid,
+    authorName,
+    ...(typeof data.authorPhotoUrl === 'string' && data.authorPhotoUrl.trim()
+      ? { authorPhotoUrl: data.authorPhotoUrl.trim() }
+      : {}),
+    ...(data.isAdmin === true ? { isAdmin: true } : {}),
+    text,
+    ...(replyTo ? { replyTo } : {}),
+    createdAt: toIsoTimestamp(data.createdAt),
+  };
+}
+
+export async function subscribeGlobalChatMessages(options: {
   limitCount?: number;
   onMessages: (messages: GlobalChatMessage[]) => void;
   onConnected?: () => void;
   onError?: (error: unknown) => void;
 }): Promise<() => void> {
-  return () => {};
+  const limitCount = Math.max(10, Math.min(250, options.limitCount ?? 100));
+  let unsub: () => void = () => {};
+  let disposed = false;
+
+  try {
+    const [db, { collection, limit, onSnapshot, orderBy, query }] = await Promise.all([
+      getFirestoreDb(),
+      import('firebase/firestore'),
+    ]);
+    if (disposed) return () => {};
+
+    const q = query(
+      collection(db, 'chatMessages'),
+      orderBy('createdAt', 'desc'),
+      limit(limitCount)
+    );
+
+    unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (disposed) return;
+        const list: GlobalChatMessage[] = [];
+        for (const snapDoc of snapshot.docs) {
+          const parsed = fsDocToGlobalChatMessage(
+            snapDoc.id,
+            snapDoc.data() as Record<string, unknown>
+          );
+          if (parsed) list.push(parsed);
+        }
+        list.reverse();
+        options.onConnected?.();
+        options.onMessages(list);
+      },
+      (error) => {
+        options.onError?.(error);
+      }
+    );
+  } catch (error) {
+    options.onError?.(error);
+    return () => {};
+  }
+
+  return () => {
+    disposed = true;
+    unsub();
+  };
 }
 
-export async function fetchOlderGlobalChatMessagesFromFirestore(_options: {
+export async function fetchOlderGlobalChatMessagesFromFirestore(options: {
   beforeCreatedAt: string;
   limitCount?: number;
 }): Promise<{ messages: GlobalChatMessage[]; hasMore: boolean }> {
-  return { messages: [], hasMore: false };
+  const limitCount = Math.max(10, Math.min(150, options.limitCount ?? 50));
+  const cutoffMs = Date.parse(options.beforeCreatedAt);
+  if (!Number.isFinite(cutoffMs)) {
+    return { messages: [], hasMore: false };
+  }
+
+  try {
+    const [db, { collection, getDocs, limit, orderBy, query, startAfter, Timestamp }] =
+      await Promise.all([getFirestoreDb(), import('firebase/firestore')]);
+
+    const q = query(
+      collection(db, 'chatMessages'),
+      orderBy('createdAt', 'desc'),
+      startAfter(Timestamp.fromMillis(cutoffMs)),
+      limit(limitCount)
+    );
+    const snap = await getDocs(q);
+    const list: GlobalChatMessage[] = [];
+    for (const snapDoc of snap.docs) {
+      const parsed = fsDocToGlobalChatMessage(
+        snapDoc.id,
+        snapDoc.data() as Record<string, unknown>
+      );
+      if (parsed) list.push(parsed);
+    }
+    list.reverse();
+    return {
+      messages: list,
+      hasMore: snap.docs.length >= limitCount,
+    };
+  } catch {
+    return { messages: [], hasMore: false };
+  }
 }
 
-export async function sendChatMessageDirectToFirestore(_params: {
+export async function sendChatMessageDirectToFirestore(params: {
   id: string;
   text: string;
   authorName: string;
@@ -251,11 +403,78 @@ export async function sendChatMessageDirectToFirestore(_params: {
     text: string;
   };
 }): Promise<{ ok: true } | { ok: false; permissionDenied?: boolean }> {
-  return { ok: false };
+  try {
+    const [db, auth, { doc, serverTimestamp, setDoc }] = await Promise.all([
+      getFirestoreDb(),
+      getFirebaseAuth(),
+      import('firebase/firestore'),
+    ]);
+
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) {
+      return { ok: false };
+    }
+
+    const cleanId = params.id.trim().slice(0, 128);
+    const cleanText = params.text.trim().slice(0, 600);
+    const cleanAuthorName = (params.authorName.trim() || 'Читач').slice(0, 80);
+    if (!cleanId || !cleanText || !/^[a-zA-Z0-9_-]+$/.test(cleanId)) {
+      return { ok: false };
+    }
+
+    const cleanPhotoUrl = sanitizeChatPhotoUrl(params.authorPhotoUrl);
+    const replyTo =
+      params.replyTo &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(params.replyTo.id) &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(params.replyTo.authorUid) &&
+      params.replyTo.authorName.trim() &&
+      params.replyTo.text.trim()
+        ? {
+            id: params.replyTo.id,
+            authorUid: params.replyTo.authorUid,
+            authorName: params.replyTo.authorName.trim().slice(0, 80),
+            text: params.replyTo.text.trim().slice(0, 180),
+          }
+        : undefined;
+
+    await setDoc(doc(db, 'chatMessages', cleanId), {
+      id: cleanId,
+      authorUid: currentUser.uid,
+      authorName: cleanAuthorName,
+      ...(cleanPhotoUrl ? { authorPhotoUrl: cleanPhotoUrl } : {}),
+      ...(params.isAdmin ? { isAdmin: true } : {}),
+      text: cleanText,
+      ...(replyTo ? { replyTo } : {}),
+      createdAt: serverTimestamp(),
+    });
+
+    return { ok: true };
+  } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    if (code === 'permission-denied') {
+      return { ok: false, permissionDenied: true };
+    }
+    return { ok: false };
+  }
 }
 
-export async function deleteChatMessageDirectInFirestore(_messageId: string): Promise<boolean> {
-  return false;
+export async function deleteChatMessageDirectInFirestore(messageId: string): Promise<boolean> {
+  const cleanId = messageId.trim();
+  if (!cleanId || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanId)) return false;
+
+  try {
+    const [db, auth, { deleteDoc, doc }] = await Promise.all([
+      getFirestoreDb(),
+      getFirebaseAuth(),
+      import('firebase/firestore'),
+    ]);
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) return false;
+    await deleteDoc(doc(db, 'chatMessages', cleanId));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function clearAllChatMessagesInFirestore(): Promise<{
@@ -263,5 +482,37 @@ export async function clearAllChatMessagesInFirestore(): Promise<{
   deletedCount: number;
   permissionDenied?: boolean;
 }> {
-  return { ok: true, deletedCount: 0 };
+  try {
+    const [db, auth, { collection, getDocs, limit, query, writeBatch }] = await Promise.all([
+      getFirestoreDb(),
+      getFirebaseAuth(),
+      import('firebase/firestore'),
+    ]);
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) {
+      return { ok: false, deletedCount: 0 };
+    }
+
+    let deletedCount = 0;
+    for (let round = 0; round < 5; round += 1) {
+      const snap = await getDocs(query(collection(db, 'chatMessages'), limit(200)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      for (const docSnap of snap.docs) {
+        batch.delete(docSnap.ref);
+      }
+      await batch.commit();
+      deletedCount += snap.docs.length;
+      if (snap.docs.length < 200) break;
+    }
+
+    return { ok: true, deletedCount };
+  } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    return {
+      ok: false,
+      deletedCount: 0,
+      ...(code === 'permission-denied' ? { permissionDenied: true } : {}),
+    };
+  }
 }

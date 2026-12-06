@@ -1305,11 +1305,13 @@ function mergeCommunitySlicePayload(
     activityResetAtMs?: number;
     chatClearedAtMs?: number;
     deletedDonationIds?: Set<string>;
+    deletedFeedbackIds?: Set<string>;
   }
 ): Record<string, any> {
   const activityResetAtMs = options?.activityResetAtMs || 0;
   const chatClearedAtMs = options?.chatClearedAtMs || 0;
   const deletedDonationIds = options?.deletedDonationIds;
+  const deletedFeedbackIds = options?.deletedFeedbackIds;
   const chatCutMs = Math.max(activityResetAtMs, chatClearedAtMs);
   const base = remoteIsNewer ? { ...localPayload, ...remotePayload } : { ...remotePayload, ...localPayload };
 
@@ -1480,7 +1482,9 @@ function mergeCommunitySlicePayload(
     guestAccounts: filteredAccounts,
     deletedAccountHashes: Array.from(deletedHashesSet).slice(-2000),
     donations,
-    feedback: mergeArrayByKey(localPayload.feedback, remotePayload.feedback, 'id', remoteIsNewer),
+    feedback: mergeArrayByKey(localPayload.feedback, remotePayload.feedback, 'id', remoteIsNewer).filter(
+      (f) => !(deletedFeedbackIds && typeof f?.id === 'string' && deletedFeedbackIds.has(f.id))
+    ),
     chatMessages: mergedChatMessages,
     chatReports: mergedChatReports,
     contactMessages: mergeArrayByKey(
@@ -1549,6 +1553,21 @@ function mergeMetaSlicePayload(
     remotePayload.deletedSongSubmissionIds,
     200
   );
+  const deletedPoemSubmissionIds = unionStringList(
+    localPayload.deletedPoemSubmissionIds,
+    remotePayload.deletedPoemSubmissionIds,
+    200
+  );
+  const deletedProseSubmissionIds = unionStringList(
+    localPayload.deletedProseSubmissionIds,
+    remotePayload.deletedProseSubmissionIds,
+    200
+  );
+  const deletedFeedbackIds = unionStringList(
+    localPayload.deletedFeedbackIds,
+    remotePayload.deletedFeedbackIds,
+    200
+  );
 
   const localPending = (localPayload.pendingFirestoreSync && typeof localPayload.pendingFirestoreSync === 'object')
     ? localPayload.pendingFirestoreSync
@@ -1573,6 +1592,36 @@ function mergeMetaSlicePayload(
     remotePending.deletedSongSubmissionIds,
     200
   );
+  const mergedPendingPoemSubmissions = unionStringList(
+    localPending.poemSubmissionIds,
+    remotePending.poemSubmissionIds,
+    200
+  );
+  const mergedPendingDeletedPoemSubmissions = unionStringList(
+    localPending.deletedPoemSubmissionIds,
+    remotePending.deletedPoemSubmissionIds,
+    200
+  );
+  const mergedPendingProseSubmissions = unionStringList(
+    localPending.proseSubmissionIds,
+    remotePending.proseSubmissionIds,
+    200
+  );
+  const mergedPendingDeletedProseSubmissions = unionStringList(
+    localPending.deletedProseSubmissionIds,
+    remotePending.deletedProseSubmissionIds,
+    200
+  );
+  const mergedPendingFeedbackIds = unionStringList(
+    localPending.feedbackIds,
+    remotePending.feedbackIds,
+    200
+  );
+  const mergedPendingDeletedFeedbackIds = unionStringList(
+    localPending.deletedFeedbackIds,
+    remotePending.deletedFeedbackIds,
+    200
+  );
   const mergedPendingOrderCodes = unionStringList(localPending.orderCodes, remotePending.orderCodes, 200);
   const mergedMonobankDirty = Boolean(localPending.monobankDirty || remotePending.monobankDirty);
   const mergedPendingUpdatedAt = maxIsoTimestamp(localPending.updatedAt, remotePending.updatedAt);
@@ -1582,6 +1631,12 @@ function mergeMetaSlicePayload(
     mergedPendingDeletedDonations.length > 0 ||
     mergedPendingSongSubmissions.length > 0 ||
     mergedPendingDeletedSongSubmissions.length > 0 ||
+    mergedPendingPoemSubmissions.length > 0 ||
+    mergedPendingDeletedPoemSubmissions.length > 0 ||
+    mergedPendingProseSubmissions.length > 0 ||
+    mergedPendingDeletedProseSubmissions.length > 0 ||
+    mergedPendingFeedbackIds.length > 0 ||
+    mergedPendingDeletedFeedbackIds.length > 0 ||
     mergedPendingOrderCodes.length > 0 ||
     mergedMonobankDirty;
 
@@ -1594,6 +1649,9 @@ function mergeMetaSlicePayload(
     deletedSongCollectionIds,
     deletedDonationIds,
     deletedSongSubmissionIds,
+    deletedPoemSubmissionIds,
+    deletedProseSubmissionIds,
+    deletedFeedbackIds,
     ...(activityResetAt ? { activityResetAt } : {}),
     ...(chatClearedAt ? { chatClearedAt } : {}),
     ...(txSet.size > 0 ? { processedMonobankTxIds: Array.from(txSet).slice(-500) } : {}),
@@ -1616,6 +1674,22 @@ function mergeMetaSlicePayload(
         : {}),
       ...(mergedPendingDeletedSongSubmissions.length > 0
         ? { deletedSongSubmissionIds: mergedPendingDeletedSongSubmissions }
+        : {}),
+      ...(mergedPendingPoemSubmissions.length > 0
+        ? { poemSubmissionIds: mergedPendingPoemSubmissions }
+        : {}),
+      ...(mergedPendingDeletedPoemSubmissions.length > 0
+        ? { deletedPoemSubmissionIds: mergedPendingDeletedPoemSubmissions }
+        : {}),
+      ...(mergedPendingProseSubmissions.length > 0
+        ? { proseSubmissionIds: mergedPendingProseSubmissions }
+        : {}),
+      ...(mergedPendingDeletedProseSubmissions.length > 0
+        ? { deletedProseSubmissionIds: mergedPendingDeletedProseSubmissions }
+        : {}),
+      ...(mergedPendingFeedbackIds.length > 0 ? { feedbackIds: mergedPendingFeedbackIds } : {}),
+      ...(mergedPendingDeletedFeedbackIds.length > 0
+        ? { deletedFeedbackIds: mergedPendingDeletedFeedbackIds }
         : {}),
       ...(mergedPendingOrderCodes.length > 0 ? { orderCodes: mergedPendingOrderCodes } : {}),
       ...(mergedMonobankDirty ? { monobankDirty: true } : {}),
@@ -1986,6 +2060,9 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
         const mergedDeletedSongIds = new Set<string>();
         const mergedDeletedSongCollectionIds = new Set<string>();
         const mergedDeletedSongSubmissionIds = new Set<string>();
+        const mergedDeletedPoemSubmissionIds = new Set<string>();
+        const mergedDeletedProseSubmissionIds = new Set<string>();
+        const mergedDeletedFeedbackIds = new Set<string>();
         const collectTombstones = (metaObj: Record<string, unknown>) => {
           for (const v of Array.isArray(metaObj.deletedDonationIds) ? metaObj.deletedDonationIds : []) {
             if (typeof v === 'string' && v.trim()) mergedDeletedDonationIds.add(v.trim());
@@ -2002,6 +2079,19 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
             ? metaObj.deletedSongSubmissionIds
             : []) {
             if (typeof v === 'string' && v.trim()) mergedDeletedSongSubmissionIds.add(v.trim());
+          }
+          for (const v of Array.isArray(metaObj.deletedPoemSubmissionIds)
+            ? metaObj.deletedPoemSubmissionIds
+            : []) {
+            if (typeof v === 'string' && v.trim()) mergedDeletedPoemSubmissionIds.add(v.trim());
+          }
+          for (const v of Array.isArray(metaObj.deletedProseSubmissionIds)
+            ? metaObj.deletedProseSubmissionIds
+            : []) {
+            if (typeof v === 'string' && v.trim()) mergedDeletedProseSubmissionIds.add(v.trim());
+          }
+          for (const v of Array.isArray(metaObj.deletedFeedbackIds) ? metaObj.deletedFeedbackIds : []) {
+            if (typeof v === 'string' && v.trim()) mergedDeletedFeedbackIds.add(v.trim());
           }
         };
         const initialLocalMeta = localSliceByKey.get('meta');
@@ -2057,7 +2147,10 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
               }
             } else if (
               sk === 'community' &&
-              (mergedActivityResetAtMs > 0 || mergedChatClearedAtMs > 0 || mergedDeletedDonationIds.size > 0)
+              (mergedActivityResetAtMs > 0 ||
+                mergedChatClearedAtMs > 0 ||
+                mergedDeletedDonationIds.size > 0 ||
+                mergedDeletedFeedbackIds.size > 0)
             ) {
               try {
                 const parsedRemoteComm = JSON.parse(rSlice.payload_json) as Record<string, any>;
@@ -2065,6 +2158,7 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
                   activityResetAtMs: mergedActivityResetAtMs,
                   chatClearedAtMs: mergedChatClearedAtMs,
                   deletedDonationIds: mergedDeletedDonationIds,
+                  deletedFeedbackIds: mergedDeletedFeedbackIds,
                 });
                 finalPayloadJson = JSON.stringify(pruned);
                 finalHash = crypto.createHash('sha256').update(finalPayloadJson).digest('hex');
@@ -2139,14 +2233,19 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
             rSlice.content_hash === lSlice.content_hash &&
             !(
               sk === 'community' &&
-              (mergedActivityResetAtMs > 0 || mergedChatClearedAtMs > 0 || mergedDeletedDonationIds.size > 0)
+              (mergedActivityResetAtMs > 0 ||
+                mergedChatClearedAtMs > 0 ||
+                mergedDeletedDonationIds.size > 0 ||
+                mergedDeletedFeedbackIds.size > 0)
             ) &&
             !(
               sk === 'songs' &&
               (mergedDeletedSongIds.size > 0 ||
                 mergedDeletedSongCollectionIds.size > 0 ||
                 mergedDeletedSongSubmissionIds.size > 0)
-            )
+            ) &&
+            !(sk === 'poems' && mergedDeletedPoemSubmissionIds.size > 0) &&
+            !(sk === 'prose' && mergedDeletedProseSubmissionIds.size > 0)
           ) {
             continue;
           }
@@ -2186,7 +2285,78 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
                 activityResetAtMs: mergedActivityResetAtMs,
                 chatClearedAtMs: mergedChatClearedAtMs,
                 deletedDonationIds: mergedDeletedDonationIds,
+                deletedFeedbackIds: mergedDeletedFeedbackIds,
               });
+              const mergedJson = JSON.stringify(mergedObj);
+              const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');
+              if (mergedHash !== lSlice.content_hash) {
+                const nextUpdatedMs = Math.max(
+                  Number(lSlice.updated_at_ms) || 0,
+                  Number(rSlice.updated_at_ms) || 0,
+                  Date.now()
+                );
+                upsertSlice.run(sk, mergedJson, mergedHash, nextUpdatedMs);
+                lastSavedSliceHashes.set(sk, mergedHash);
+                summary.mergedSlicesCount += 1;
+              }
+              continue;
+            } catch {
+              // Fall back to timestamp comparison below
+            }
+          }
+
+          if (sk === 'poems') {
+            try {
+              const localObj = JSON.parse(lSlice.payload_json) as Record<string, any>;
+              const remoteObj = JSON.parse(rSlice.payload_json) as Record<string, any>;
+              const baseObj = remoteIsNewer ? remoteObj : localObj;
+              const mergedSubs = mergeArrayByKey(
+                localObj.poemSubmissions,
+                remoteObj.poemSubmissions,
+                'id',
+                remoteIsNewer
+              ).filter(
+                (s) => !(typeof s?.id === 'string' && mergedDeletedPoemSubmissionIds.has(s.id))
+              );
+              const mergedObj = {
+                ...baseObj,
+                poemSubmissions: mergedSubs,
+              };
+              const mergedJson = JSON.stringify(mergedObj);
+              const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');
+              if (mergedHash !== lSlice.content_hash) {
+                const nextUpdatedMs = Math.max(
+                  Number(lSlice.updated_at_ms) || 0,
+                  Number(rSlice.updated_at_ms) || 0,
+                  Date.now()
+                );
+                upsertSlice.run(sk, mergedJson, mergedHash, nextUpdatedMs);
+                lastSavedSliceHashes.set(sk, mergedHash);
+                summary.mergedSlicesCount += 1;
+              }
+              continue;
+            } catch {
+              // Fall back to timestamp comparison below
+            }
+          }
+
+          if (sk === 'prose') {
+            try {
+              const localObj = JSON.parse(lSlice.payload_json) as Record<string, any>;
+              const remoteObj = JSON.parse(rSlice.payload_json) as Record<string, any>;
+              const baseObj = remoteIsNewer ? remoteObj : localObj;
+              const mergedSubs = mergeArrayByKey(
+                localObj.proseSubmissions,
+                remoteObj.proseSubmissions,
+                'id',
+                remoteIsNewer
+              ).filter(
+                (s) => !(typeof s?.id === 'string' && mergedDeletedProseSubmissionIds.has(s.id))
+              );
+              const mergedObj = {
+                ...baseObj,
+                proseSubmissions: mergedSubs,
+              };
               const mergedJson = JSON.stringify(mergedObj);
               const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');
               if (mergedHash !== lSlice.content_hash) {

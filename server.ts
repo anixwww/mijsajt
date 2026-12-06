@@ -13,9 +13,13 @@ import {
   hydrateAnalyticsFromFirestore,
   hydrateAdminDonationsFromFirestore,
   hydrateAdminOrdersFromFirestore,
+  hydrateAdminPoemSubmissionsFromFirestore,
+  hydrateAdminProseSubmissionsFromFirestore,
   hydrateAdminSecretsFromFirestore,
+  hydrateAdminSiteFeedbackFromFirestore,
   hydrateAdminSongSubmissionsFromFirestore,
   hydrateSongsSliceIfEmptyFromFirestore,
+  isFirestoreQuotaBlocked,
   markCatalogAuthoritativeFromSqlite,
   reconcileDonationsAndSongsAfterRestore,
   reconcileSongLikesFromAccounts,
@@ -343,21 +347,41 @@ async function startServer() {
               saveDatabase(db, { slices: ['songs'] });
             }
           }
-          if (!cloudSyncState.adminSecretsHydrated) {
+          if (!cloudSyncState.adminSecretsHydrated && !isFirestoreQuotaBlocked()) {
             const cachedAdminToken = getCachedAdminToken()?.token;
-            const [secretsHydrated, ordersHydrated, donationsHydrated, songSubsHydrated] =
-              await Promise.all([
-                hydrateAdminSecretsFromFirestore(db, cachedAdminToken, {
-                  onTelegramBotToken: applyCloudTelegramBotToken,
-                }),
-                hydrateAdminOrdersFromFirestore(db, cachedAdminToken),
-                hydrateAdminDonationsFromFirestore(db, cachedAdminToken),
-                hydrateAdminSongSubmissionsFromFirestore(db, cachedAdminToken || ''),
-              ]);
-            if (secretsHydrated || ordersHydrated || donationsHydrated || songSubsHydrated) {
-              const dirtySlices: Array<'meta' | 'prose' | 'products' | 'community' | 'songs'> = [];
+            const [
+              secretsHydrated,
+              ordersHydrated,
+              donationsHydrated,
+              songSubsHydrated,
+              poemSubsHydrated,
+              proseSubsHydrated,
+              feedbackHydrated,
+            ] = await Promise.all([
+              hydrateAdminSecretsFromFirestore(db, cachedAdminToken, {
+                onTelegramBotToken: applyCloudTelegramBotToken,
+              }),
+              hydrateAdminOrdersFromFirestore(db, cachedAdminToken),
+              hydrateAdminDonationsFromFirestore(db, cachedAdminToken),
+              hydrateAdminSongSubmissionsFromFirestore(db, cachedAdminToken || ''),
+              hydrateAdminPoemSubmissionsFromFirestore(db, cachedAdminToken || ''),
+              hydrateAdminProseSubmissionsFromFirestore(db, cachedAdminToken || ''),
+              hydrateAdminSiteFeedbackFromFirestore(db, cachedAdminToken || ''),
+            ]);
+            if (
+              secretsHydrated ||
+              ordersHydrated ||
+              donationsHydrated ||
+              songSubsHydrated ||
+              poemSubsHydrated ||
+              proseSubsHydrated ||
+              feedbackHydrated
+            ) {
+              const dirtySlices: Array<'meta' | 'poems' | 'prose' | 'products' | 'community' | 'songs'> = [];
               if (secretsHydrated) dirtySlices.push('meta', 'prose', 'products');
-              if (donationsHydrated) dirtySlices.push('community');
+              if (poemSubsHydrated && !dirtySlices.includes('poems')) dirtySlices.push('poems');
+              if (proseSubsHydrated && !dirtySlices.includes('prose')) dirtySlices.push('prose');
+              if (donationsHydrated || feedbackHydrated) dirtySlices.push('community');
               if (songSubsHydrated) dirtySlices.push('songs');
               saveDatabase(db, {
                 bumpCatalogRevision: false,
@@ -368,7 +392,7 @@ async function startServer() {
           }
           const flushToken =
             getCachedAdminToken()?.token || (await getServerFirestoreAccessToken()) || '';
-          if (flushToken && db.pendingFirestoreSync) {
+          if (flushToken && db.pendingFirestoreSync && !isFirestoreQuotaBlocked()) {
             const flushRes = await syncPendingDonationsAndOrdersToFirestore(db, flushToken).catch(
               () => null
             );
@@ -379,6 +403,12 @@ async function startServer() {
                 deletedDonationIds: flushRes.flushedDeletedDonationIds,
                 songSubmissionIds: flushRes.flushedSongSubmissionIds,
                 deletedSongSubmissionIds: flushRes.flushedDeletedSongSubmissionIds,
+                poemSubmissionIds: flushRes.flushedPoemSubmissionIds,
+                deletedPoemSubmissionIds: flushRes.flushedDeletedPoemSubmissionIds,
+                proseSubmissionIds: flushRes.flushedProseSubmissionIds,
+                deletedProseSubmissionIds: flushRes.flushedDeletedProseSubmissionIds,
+                feedbackIds: flushRes.flushedFeedbackIds,
+                deletedFeedbackIds: flushRes.flushedDeletedFeedbackIds,
                 monobankDirty: flushRes.flushedMonobank,
                 orderCodes: flushRes.flushedOrderCodes,
               });

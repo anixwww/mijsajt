@@ -35,6 +35,22 @@ let cachedConfigUrls: { project: string; databaseId: string; docRoot: string; ht
 let cachedAppletConfig: { projectId?: string; firestoreDatabaseId?: string } | null = null;
 let configUrlsLoadedFromDisk = false;
 
+let quotaBlockedUntilMs = 0;
+let lastQuotaErrorAt: string | null = null;
+let lastQuotaError: string | null = null;
+const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+const COLLECTION_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface CachedCollectionEntry {
+  fetchedAtMs: number;
+  docIds: Set<string>;
+  immutableById: Map<string, Record<string, any>>;
+  createdAtById: Map<string, any>;
+  lastCommittedHashById: Map<string, string>;
+}
+
+const collectionDiffCache = new Map<string, CachedCollectionEntry>();
+
 let pendingPublicCatalogHydration: Promise<boolean> | null = null;
 let pendingCommunityHydration: Promise<boolean> | null = null;
 let pendingAdminSecretsHydration: Promise<boolean> | null = null;
@@ -151,7 +167,26 @@ export function isFirestorePersistenceActive(): boolean {
   return true;
 }
 
+export function isFirestoreQuotaBlocked(): boolean {
+  return quotaBlockedUntilMs > Date.now();
+}
+
+export function clearFirestoreCollectionCache(): void {
+  collectionDiffCache.clear();
+}
+
+function recordQuotaExhausted(context: string, detail?: string): void {
+  quotaBlockedUntilMs = Date.now() + QUOTA_COOLDOWN_MS;
+  lastQuotaErrorAt = new Date().toISOString();
+  lastQuotaError = detail
+    ? `${context}: ${detail}`.slice(0, 300)
+    : `${context}: Firestore quota exceeded (HTTP 429)`;
+  cloudSyncState.lastSyncError = lastQuotaError;
+  logFirestoreError(context, lastQuotaError);
+}
+
 export function getFirestoreSyncStatus() {
+  const quotaBlocked = isFirestoreQuotaBlocked();
   return {
     cloudConfigExists: cloudSyncState.cloudConfigExists,
     cloudConfigVerification: cloudSyncState.cloudConfigVerification,
@@ -161,6 +196,11 @@ export function getFirestoreSyncStatus() {
     lastSyncOk: cloudSyncState.lastSyncOk,
     lastSyncError: cloudSyncState.lastSyncError,
     pendingQueued: pendingQueuedTimer !== null || pendingQueuedPayload !== null || syncInProgress,
+    quotaBlocked,
+    quotaBlockedUntil: quotaBlocked ? new Date(quotaBlockedUntilMs).toISOString() : null,
+    lastQuotaErrorAt,
+    lastQuotaError,
+    serverTokenForbidden,
   };
 }
 
@@ -188,6 +228,18 @@ export function resetFirestoreSyncStateForTest(): void {
   lastDonationsRefreshMs = 0;
   serverTokenForbidden = false;
   cachedMetadataToken = null;
+  quotaBlockedUntilMs = 0;
+  lastQuotaErrorAt = null;
+  lastQuotaError = null;
+  collectionDiffCache.clear();
+  analyticsDocHashes.clear();
+  analyticsRemoteChunkCount = 0;
+  analyticsPendingDb = null;
+  analyticsActiveSync = null;
+  if (analyticsSyncTimer) {
+    clearTimeout(analyticsSyncTimer);
+    analyticsSyncTimer = null;
+  }
   deletedReviewIdsQueue.clear();
   cloudSyncState.publicHydrated = false;
   cloudSyncState.communityHydrated = false;
@@ -403,6 +455,7 @@ async function fetchFsGet(
 ): Promise<{ status: number; doc?: FsDocument; ok: boolean }> {
   const urls = getBaseUrls();
   if (!urls) return { status: 404, ok: false };
+  if (isFirestoreQuotaBlocked()) return { status: 429, ok: false };
   const cleanPath = docPath.replace(/^\/+/, '');
   const url = `${urls.httpDocRoot}/${cleanPath}`;
   const headers: Record<string, string> = {};
@@ -411,6 +464,11 @@ async function fetchFsGet(
   }
   try {
     const res = await fsFetch(url, { headers });
+    if (res.status === 429) {
+      const errText = await res.text().catch(() => '');
+      recordQuotaExhausted(`GET ${cleanPath}`, errText);
+      return { status: 429, ok: false };
+    }
     if (res.status === 404) return { status: 404, ok: false };
     if (!res.ok) return { status: res.status, ok: false };
     const data = (await res.json()) as FsDocument;
@@ -420,6 +478,18 @@ async function fetchFsGet(
   }
 }
 
+async function fetchPublicFsGet(
+  docPath: string,
+  auth?: { token: string; isServerToken: boolean } | null
+): Promise<{ status: number; doc?: FsDocument; ok: boolean }> {
+  const res = await fetchFsGet(docPath, auth?.token || null);
+  if (auth?.isServerToken && (res.status === 401 || res.status === 403)) {
+    markServerFirestoreTokenForbidden();
+    return fetchFsGet(docPath, null);
+  }
+  return res;
+}
+
 async function fetchFsList(
   collection: string,
   token?: string | null,
@@ -427,6 +497,7 @@ async function fetchFsList(
 ): Promise<{ status: number; docs: FsDocument[]; ok: boolean }> {
   const urls = getBaseUrls();
   if (!urls) return { status: 404, docs: [], ok: false };
+  if (isFirestoreQuotaBlocked()) return { status: 429, docs: [], ok: false };
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -448,6 +519,11 @@ async function fetchFsList(
       headers,
       body: JSON.stringify({ structuredQuery }),
     });
+    if (res.status === 429) {
+      const errText = await res.text().catch(() => '');
+      recordQuotaExhausted(`runQuery ${collection}`, errText);
+      return { status: 429, docs: [], ok: false };
+    }
     if (res.ok) {
       const arr = (await res.json()) as unknown;
       if (Array.isArray(arr)) {
@@ -469,6 +545,11 @@ async function fetchFsList(
       const listRes = await fsFetch(`${urls.httpDocRoot}/${collection}?pageSize=500${pageQuery}`, {
         headers: listHeaders,
       });
+      if (listRes.status === 429) {
+        const errText = await listRes.text().catch(() => '');
+        recordQuotaExhausted(`LIST ${collection}`, errText);
+        return { status: 429, docs: [], ok: false };
+      }
       if (listRes.status === 404 && page === 0) return { status: 404, docs: [], ok: true };
       if (!listRes.ok) {
         return collectedDocs.length > 0
@@ -494,6 +575,19 @@ async function fetchFsList(
   }
 }
 
+async function fetchPublicFsList(
+  collection: string,
+  auth?: { token: string; isServerToken: boolean } | null,
+  options?: { limit?: number }
+): Promise<{ status: number; docs: FsDocument[]; ok: boolean }> {
+  const res = await fetchFsList(collection, auth?.token || null, options);
+  if (auth?.isServerToken && (res.status === 401 || res.status === 403)) {
+    markServerFirestoreTokenForbidden();
+    return fetchFsList(collection, null, options);
+  }
+  return res;
+}
+
 async function commitWritesDetailed(
   writes: any[],
   token: string
@@ -501,6 +595,9 @@ async function commitWritesDetailed(
   const urls = getBaseUrls();
   if (!urls) return { status: 200, ok: true };
   if (writes.length === 0) return { status: 200, ok: true };
+  if (isFirestoreQuotaBlocked()) {
+    return { status: 429, ok: false, errorText: lastQuotaError || 'Firestore quota cooldown active' };
+  }
   const url = `${urls.httpDocRoot}:commit`;
 
   const BATCH_SIZE = 200;
@@ -517,6 +614,9 @@ async function commitWritesDetailed(
       });
       if (!res.ok) {
         const errorText = await res.text().catch(() => '');
+        if (res.status === 429) {
+          recordQuotaExhausted('commitWrites', errorText);
+        }
         return { status: res.status, ok: false, errorText: errorText.slice(0, 300) };
       }
     } catch (err) {
@@ -1238,13 +1338,17 @@ function mergeRemoteDonationRecord(
 
 async function fetchAndApplySongsCollectionsFromFirestore(
   db: SiteDatabase,
-  token?: string | null,
+  auth?: { token: string; isServerToken: boolean } | string | null,
   options?: { additive?: boolean }
 ): Promise<{ ok: boolean; hadSongsData: boolean; changed: boolean }> {
+  const resolvedAuth =
+    typeof auth === 'string'
+      ? { token: auth, isServerToken: false }
+      : auth || null;
   const [songsRes, colsRes, songLikesRes] = await Promise.all([
-    fetchFsList('songs', token),
-    fetchFsList('songCollections', token),
-    fetchFsList('songLikes', token),
+    fetchPublicFsList('songs', resolvedAuth),
+    fetchPublicFsList('songCollections', resolvedAuth),
+    fetchPublicFsList('songLikes', resolvedAuth),
   ]);
 
   if (!songsRes.ok && !colsRes.ok) {
@@ -1368,7 +1472,7 @@ export async function hydrateSongsSliceIfEmptyFromFirestore(
     return false;
   }
   const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
-  const res = await fetchAndApplySongsCollectionsFromFirestore(db, auth?.token);
+  const res = await fetchAndApplySongsCollectionsFromFirestore(db, auth);
   if (res.hadSongsData) {
     reconcileSongLikesFromAccounts(db);
     cloudSyncState.hydratedSlices.add('songs');
@@ -1381,13 +1485,12 @@ export async function hydrateAdditiveMissingStateFromFirestore(
   db: SiteDatabase,
   serverTokenOverride?: string
 ): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
-  const token = auth?.token || null;
 
   let changed = false;
   try {
-    const configResp = await fetchFsGet('siteConfig/main', token);
+    const configResp = await fetchPublicFsGet('siteConfig/main', auth);
     if (configResp.status === 200 && configResp.doc) {
       cloudSyncState.cloudConfigExists = true;
       cloudSyncState.cloudConfigVerification = 'verified_exists';
@@ -1473,8 +1576,8 @@ export async function hydrateAdditiveMissingStateFromFirestore(
     }
 
     const [songsRes, donationsRes] = await Promise.all([
-      fetchAndApplySongsCollectionsFromFirestore(db, token, { additive: true }),
-      fetchFsList('donations', token),
+      fetchAndApplySongsCollectionsFromFirestore(db, auth, { additive: true }),
+      fetchPublicFsList('donations', auth),
     ]);
     if (songsRes.changed) {
       changed = true;
@@ -1519,15 +1622,13 @@ export async function hydrateAdditiveMissingStateFromFirestore(
  * Firestore has and the snapshot lacks. Site config, edits and tombstoned deletions are never touched.
  */
 export async function reconcileDonationsAndSongsAfterRestore(db: SiteDatabase): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const auth = await resolveServerOnlyAuthToken();
-  const token = auth?.token || null;
-  if (!token) return false;
   let changed = false;
   try {
     const [songsRes, donationsRes] = await Promise.all([
-      fetchAndApplySongsCollectionsFromFirestore(db, token, { additive: true }),
-      fetchFsList('donations', token),
+      fetchAndApplySongsCollectionsFromFirestore(db, auth, { additive: true }),
+      fetchPublicFsList('donations', auth),
     ]);
     if (songsRes.changed) changed = true;
     if (donationsRes.ok && donationsRes.docs.length > 0) {
@@ -1584,7 +1685,7 @@ function buildAnalyticsDocs(db: SiteDatabase): Map<string, string> {
 }
 
 export async function syncAnalyticsToFirestore(db: SiteDatabase): Promise<boolean> {
-  if (!isFirestorePersistenceActive() || !db.analytics) return true;
+  if (!isFirestorePersistenceActive() || !db.analytics || isFirestoreQuotaBlocked()) return true;
   const urls = getBaseUrls();
   const auth = await resolveServerOnlyAuthToken();
   if (!urls || !auth) return false;
@@ -1609,7 +1710,12 @@ export async function syncAnalyticsToFirestore(db: SiteDatabase): Promise<boolea
   }
   if (writes.length === 0) return true;
   const res = await commitWritesDetailed(writes, auth.token);
-  if (!res.ok) return false;
+  if (!res.ok) {
+    if (auth.isServerToken && (res.status === 401 || res.status === 403)) {
+      markServerFirestoreTokenForbidden();
+    }
+    return false;
+  }
   analyticsDocHashes.clear();
   for (const [k, v] of nextHashes) analyticsDocHashes.set(k, v);
   analyticsRemoteChunkCount = chunkCount;
@@ -1617,7 +1723,7 @@ export async function syncAnalyticsToFirestore(db: SiteDatabase): Promise<boolea
 }
 
 export function scheduleAnalyticsSync(db: SiteDatabase, delayMs = 15_000): void {
-  if (!isFirestorePersistenceActive()) return;
+  if (!isFirestorePersistenceActive() || serverTokenForbidden || isFirestoreQuotaBlocked()) return;
   analyticsPendingDb = db;
   if (analyticsSyncTimer) return;
   analyticsSyncTimer = setTimeout(() => {
@@ -1640,7 +1746,9 @@ export async function flushAnalyticsSync(timeoutMs = 8000): Promise<boolean> {
     analyticsActiveSync = syncAnalyticsToFirestore(target).catch(() => false);
     try {
       const ok = await analyticsActiveSync;
-      if (!ok) analyticsPendingDb = target;
+      if (!ok && !serverTokenForbidden && !isFirestoreQuotaBlocked()) {
+        analyticsPendingDb = target;
+      }
       return ok;
     } finally {
       analyticsActiveSync = null;
@@ -1654,11 +1762,15 @@ export async function flushAnalyticsSync(timeoutMs = 8000): Promise<boolean> {
 
 /** Adopts the Firestore copy when it holds more data than the local one. Returns true if db changed. */
 export async function hydrateAnalyticsFromFirestore(db: SiteDatabase): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const auth = await resolveServerOnlyAuthToken();
   if (!auth) return false;
   try {
     const res = await fetchFsList('analytics', auth.token);
+    if (auth.isServerToken && (res.status === 401 || res.status === 403)) {
+      markServerFirestoreTokenForbidden();
+      return false;
+    }
     if (!res.ok || res.docs.length === 0) {
       if (res.ok) scheduleAnalyticsSync(db, 5_000);
       return false;
@@ -1703,7 +1815,7 @@ export async function hydratePublicCatalogFromFirestore(
   db: SiteDatabase,
   serverTokenOverride?: string
 ): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   if (pendingPublicCatalogHydration) return pendingPublicCatalogHydration;
 
   pendingPublicCatalogHydration = (async () => {
@@ -1711,10 +1823,9 @@ export async function hydratePublicCatalogFromFirestore(
     if (!urls) return false;
 
     const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
-    const token = auth?.token || null;
 
     try {
-      const configResp = await fetchFsGet('siteConfig/main', token);
+      const configResp = await fetchPublicFsGet('siteConfig/main', auth);
       if (configResp.status === 200 && configResp.doc) {
         cloudSyncState.cloudConfigExists = true;
         cloudSyncState.cloudConfigVerification = 'verified_exists';
@@ -1731,12 +1842,12 @@ export async function hydratePublicCatalogFromFirestore(
 
       const [poemsRes, proseRes, blogRes, productsRes, weeklyRes, songsHydrateRes] =
         await Promise.all([
-          fetchFsList('poems', token),
-          fetchFsList('prose', token),
-          fetchFsList('blogPosts', token),
-          fetchFsList('products', token),
-          fetchFsList('weeklyHighlights', token),
-          fetchAndApplySongsCollectionsFromFirestore(db, token),
+          fetchPublicFsList('poems', auth),
+          fetchPublicFsList('prose', auth),
+          fetchPublicFsList('blogPosts', auth),
+          fetchPublicFsList('products', auth),
+          fetchPublicFsList('weeklyHighlights', auth),
+          fetchAndApplySongsCollectionsFromFirestore(db, auth),
         ]);
 
       if (poemsRes.ok && poemsRes.docs.length > 0) {
@@ -1960,6 +2071,25 @@ export async function hydratePublicCatalogFromFirestore(
 // Full Database Sync & Debounced Queue
 // ============================================================================
 
+function canonicalStringify(val: unknown): string {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) {
+    return `[${val.map((item) => canonicalStringify(item)).join(',')}]`;
+  }
+  const keys = Object.keys(val as Record<string, unknown>).sort();
+  const parts: string[] = [];
+  for (const k of keys) {
+    const v = (val as Record<string, unknown>)[k];
+    if (v === undefined) continue;
+    parts.push(`${JSON.stringify(k)}:${canonicalStringify(v)}`);
+  }
+  return `{${parts.join(',')}}`;
+}
+
+function hashFieldsObj(obj: Record<string, unknown>): string {
+  return crypto.createHash('sha1').update(canonicalStringify(obj)).digest('hex');
+}
+
 async function syncCollectionDiff(params: {
   collection: string;
   entries: Array<{ id: string; fields: Record<string, any> }>;
@@ -1969,43 +2099,124 @@ async function syncCollectionDiff(params: {
   deleteRemoved?: boolean;
   preserveImmutableFields?: string[];
   preserveExistingCreatedAt?: boolean;
+  forceRefresh?: boolean;
+  onCommitHooks?: Array<() => void>;
 }): Promise<void> {
+  if (isFirestoreQuotaBlocked()) return;
+
   const desiredMap = new Map<string, Record<string, any>>();
   for (const e of params.entries) {
     if (e.id) desiredMap.set(e.id, e.fields);
   }
 
-  const needsFetch =
+  const cached = collectionDiffCache.get(params.collection);
+  const cacheFresh =
+    !params.forceRefresh &&
+    Boolean(cached && Date.now() - cached.fetchedAtMs < COLLECTION_CACHE_TTL_MS);
+
+  const needsRemoteCheck =
     Boolean(params.deleteRemoved) ||
     Boolean(params.preserveImmutableFields && params.preserveImmutableFields.length > 0) ||
     Boolean(params.preserveExistingCreatedAt);
 
-  const existing = needsFetch
-    ? await fetchFsList(params.collection, params.token)
-    : { status: 200, docs: [] as FsDocument[], ok: true };
+  let docIds = new Set<string>();
+  let immutableById = new Map<string, Record<string, any>>();
+  let createdAtById = new Map<string, any>();
+  const lastCommittedHashById = new Map<string, string>(
+    cached?.lastCommittedHashById ? cached.lastCommittedHashById.entries() : []
+  );
+  let canDeleteRemoved = false;
 
-  const existingById = new Map<string, FsDocument>();
-  if (existing.ok) {
-    for (const doc of existing.docs) {
-      const { id } = fromFsDocument(doc);
-      if (id) existingById.set(id, doc);
+  if (cacheFresh && cached) {
+    docIds = new Set(cached.docIds);
+    immutableById = new Map(cached.immutableById);
+    createdAtById = new Map(cached.createdAtById);
+    canDeleteRemoved = Boolean(params.deleteRemoved);
+  } else if (needsRemoteCheck) {
+    const existing = await fetchFsList(params.collection, params.token);
+    if (!existing.ok) {
+      // Do not guess deletes or corrupt cache on failed list (e.g. 429/403)
+      for (const [id, rawFieldsObj] of desiredMap.entries()) {
+        const fieldsObj = { ...rawFieldsObj };
+        const cachedImmut = cached?.immutableById.get(id);
+        if (cachedImmut) {
+          for (const [k, v] of Object.entries(cachedImmut)) {
+            fieldsObj[k] = v;
+          }
+        }
+        const prevCreatedAt = cached?.createdAtById.get(id);
+        const timestampOptions = params.preserveExistingCreatedAt
+          ? prevCreatedAt
+            ? { timestampCreatedAtField: prevCreatedAt }
+            : { transformCreatedAt: true }
+          : undefined;
+        params.writes.push(
+          buildUpdateWithServerUpdatedAt(
+            `${params.docRoot}/${params.collection}/${id}`,
+            fieldsObj,
+            timestampOptions
+          )
+        );
+      }
+      return;
     }
-  }
 
-  for (const [id, rawFieldsObj] of desiredMap.entries()) {
-    const existingDoc = existingById.get(id);
-    const fieldsObj = { ...rawFieldsObj };
-    if (existingDoc && params.preserveImmutableFields && params.preserveImmutableFields.length > 0) {
-      const { data: existingData } = fromFsDocument(existingDoc);
-      for (const fieldName of params.preserveImmutableFields) {
-        if (existingData[fieldName] !== undefined) {
-          fieldsObj[fieldName] = existingData[fieldName];
+    canDeleteRemoved = Boolean(params.deleteRemoved);
+    for (const doc of existing.docs) {
+      const { id, data } = fromFsDocument(doc);
+      if (!id) continue;
+      docIds.add(id);
+      if (params.preserveImmutableFields && params.preserveImmutableFields.length > 0) {
+        const immut: Record<string, any> = {};
+        for (const fieldName of params.preserveImmutableFields) {
+          if (data[fieldName] !== undefined) {
+            immut[fieldName] = data[fieldName];
+          }
+        }
+        if (Object.keys(immut).length > 0) {
+          immutableById.set(id, immut);
         }
       }
+      if (doc.fields?.createdAt) {
+        createdAtById.set(id, doc.fields.createdAt);
+      }
+      // Seed remote hash if cache had none yet so unchanged docs are skipped
+      if (!lastCommittedHashById.has(id)) {
+        const remoteComparable = { ...data };
+        delete remoteComparable.updatedAt;
+        if (params.preserveExistingCreatedAt) {
+          delete remoteComparable.createdAt;
+        }
+        lastCommittedHashById.set(id, hashFieldsObj(remoteComparable));
+      }
     }
+  } else if (cached) {
+    docIds = new Set(cached.docIds);
+  }
+
+  const nextHashById = new Map<string, string>(lastCommittedHashById);
+  const nextDocIds = new Set<string>(docIds);
+  const nextImmutableById = new Map<string, Record<string, any>>(immutableById);
+  const nextCreatedAtById = new Map<string, any>(createdAtById);
+
+  for (const [id, rawFieldsObj] of desiredMap.entries()) {
+    const fieldsObj = { ...rawFieldsObj };
+    const immut = immutableById.get(id);
+    if (immut) {
+      for (const [k, v] of Object.entries(immut)) {
+        fieldsObj[k] = v;
+      }
+    }
+    const contentHash = hashFieldsObj(fieldsObj);
+    const existsRemotely = needsRemoteCheck ? docIds.has(id) : nextDocIds.has(id);
+    if (existsRemotely && lastCommittedHashById.get(id) === contentHash) {
+      continue;
+    }
+
+    const existingCreatedAtField = createdAtById.get(id);
     const timestampOptions = params.preserveExistingCreatedAt
-      ? existingDoc?.fields?.createdAt
-        ? { timestampCreatedAtField: existingDoc.fields.createdAt }
+      ? existingCreatedAtField
+        ? { timestampCreatedAtField: existingCreatedAtField }
         : { transformCreatedAt: true }
       : undefined;
     params.writes.push(
@@ -2015,15 +2226,45 @@ async function syncCollectionDiff(params: {
         timestampOptions
       )
     );
-  }
-
-  if (params.deleteRemoved && existing.ok) {
-    for (const doc of existing.docs) {
-      const { id } = fromFsDocument(doc);
-      if (id && !desiredMap.has(id)) {
-        params.writes.push({ delete: `${params.docRoot}/${params.collection}/${id}` });
+    nextDocIds.add(id);
+    nextHashById.set(id, contentHash);
+    if (params.preserveImmutableFields && params.preserveImmutableFields.length > 0) {
+      const savedImmut: Record<string, any> = {};
+      for (const f of params.preserveImmutableFields) {
+        if (fieldsObj[f] !== undefined) savedImmut[f] = fieldsObj[f];
+      }
+      if (Object.keys(savedImmut).length > 0) {
+        nextImmutableById.set(id, savedImmut);
       }
     }
+  }
+
+  if (canDeleteRemoved) {
+    for (const id of docIds) {
+      if (!desiredMap.has(id)) {
+        params.writes.push({ delete: `${params.docRoot}/${params.collection}/${id}` });
+        nextDocIds.delete(id);
+        nextHashById.delete(id);
+        nextImmutableById.delete(id);
+        nextCreatedAtById.delete(id);
+      }
+    }
+  }
+
+  const fetchedAtMs = cacheFresh && cached ? cached.fetchedAtMs : Date.now();
+  const commitHook = () => {
+    collectionDiffCache.set(params.collection, {
+      fetchedAtMs,
+      docIds: nextDocIds,
+      immutableById: nextImmutableById,
+      createdAtById: nextCreatedAtById,
+      lastCommittedHashById: nextHashById,
+    });
+  };
+  if (params.onCommitHooks) {
+    params.onCommitHooks.push(commitHook);
+  } else {
+    commitHook();
   }
 }
 
@@ -2031,9 +2272,15 @@ export async function syncDatabaseToFirestore(
   db: SiteDatabase,
   idToken: string,
   _adminUid?: string,
-  slices?: string[]
+  slices?: string[],
+  options?: { forceFullSync?: boolean }
 ): Promise<boolean> {
   if (!isFirestorePersistenceActive()) return false;
+  if (isFirestoreQuotaBlocked()) {
+    cloudSyncState.lastSyncOk = false;
+    cloudSyncState.lastSyncError = lastQuotaError || 'Firestore quota cooldown active (HTTP 429)';
+    return false;
+  }
   const urls = getBaseUrls();
   if (!urls) return false;
 
@@ -2054,6 +2301,9 @@ export async function syncDatabaseToFirestore(
       cloudSyncState.cloudConfigExists = false;
       cloudSyncState.cloudConfigVerification = 'verified_absent';
     } else {
+      if (auth.isServerToken && (probe.status === 401 || probe.status === 403)) {
+        markServerFirestoreTokenForbidden();
+      }
       cloudSyncState.cloudConfigVerification = 'error';
       cloudSyncState.lastSyncOk = false;
       cloudSyncState.lastSyncError = `Remote verification probe failed (HTTP ${probe.status})`;
@@ -2061,25 +2311,29 @@ export async function syncDatabaseToFirestore(
     }
   }
 
-  const syncAll = !slices || slices.length === 0 || cloudSyncState.cloudConfigVerification === 'verified_absent';
+  const forceRefresh = Boolean(options?.forceFullSync);
+  const syncAll =
+    forceRefresh || !slices || slices.length === 0 || cloudSyncState.cloudConfigVerification === 'verified_absent';
   const sliceSet = new Set(slices || []);
-  const writeGroups: Array<{ label: string; writes: any[] }> = [];
-  const createWriteGroup = (label: string): any[] => {
-    const bucket: any[] = [];
-    writeGroups.push({ label, writes: bucket });
-    return bucket;
+  const writeGroups: Array<{ label: string; writes: any[]; onCommitHooks: Array<() => void> }> = [];
+  const createWriteGroup = (
+    label: string
+  ): { writes: any[]; onCommitHooks: Array<() => void> } => {
+    const group = { label, writes: [] as any[], onCommitHooks: [] as Array<() => void> };
+    writeGroups.push(group);
+    return group;
   };
 
   try {
     if (syncAll || sliceSet.has('meta') || sliceSet.has('songs') || !cloudSyncState.cloudConfigExists) {
-      const configWrites = createWriteGroup('siteConfig');
+      const { writes: configWrites } = createWriteGroup('siteConfig');
       configWrites.push(
         buildUpdateWithServerUpdatedAt(`${urls.docRoot}/siteConfig/main`, siteConfigToFsObj(db))
       );
     }
 
     if (syncAll || sliceSet.has('songs')) {
-      const songWrites = createWriteGroup('songs');
+      const { writes: songWrites, onCommitHooks } = createWriteGroup('songs');
       const songEntries = (db.songs || [])
         .map((song, idx) => {
           const obj = songToFsObj(song, idx);
@@ -2094,6 +2348,8 @@ export async function syncDatabaseToFirestore(
         token: auth.token,
         deleteRemoved: true,
         preserveImmutableFields: ['addedAt'],
+        forceRefresh,
+        onCommitHooks,
       });
 
       const colEntries = (db.songCollections || [])
@@ -2110,6 +2366,8 @@ export async function syncDatabaseToFirestore(
         token: auth.token,
         deleteRemoved: true,
         preserveImmutableFields: ['createdAt'],
+        forceRefresh,
+        onCommitHooks,
       });
 
       const songLikeEntries: Array<{ id: string; fields: Record<string, any> }> = [];
@@ -2130,6 +2388,8 @@ export async function syncDatabaseToFirestore(
         writes: songWrites,
         token: auth.token,
         deleteRemoved: true,
+        forceRefresh,
+        onCommitHooks,
       });
 
       const deletedSongSubSet = new Set(
@@ -2151,11 +2411,13 @@ export async function syncDatabaseToFirestore(
         deleteRemoved: true,
         preserveImmutableFields: ['authorUid'],
         preserveExistingCreatedAt: true,
+        forceRefresh,
+        onCommitHooks,
       });
     }
 
     if (syncAll || sliceSet.has('poems')) {
-      const writes = createWriteGroup('poems');
+      const { writes, onCommitHooks } = createWriteGroup('poems');
       const poemEntries = (db.poems || [])
         .map((poem, idx): { id: string; fields: Record<string, any> } | null => {
           const id = sanitizeId(poem.id);
@@ -2206,11 +2468,13 @@ export async function syncDatabaseToFirestore(
         writes,
         token: auth.token,
         deleteRemoved: true,
+        forceRefresh,
+        onCommitHooks,
       });
     }
 
     if (syncAll || sliceSet.has('prose')) {
-      const proseWrites = createWriteGroup('prose');
+      const { writes: proseWrites, onCommitHooks } = createWriteGroup('prose');
       const proseEntries: Array<{ id: string; fields: Record<string, any> }> = [];
       const privateEntries: Array<{ id: string; fields: Record<string, any> }> = [];
 
@@ -2289,6 +2553,8 @@ export async function syncDatabaseToFirestore(
         writes: proseWrites,
         token: auth.token,
         deleteRemoved: true,
+        forceRefresh,
+        onCommitHooks,
       });
       await syncCollectionDiff({
         collection: 'prosePrivate',
@@ -2297,11 +2563,13 @@ export async function syncDatabaseToFirestore(
         writes: proseWrites,
         token: auth.token,
         deleteRemoved: true,
+        forceRefresh,
+        onCommitHooks,
       });
     }
 
     if (syncAll || sliceSet.has('blog')) {
-      const blogWrites = createWriteGroup('blog');
+      const { writes: blogWrites, onCommitHooks } = createWriteGroup('blog');
       const blogEntries = (db.blog || [])
         .map((post, idx): { id: string; fields: Record<string, any> } | null => {
           const id = sanitizeId(post.id);
@@ -2330,11 +2598,13 @@ export async function syncDatabaseToFirestore(
         writes: blogWrites,
         token: auth.token,
         deleteRemoved: true,
+        forceRefresh,
+        onCommitHooks,
       });
     }
 
     if (syncAll || sliceSet.has('products')) {
-      const productWrites = createWriteGroup('products');
+      const { writes: productWrites, onCommitHooks } = createWriteGroup('products');
       const validTypes = new Set(['paper_book', 'ebook', 'wip_gdoc', 'poem_frame', 'painting']);
       const prodEntries: Array<{ id: string; fields: Record<string, any> }> = [];
       const secretEntries: Array<{ id: string; fields: Record<string, any> }> = [];
@@ -2391,6 +2661,8 @@ export async function syncDatabaseToFirestore(
         writes: productWrites,
         token: auth.token,
         deleteRemoved: true,
+        forceRefresh,
+        onCommitHooks,
       });
       await syncCollectionDiff({
         collection: 'productSecrets',
@@ -2399,11 +2671,13 @@ export async function syncDatabaseToFirestore(
         writes: productWrites,
         token: auth.token,
         deleteRemoved: true,
+        forceRefresh,
+        onCommitHooks,
       });
     }
 
-    if (syncAll || sliceSet.has('poems') || sliceSet.has('prose')) {
-      const weeklyWrites = createWriteGroup('weeklyHighlights');
+    if (syncAll || sliceSet.has('poems') || sliceSet.has('prose') || sliceSet.has('weekly')) {
+      const { writes: weeklyWrites, onCommitHooks } = createWriteGroup('weeklyHighlights');
       const weeklyEntries: Array<{ id: string; fields: Record<string, any> }> = [];
       for (const w of db.weeklyPoems || []) {
         const id = sanitizeId(w?.id);
@@ -2447,6 +2721,8 @@ export async function syncDatabaseToFirestore(
           writes: weeklyWrites,
           token: auth.token,
           deleteRemoved: false,
+          forceRefresh,
+          onCommitHooks,
         });
       }
     }
@@ -2454,6 +2730,9 @@ export async function syncDatabaseToFirestore(
     const nonEmptyGroups = writeGroups.filter((g) => g.writes.length > 0);
     const writes = nonEmptyGroups.flatMap((g) => g.writes);
     if (writes.length === 0) {
+      for (const group of writeGroups) {
+        for (const hook of group.onCommitHooks) hook();
+      }
       cloudSyncState.lastSyncAt = new Date().toISOString();
       cloudSyncState.lastSyncOk = true;
       cloudSyncState.lastSyncError = null;
@@ -2470,9 +2749,12 @@ export async function syncDatabaseToFirestore(
           if (!groupRes.ok) {
             failedLabels.push(`${group.label}(${groupRes.status})`);
             if (groupRes.errorText) lastErrText = groupRes.errorText;
-          } else if (group.label === 'siteConfig') {
-            cloudSyncState.cloudConfigExists = true;
-            cloudSyncState.cloudConfigVerification = 'verified_exists';
+          } else {
+            for (const hook of group.onCommitHooks) hook();
+            if (group.label === 'siteConfig') {
+              cloudSyncState.cloudConfigExists = true;
+              cloudSyncState.cloudConfigVerification = 'verified_exists';
+            }
           }
         }
         cloudSyncState.lastSyncAt = new Date().toISOString();
@@ -2492,6 +2774,9 @@ export async function syncDatabaseToFirestore(
       return false;
     }
 
+    for (const group of writeGroups) {
+      for (const hook of group.onCommitHooks) hook();
+    }
     cloudSyncState.cloudConfigExists = true;
     cloudSyncState.cloudConfigVerification = 'verified_exists';
     cloudSyncState.lastSyncAt = new Date().toISOString();
@@ -2955,21 +3240,20 @@ export async function hydrateCommunityStateFromFirestore(
   db: SiteDatabase,
   tokenOverride?: string
 ): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   if (pendingCommunityHydration) return pendingCommunityHydration;
 
   pendingCommunityHydration = (async () => {
     const auth = await resolveServerOnlyAuthToken(tokenOverride);
-    const token = auth?.token || null;
 
     let changed = false;
     try {
       const [chatRes, donationsRes, reviewsRes, votesRes, profilesRes] = await Promise.all([
-        fetchFsList('chatMessages', token),
-        fetchFsList('donations', token),
-        fetchFsList('reviews', token),
-        fetchFsList('workVotes', token),
-        fetchFsList('publicProfiles', token),
+        fetchPublicFsList('chatMessages', auth),
+        fetchPublicFsList('donations', auth),
+        fetchPublicFsList('reviews', auth),
+        fetchPublicFsList('workVotes', auth),
+        fetchPublicFsList('publicProfiles', auth),
       ]);
 
       const chatCutoffIso = maxIsoTimestamp(db.chatClearedAt, db.activityResetAt);
@@ -3131,8 +3415,11 @@ export async function hydratePoemLikesFromFirestore(tokenOverride?: string): Pro
   if (!isFirestorePersistenceActive()) {
     return { ok: true, likesByPoemId, likesByUid };
   }
+  if (isFirestoreQuotaBlocked()) {
+    return { ok: false, likesByPoemId, likesByUid };
+  }
   const auth = await resolveServerOnlyAuthToken(tokenOverride);
-  const res = await fetchFsList('poemLikes', auth?.token);
+  const res = await fetchPublicFsList('poemLikes', auth);
   if (!res.ok) {
     return { ok: false, likesByPoemId, likesByUid };
   }
@@ -3952,9 +4239,9 @@ export async function hydrateAdminDonationsFromFirestore(
   db: SiteDatabase,
   adminToken?: string
 ): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const auth = await resolveServerOnlyAuthToken(adminToken);
-  const res = await fetchFsList('donations', auth?.token);
+  const res = await fetchPublicFsList('donations', auth);
   if (!res.ok) return false;
   const resetMs = parseIsoTimestampMs(db.activityResetAt);
   const deletedDonationSet = new Set(Array.isArray(db.deletedDonationIds) ? db.deletedDonationIds : []);
@@ -3981,9 +4268,9 @@ export async function hydrateAdminDonationsFromFirestore(
 }
 
 export async function refreshDonationsFromFirestoreIfStale(db: SiteDatabase): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const now = Date.now();
-  if (now - lastDonationsRefreshMs < 30_000) return false;
+  if (now - lastDonationsRefreshMs < 120_000) return false;
   lastDonationsRefreshMs = now;
   return hydrateAdminDonationsFromFirestore(db);
 }
@@ -4130,6 +4417,12 @@ export async function syncPendingDonationsAndOrdersToFirestore(
   flushedDeletedDonationIds: string[];
   flushedSongSubmissionIds: string[];
   flushedDeletedSongSubmissionIds: string[];
+  flushedPoemSubmissionIds: string[];
+  flushedDeletedPoemSubmissionIds: string[];
+  flushedProseSubmissionIds: string[];
+  flushedDeletedProseSubmissionIds: string[];
+  flushedFeedbackIds: string[];
+  flushedDeletedFeedbackIds: string[];
   flushedMonobank: boolean;
   flushedOrderCodes: string[];
   flushedSlices: string[];
@@ -4140,11 +4433,17 @@ export async function syncPendingDonationsAndOrdersToFirestore(
     flushedDeletedDonationIds: [],
     flushedSongSubmissionIds: [],
     flushedDeletedSongSubmissionIds: [],
+    flushedPoemSubmissionIds: [],
+    flushedDeletedPoemSubmissionIds: [],
+    flushedProseSubmissionIds: [],
+    flushedDeletedProseSubmissionIds: [],
+    flushedFeedbackIds: [],
+    flushedDeletedFeedbackIds: [],
     flushedMonobank: false,
     flushedOrderCodes: [],
     flushedSlices: [],
   };
-  if (!isFirestorePersistenceActive() || !adminToken) return emptyResult;
+  if (!isFirestorePersistenceActive() || !adminToken || isFirestoreQuotaBlocked()) return emptyResult;
 
   const pending = db.pendingFirestoreSync && typeof db.pendingFirestoreSync === 'object'
     ? db.pendingFirestoreSync
@@ -4152,6 +4451,15 @@ export async function syncPendingDonationsAndOrdersToFirestore(
   const deletedDonSet = new Set(Array.isArray(db.deletedDonationIds) ? db.deletedDonationIds : []);
   const deletedSongSubSet = new Set(
     Array.isArray(db.deletedSongSubmissionIds) ? db.deletedSongSubmissionIds : []
+  );
+  const deletedPoemSubSet = new Set(
+    Array.isArray(db.deletedPoemSubmissionIds) ? db.deletedPoemSubmissionIds : []
+  );
+  const deletedProseSubSet = new Set(
+    Array.isArray(db.deletedProseSubmissionIds) ? db.deletedProseSubmissionIds : []
+  );
+  const deletedFeedbackSet = new Set(
+    Array.isArray(db.deletedFeedbackIds) ? db.deletedFeedbackIds : []
   );
 
   const pendingDonIds = Array.isArray(pending.donationIds) ? [...pending.donationIds] : [];
@@ -4164,6 +4472,24 @@ export async function syncPendingDonationsAndOrdersToFirestore(
   const pendingDeletedSongSubIds = Array.isArray(pending.deletedSongSubmissionIds)
     ? [...pending.deletedSongSubmissionIds]
     : [];
+  const pendingPoemSubIds = Array.isArray(pending.poemSubmissionIds)
+    ? [...pending.poemSubmissionIds]
+    : [];
+  const pendingDeletedPoemSubIds = Array.isArray(pending.deletedPoemSubmissionIds)
+    ? [...pending.deletedPoemSubmissionIds]
+    : [];
+  const pendingProseSubIds = Array.isArray(pending.proseSubmissionIds)
+    ? [...pending.proseSubmissionIds]
+    : [];
+  const pendingDeletedProseSubIds = Array.isArray(pending.deletedProseSubmissionIds)
+    ? [...pending.deletedProseSubmissionIds]
+    : [];
+  const pendingFeedbackIds = Array.isArray(pending.feedbackIds)
+    ? [...pending.feedbackIds]
+    : [];
+  const pendingDeletedFeedbackIds = Array.isArray(pending.deletedFeedbackIds)
+    ? [...pending.deletedFeedbackIds]
+    : [];
   const pendingOrderCodes = Array.isArray(pending.orderCodes) ? [...pending.orderCodes] : [];
   const pendingSlices = Array.isArray(pending.slices) ? [...pending.slices] : [];
 
@@ -4175,6 +4501,7 @@ export async function syncPendingDonationsAndOrdersToFirestore(
 
   const flushedDonationIds: string[] = [];
   for (const donId of donTargetIds) {
+    if (isFirestoreQuotaBlocked()) break;
     if (deletedDonSet.has(donId)) {
       if (pendingDonIds.includes(donId)) flushedDonationIds.push(donId);
       continue;
@@ -4192,18 +4519,20 @@ export async function syncPendingDonationsAndOrdersToFirestore(
 
   const flushedDeletedDonationIds: string[] = [];
   for (const donId of pendingDeletedDonIds) {
+    if (isFirestoreQuotaBlocked()) break;
     const ok = await deleteDonationInFirestore(donId, adminToken).catch(() => false);
     if (ok) flushedDeletedDonationIds.push(donId);
   }
 
-  const subById = new Map((db.songSubmissions || []).map((s) => [s.id, s]));
+  const songSubById = new Map((db.songSubmissions || []).map((s) => [s.id, s]));
   const flushedSongSubmissionIds: string[] = [];
   for (const subId of pendingSongSubIds) {
+    if (isFirestoreQuotaBlocked()) break;
     if (deletedSongSubSet.has(subId)) {
       flushedSongSubmissionIds.push(subId);
       continue;
     }
-    const sub = subById.get(subId);
+    const sub = songSubById.get(subId);
     if (!sub) {
       flushedSongSubmissionIds.push(subId);
       continue;
@@ -4214,8 +4543,81 @@ export async function syncPendingDonationsAndOrdersToFirestore(
 
   const flushedDeletedSongSubmissionIds: string[] = [];
   for (const subId of pendingDeletedSongSubIds) {
+    if (isFirestoreQuotaBlocked()) break;
     const ok = await deleteSongSubmissionInFirestore(subId, adminToken).catch(() => false);
     if (ok) flushedDeletedSongSubmissionIds.push(subId);
+  }
+
+  const poemSubById = new Map((db.poemSubmissions || []).map((s) => [s.id, s]));
+  const flushedPoemSubmissionIds: string[] = [];
+  for (const subId of pendingPoemSubIds) {
+    if (isFirestoreQuotaBlocked()) break;
+    if (deletedPoemSubSet.has(subId)) {
+      flushedPoemSubmissionIds.push(subId);
+      continue;
+    }
+    const sub = poemSubById.get(subId);
+    if (!sub) {
+      flushedPoemSubmissionIds.push(subId);
+      continue;
+    }
+    const ok = await syncPoemSubmissionToFirestore(sub, adminToken, { isAdmin: true }).catch(() => false);
+    if (ok) flushedPoemSubmissionIds.push(subId);
+  }
+
+  const flushedDeletedPoemSubmissionIds: string[] = [];
+  for (const subId of pendingDeletedPoemSubIds) {
+    if (isFirestoreQuotaBlocked()) break;
+    const ok = await deletePoemSubmissionInFirestore(subId, adminToken).catch(() => false);
+    if (ok) flushedDeletedPoemSubmissionIds.push(subId);
+  }
+
+  const proseSubById = new Map((db.proseSubmissions || []).map((s) => [s.id, s]));
+  const flushedProseSubmissionIds: string[] = [];
+  for (const subId of pendingProseSubIds) {
+    if (isFirestoreQuotaBlocked()) break;
+    if (deletedProseSubSet.has(subId)) {
+      flushedProseSubmissionIds.push(subId);
+      continue;
+    }
+    const sub = proseSubById.get(subId);
+    if (!sub) {
+      flushedProseSubmissionIds.push(subId);
+      continue;
+    }
+    const ok = await syncProseSubmissionToFirestore(sub, adminToken, { isAdmin: true }).catch(() => false);
+    if (ok) flushedProseSubmissionIds.push(subId);
+  }
+
+  const flushedDeletedProseSubmissionIds: string[] = [];
+  for (const subId of pendingDeletedProseSubIds) {
+    if (isFirestoreQuotaBlocked()) break;
+    const ok = await deleteProseSubmissionInFirestore(subId, adminToken).catch(() => false);
+    if (ok) flushedDeletedProseSubmissionIds.push(subId);
+  }
+
+  const feedbackById = new Map((db.feedback || []).map((f) => [f.id, f]));
+  const flushedFeedbackIds: string[] = [];
+  for (const fbId of pendingFeedbackIds) {
+    if (isFirestoreQuotaBlocked()) break;
+    if (deletedFeedbackSet.has(fbId)) {
+      flushedFeedbackIds.push(fbId);
+      continue;
+    }
+    const fb = feedbackById.get(fbId);
+    if (!fb) {
+      flushedFeedbackIds.push(fbId);
+      continue;
+    }
+    const ok = await syncSiteFeedbackToFirestore(fb, adminToken).catch(() => false);
+    if (ok) flushedFeedbackIds.push(fbId);
+  }
+
+  const flushedDeletedFeedbackIds: string[] = [];
+  for (const fbId of pendingDeletedFeedbackIds) {
+    if (isFirestoreQuotaBlocked()) break;
+    const ok = await deleteSiteFeedbackInFirestore(fbId, adminToken).catch(() => false);
+    if (ok) flushedDeletedFeedbackIds.push(fbId);
   }
 
   const orderTargetCodes = new Set<string>(pendingOrderCodes);
@@ -4227,6 +4629,7 @@ export async function syncPendingDonationsAndOrdersToFirestore(
   const orderByCode = new Map((db.orders || []).map((o) => [o.orderCode, o]));
   const flushedOrderCodes: string[] = [];
   for (const code of orderTargetCodes) {
+    if (isFirestoreQuotaBlocked()) break;
     const o = orderByCode.get(code);
     if (!o) {
       if (pendingOrderCodes.includes(code)) flushedOrderCodes.push(code);
@@ -4239,12 +4642,12 @@ export async function syncPendingDonationsAndOrdersToFirestore(
   }
 
   let flushedMonobank = false;
-  if (pending.monobankDirty) {
+  if (pending.monobankDirty && !isFirestoreQuotaBlocked()) {
     flushedMonobank = await syncAdminMonobankStateToFirestore(db, adminToken).catch(() => false);
   }
 
   let flushedSlices: string[] = [];
-  if (pendingSlices.length > 0) {
+  if (pendingSlices.length > 0 && !isFirestoreQuotaBlocked()) {
     const ok = await syncDatabaseToFirestore(db, adminToken, '', pendingSlices).catch(() => false);
     if (ok) {
       flushedSlices = pendingSlices;
@@ -4256,6 +4659,12 @@ export async function syncPendingDonationsAndOrdersToFirestore(
     flushedDeletedDonationIds.length > 0 ||
     flushedSongSubmissionIds.length > 0 ||
     flushedDeletedSongSubmissionIds.length > 0 ||
+    flushedPoemSubmissionIds.length > 0 ||
+    flushedDeletedPoemSubmissionIds.length > 0 ||
+    flushedProseSubmissionIds.length > 0 ||
+    flushedDeletedProseSubmissionIds.length > 0 ||
+    flushedFeedbackIds.length > 0 ||
+    flushedDeletedFeedbackIds.length > 0 ||
     flushedOrderCodes.length > 0 ||
     flushedMonobank ||
     flushedSlices.length > 0;
@@ -4266,6 +4675,12 @@ export async function syncPendingDonationsAndOrdersToFirestore(
     flushedDeletedDonationIds,
     flushedSongSubmissionIds,
     flushedDeletedSongSubmissionIds,
+    flushedPoemSubmissionIds,
+    flushedDeletedPoemSubmissionIds,
+    flushedProseSubmissionIds,
+    flushedDeletedProseSubmissionIds,
+    flushedFeedbackIds,
+    flushedDeletedFeedbackIds,
     flushedMonobank,
     flushedOrderCodes,
     flushedSlices,
@@ -4276,16 +4691,32 @@ export async function syncPendingDonationsAndOrdersToFirestore(
 // Submissions, Site Feedback & Weekly Highlights
 // ============================================================================
 
-export async function syncPoemSubmissionToFirestore(sub: any, token: string): Promise<boolean> {
+export async function syncPoemSubmissionToFirestore(
+  sub: any,
+  token: string,
+  options?: { isAdmin?: boolean }
+): Promise<boolean> {
   if (!isFirestorePersistenceActive()) return true;
   const urls = getBaseUrls();
   if (!urls || !token) return false;
   const id = sanitizeId(sub?.id);
-  const authorUid = sanitizeId(sub?.authorUid);
-  if (!id || !authorUid) return false;
+  const rawAuthorUid = sanitizeId(sub?.authorUid);
+  if (!id || !rawAuthorUid) return false;
 
   const existing = await fetchFsGet(`poemSubmissions/${id}`, token);
+  if (existing.status !== 200 && existing.status !== 404) return false;
   const existingCreatedAt = existing.doc?.fields?.createdAt;
+  const existingData = existing.doc ? fromFsDocument(existing.doc).data : null;
+  const authorUid = sanitizeId(existingData?.authorUid) || rawAuthorUid;
+  const guestUid = sanitizeId(existingData?.guestUid ?? sub?.guestUid);
+  const includeAdmin = Boolean(options?.isAdmin || existingData);
+  const status =
+    includeAdmin && (sub.status === 'approved' || sub.status === 'rejected')
+      ? sub.status
+      : existingData?.status === 'approved' || existingData?.status === 'rejected'
+        ? existingData.status
+        : 'pending';
+
   const scTrack = cleanSoundCloudTrackForRule(sub.soundcloudTrack);
   const scTracks = Array.isArray(sub.soundcloudTracks)
     ? sub.soundcloudTracks.map(cleanSoundCloudTrackForRule).filter(Boolean).slice(0, 10)
@@ -4298,6 +4729,7 @@ export async function syncPoemSubmissionToFirestore(sub: any, token: string): Pr
         {
           id,
           authorUid,
+          ...(guestUid ? { guestUid } : {}),
           authorName: (String(sub.authorName || 'Читач').trim() || 'Читач').slice(0, 80),
           ...(sub.authorPhotoUrl && sanitizeMediaUrl(sub.authorPhotoUrl, 500)
             ? { authorPhotoUrl: sanitizeMediaUrl(sub.authorPhotoUrl, 500) }
@@ -4318,11 +4750,17 @@ export async function syncPoemSubmissionToFirestore(sub: any, token: string): Pr
           ...(sub.imagePalette ? { imagePalette: sub.imagePalette } : {}),
           ...(scTrack ? { soundcloudTrack: scTrack } : {}),
           ...(scTracks && scTracks.length > 0 ? { soundcloudTracks: scTracks } : {}),
-          status: sub.status === 'approved' || sub.status === 'rejected' ? sub.status : 'pending',
+          status,
           ...(sub.workStatus ? { workStatus: sub.workStatus } : {}),
-          ...(sub.moderationNote ? { moderationNote: String(sub.moderationNote).slice(0, 1000) } : {}),
-          ...(sub.publishedPoemId && sanitizeId(sub.publishedPoemId)
+          ...(includeAdmin && sub.moderationNote ? { moderationNote: String(sub.moderationNote).slice(0, 1000) } : {}),
+          ...(includeAdmin && sub.publishedPoemId && sanitizeId(sub.publishedPoemId)
             ? { publishedPoemId: sanitizeId(sub.publishedPoemId) }
+            : {}),
+          ...(includeAdmin && sub.userNotifiedAt
+            ? { userNotifiedAt: String(sub.userNotifiedAt).slice(0, 64) }
+            : {}),
+          ...(includeAdmin && typeof sub.readByAuthorUser === 'boolean'
+            ? { readByAuthorUser: sub.readByAuthorUser }
             : {}),
         },
         existingCreatedAt
@@ -4349,26 +4787,54 @@ export async function hydrateAdminPoemSubmissionsFromFirestore(
   db: SiteDatabase,
   adminToken: string
 ): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const auth = await resolveServerOnlyAuthToken(adminToken);
   if (!auth) return false;
   const res = await fetchFsList('poemSubmissions', auth.token);
   if (!res.ok) return false;
   if (!Array.isArray(db.poemSubmissions)) db.poemSubmissions = [];
-  const existingIds = new Set(db.poemSubmissions.map((s) => s.id));
+
+  const deletedSet = new Set(Array.isArray(db.deletedPoemSubmissionIds) ? db.deletedPoemSubmissionIds : []);
+  const dirtySet = new Set(
+    Array.isArray(db.pendingFirestoreSync?.poemSubmissionIds) ? db.pendingFirestoreSync.poemSubmissionIds : []
+  );
   let changed = false;
+  if (deletedSet.size > 0) {
+    const beforeLen = db.poemSubmissions.length;
+    db.poemSubmissions = db.poemSubmissions.filter((s) => s && !deletedSet.has(s.id));
+    if (db.poemSubmissions.length !== beforeLen) changed = true;
+  }
+
+  const byId = new Map(db.poemSubmissions.map((s) => [s.id, s]));
   for (const doc of res.docs) {
     const { id, data } = fromFsDocument(doc);
     const subId = sanitizeId(data.id || id);
-    if (!subId || existingIds.has(subId)) continue;
-    db.poemSubmissions.push({
-      ...data,
-      id: subId,
-      createdAt: String(data.createdAt || doc.createTime || new Date().toISOString()),
-      updatedAt: String(data.updatedAt || doc.updateTime || new Date().toISOString()),
-    } as any);
-    existingIds.add(subId);
-    changed = true;
+    if (!subId || deletedSet.has(subId)) continue;
+    const remoteCreatedAt = String(data.createdAt || doc.createTime || new Date().toISOString());
+    const remoteUpdatedAt = String(data.updatedAt || doc.updateTime || remoteCreatedAt);
+    const existing = byId.get(subId);
+    if (!existing) {
+      const created = {
+        ...data,
+        id: subId,
+        createdAt: remoteCreatedAt,
+        updatedAt: remoteUpdatedAt,
+      } as any;
+      db.poemSubmissions.push(created);
+      byId.set(subId, created);
+      changed = true;
+      continue;
+    }
+    if (dirtySet.has(subId)) continue;
+    if (parseIsoTimestampMs(remoteUpdatedAt) > parseIsoTimestampMs(existing.updatedAt)) {
+      Object.assign(existing, {
+        ...data,
+        id: subId,
+        createdAt: remoteCreatedAt,
+        updatedAt: remoteUpdatedAt,
+      });
+      changed = true;
+    }
   }
   return changed;
 }
@@ -4384,16 +4850,32 @@ export async function hydrateUserPoemSubmissionsFromFirestore(
   });
 }
 
-export async function syncProseSubmissionToFirestore(sub: any, token: string): Promise<boolean> {
+export async function syncProseSubmissionToFirestore(
+  sub: any,
+  token: string,
+  options?: { isAdmin?: boolean }
+): Promise<boolean> {
   if (!isFirestorePersistenceActive()) return true;
   const urls = getBaseUrls();
   if (!urls || !token) return false;
   const id = sanitizeId(sub?.id);
-  const authorUid = sanitizeId(sub?.authorUid);
-  if (!id || !authorUid) return false;
+  const rawAuthorUid = sanitizeId(sub?.authorUid);
+  if (!id || !rawAuthorUid) return false;
 
   const existing = await fetchFsGet(`proseSubmissions/${id}`, token);
+  if (existing.status !== 200 && existing.status !== 404) return false;
   const existingCreatedAt = existing.doc?.fields?.createdAt;
+  const existingData = existing.doc ? fromFsDocument(existing.doc).data : null;
+  const authorUid = sanitizeId(existingData?.authorUid) || rawAuthorUid;
+  const guestUid = sanitizeId(existingData?.guestUid ?? sub?.guestUid);
+  const includeAdmin = Boolean(options?.isAdmin || existingData);
+  const status =
+    includeAdmin && (sub.status === 'approved' || sub.status === 'rejected')
+      ? sub.status
+      : existingData?.status === 'approved' || existingData?.status === 'rejected'
+        ? existingData.status
+        : 'pending';
+
   const safeMood = (Array.isArray(sub.moodboardUrls) ? sub.moodboardUrls : [])
     .map((u: unknown) => sanitizeMediaUrl(u, 1000))
     .filter(Boolean)
@@ -4406,6 +4888,7 @@ export async function syncProseSubmissionToFirestore(sub: any, token: string): P
         {
           id,
           authorUid,
+          ...(guestUid ? { guestUid } : {}),
           authorName: (String(sub.authorName || 'Читач').trim() || 'Читач').slice(0, 80),
           ...(sub.authorPhotoUrl && sanitizeMediaUrl(sub.authorPhotoUrl, 500)
             ? { authorPhotoUrl: sanitizeMediaUrl(sub.authorPhotoUrl, 500) }
@@ -4420,11 +4903,17 @@ export async function syncProseSubmissionToFirestore(sub: any, token: string): P
             ? { totalWords: Math.max(0, Math.min(500000, Math.round(sub.totalWords))) }
             : {}),
           ...(safeMood.length > 0 ? { moodboardUrls: safeMood } : {}),
-          status: sub.status === 'approved' || sub.status === 'rejected' ? sub.status : 'pending',
+          status,
           ...(sub.workStatus ? { workStatus: sub.workStatus } : {}),
-          ...(sub.moderationNote ? { moderationNote: String(sub.moderationNote).slice(0, 1000) } : {}),
-          ...(sub.publishedProseId && sanitizeId(sub.publishedProseId)
+          ...(includeAdmin && sub.moderationNote ? { moderationNote: String(sub.moderationNote).slice(0, 1000) } : {}),
+          ...(includeAdmin && sub.publishedProseId && sanitizeId(sub.publishedProseId)
             ? { publishedProseId: sanitizeId(sub.publishedProseId) }
+            : {}),
+          ...(includeAdmin && sub.userNotifiedAt
+            ? { userNotifiedAt: String(sub.userNotifiedAt).slice(0, 64) }
+            : {}),
+          ...(includeAdmin && typeof sub.readByAuthorUser === 'boolean'
+            ? { readByAuthorUser: sub.readByAuthorUser }
             : {}),
         },
         existingCreatedAt
@@ -4451,26 +4940,54 @@ export async function hydrateAdminProseSubmissionsFromFirestore(
   db: SiteDatabase,
   adminToken: string
 ): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const auth = await resolveServerOnlyAuthToken(adminToken);
   if (!auth) return false;
   const res = await fetchFsList('proseSubmissions', auth.token);
   if (!res.ok) return false;
   if (!Array.isArray(db.proseSubmissions)) db.proseSubmissions = [];
-  const existingIds = new Set(db.proseSubmissions.map((s) => s.id));
+
+  const deletedSet = new Set(Array.isArray(db.deletedProseSubmissionIds) ? db.deletedProseSubmissionIds : []);
+  const dirtySet = new Set(
+    Array.isArray(db.pendingFirestoreSync?.proseSubmissionIds) ? db.pendingFirestoreSync.proseSubmissionIds : []
+  );
   let changed = false;
+  if (deletedSet.size > 0) {
+    const beforeLen = db.proseSubmissions.length;
+    db.proseSubmissions = db.proseSubmissions.filter((s) => s && !deletedSet.has(s.id));
+    if (db.proseSubmissions.length !== beforeLen) changed = true;
+  }
+
+  const byId = new Map(db.proseSubmissions.map((s) => [s.id, s]));
   for (const doc of res.docs) {
     const { id, data } = fromFsDocument(doc);
     const subId = sanitizeId(data.id || id);
-    if (!subId || existingIds.has(subId)) continue;
-    db.proseSubmissions.push({
-      ...data,
-      id: subId,
-      createdAt: String(data.createdAt || doc.createTime || new Date().toISOString()),
-      updatedAt: String(data.updatedAt || doc.updateTime || new Date().toISOString()),
-    } as any);
-    existingIds.add(subId);
-    changed = true;
+    if (!subId || deletedSet.has(subId)) continue;
+    const remoteCreatedAt = String(data.createdAt || doc.createTime || new Date().toISOString());
+    const remoteUpdatedAt = String(data.updatedAt || doc.updateTime || remoteCreatedAt);
+    const existing = byId.get(subId);
+    if (!existing) {
+      const created = {
+        ...data,
+        id: subId,
+        createdAt: remoteCreatedAt,
+        updatedAt: remoteUpdatedAt,
+      } as any;
+      db.proseSubmissions.push(created);
+      byId.set(subId, created);
+      changed = true;
+      continue;
+    }
+    if (dirtySet.has(subId)) continue;
+    if (parseIsoTimestampMs(remoteUpdatedAt) > parseIsoTimestampMs(existing.updatedAt)) {
+      Object.assign(existing, {
+        ...data,
+        id: subId,
+        createdAt: remoteCreatedAt,
+        updatedAt: remoteUpdatedAt,
+      });
+      changed = true;
+    }
   }
   return changed;
 }
@@ -4534,7 +5051,7 @@ export async function hydrateAdminSongSubmissionsFromFirestore(
   db: SiteDatabase,
   adminToken: string
 ): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const auth = await resolveServerOnlyAuthToken(adminToken);
   if (!auth) return false;
   const res = await fetchFsList('songSubmissions', auth.token);
@@ -4591,10 +5108,29 @@ export async function syncSiteFeedbackToFirestore(record: any, token: string): P
   if (!id) return false;
 
   const existing = await fetchFsGet(`siteFeedback/${id}`, token);
+  if (existing.status !== 200 && existing.status !== 404) return false;
   const existingCreatedAt = existing.doc?.fields?.createdAt;
-  const authorUid = sanitizeId(record.firebaseUid);
-  const guestUid = sanitizeId(record.guestUid);
-  const clientId = sanitizeId(record.clientId);
+  const existingData = existing.doc ? fromFsDocument(existing.doc).data : null;
+
+  const authorUid = sanitizeId(existingData ? existingData.authorUid : record.firebaseUid);
+  const guestUid = sanitizeId(existingData ? existingData.guestUid : record.guestUid);
+  const clientId = sanitizeId(existingData ? existingData.clientId : record.clientId);
+  const displayName = existingData?.displayName
+    ? String(existingData.displayName).slice(0, 80)
+    : (String(record.displayName || 'Гість').trim() || 'Гість').slice(0, 80);
+  const authorPhotoUrl = existingData
+    ? (typeof existingData.authorPhotoUrl === 'string' && sanitizeMediaUrl(existingData.authorPhotoUrl, 500)
+        ? sanitizeMediaUrl(existingData.authorPhotoUrl, 500)
+        : '')
+    : (record.authorPhotoUrl && sanitizeMediaUrl(record.authorPhotoUrl, 500)
+        ? sanitizeMediaUrl(record.authorPhotoUrl, 500)
+        : '');
+  const contact = existingData
+    ? (typeof existingData.contact === 'string' ? String(existingData.contact).slice(0, 100) : '')
+    : (record.contact ? String(record.contact).slice(0, 100) : '');
+  const message = existingData?.message
+    ? String(existingData.message).slice(0, 2000)
+    : (String(record.message || ' ').trim() || ' ').slice(0, 2000);
 
   const res = await commitWritesDetailed(
     [
@@ -4605,12 +5141,10 @@ export async function syncSiteFeedbackToFirestore(record: any, token: string): P
           ...(authorUid ? { authorUid } : {}),
           ...(guestUid ? { guestUid } : {}),
           ...(clientId ? { clientId } : {}),
-          displayName: (String(record.displayName || 'Гість').trim() || 'Гість').slice(0, 80),
-          ...(record.authorPhotoUrl && sanitizeMediaUrl(record.authorPhotoUrl, 500)
-            ? { authorPhotoUrl: sanitizeMediaUrl(record.authorPhotoUrl, 500) }
-            : {}),
-          ...(record.contact ? { contact: String(record.contact).slice(0, 100) } : {}),
-          message: (String(record.message || ' ').trim() || ' ').slice(0, 2000),
+          displayName,
+          ...(authorPhotoUrl ? { authorPhotoUrl } : {}),
+          ...(contact ? { contact } : {}),
+          message,
           readByAdmin: Boolean(record.readByAdmin),
           readByUser: record.readByUser !== false,
           ...(record.adminReply ? { adminReply: String(record.adminReply).slice(0, 2000) } : {}),
@@ -4633,20 +5167,32 @@ export async function hydrateAdminSiteFeedbackFromFirestore(
   db: SiteDatabase,
   adminToken: string
 ): Promise<boolean> {
-  if (!isFirestorePersistenceActive()) return false;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return false;
   const auth = await resolveServerOnlyAuthToken(adminToken);
   if (!auth) return false;
   const res = await fetchFsList('siteFeedback', auth.token);
   if (!res.ok) return false;
   if (!Array.isArray(db.feedback)) db.feedback = [];
-  const existingIds = new Set(db.feedback.map((f) => f.id));
-  let changed = false;
 
+  const deletedSet = new Set(Array.isArray(db.deletedFeedbackIds) ? db.deletedFeedbackIds : []);
+  const dirtySet = new Set(
+    Array.isArray(db.pendingFirestoreSync?.feedbackIds) ? db.pendingFirestoreSync.feedbackIds : []
+  );
+  let changed = false;
+  if (deletedSet.size > 0) {
+    const beforeLen = db.feedback.length;
+    db.feedback = db.feedback.filter((f) => f && !deletedSet.has(f.id));
+    if (db.feedback.length !== beforeLen) changed = true;
+  }
+
+  const byId = new Map(db.feedback.map((f) => [f.id, f]));
   for (const doc of res.docs) {
     const { id, data } = fromFsDocument(doc);
     const fbId = sanitizeId(data.id || id);
-    if (!fbId || existingIds.has(fbId)) continue;
-    db.feedback.push({
+    if (!fbId || deletedSet.has(fbId)) continue;
+    const createdAt = String(data.createdAt || doc.createTime || new Date().toISOString());
+    const updatedAt = String(data.updatedAt || doc.updateTime || createdAt);
+    const mapped = {
       id: fbId,
       ...(typeof data.authorUid === 'string' && data.authorUid ? { firebaseUid: data.authorUid } : {}),
       ...(typeof data.guestUid === 'string' && data.guestUid ? { guestUid: data.guestUid } : {}),
@@ -4660,11 +5206,21 @@ export async function hydrateAdminSiteFeedbackFromFirestore(
       ...(typeof data.adminReply === 'string' ? { adminReply: data.adminReply } : {}),
       ...(typeof data.adminReplyAt === 'string' ? { adminReplyAt: data.adminReplyAt } : {}),
       ...(typeof data.adminReplyAuthorName === 'string' ? { adminReplyAuthorName: data.adminReplyAuthorName } : {}),
-      createdAt: String(data.createdAt || doc.createTime || new Date().toISOString()),
-      updatedAt: String(data.updatedAt || doc.updateTime || new Date().toISOString()),
-    });
-    existingIds.add(fbId);
-    changed = true;
+      createdAt,
+      updatedAt,
+    };
+    const existing = byId.get(fbId);
+    if (!existing) {
+      db.feedback.push(mapped);
+      byId.set(fbId, mapped);
+      changed = true;
+      continue;
+    }
+    if (dirtySet.has(fbId)) continue;
+    if (parseIsoTimestampMs(updatedAt) > parseIsoTimestampMs(existing.updatedAt)) {
+      Object.assign(existing, mapped);
+      changed = true;
+    }
   }
   return changed;
 }
@@ -4696,8 +5252,281 @@ export async function deleteWeeklyHighlightInFirestore(
   if (!urls || !adminToken) return false;
   const id = sanitizeId(highlightId);
   if (!id) return false;
+  collectionDiffCache.delete('weeklyHighlights');
   const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/weeklyHighlights/${id}` }], adminToken);
   return res.ok;
+}
+
+// ============================================================================
+// Bidirectional Full Database Reconciliation (SQLite <-> Firestore)
+// ============================================================================
+
+export interface FullReconciliationResult {
+  ok: boolean;
+  quotaBlocked: boolean;
+  pulledSlices: string[];
+  pushedOk: boolean;
+  flushedPending: boolean;
+  clearedPending: Awaited<ReturnType<typeof syncPendingDonationsAndOrdersToFirestore>>;
+  error?: string;
+}
+
+export async function reconcileFullDatabaseWithFirestore(
+  db: SiteDatabase,
+  adminTokenOverride?: string,
+  options?: { onTelegramBotToken?: (botToken: string) => void }
+): Promise<FullReconciliationResult> {
+  const emptyCleared: Awaited<ReturnType<typeof syncPendingDonationsAndOrdersToFirestore>> = {
+    flushedAny: false,
+    flushedDonationIds: [],
+    flushedDeletedDonationIds: [],
+    flushedSongSubmissionIds: [],
+    flushedDeletedSongSubmissionIds: [],
+    flushedPoemSubmissionIds: [],
+    flushedDeletedPoemSubmissionIds: [],
+    flushedProseSubmissionIds: [],
+    flushedDeletedProseSubmissionIds: [],
+    flushedFeedbackIds: [],
+    flushedDeletedFeedbackIds: [],
+    flushedMonobank: false,
+    flushedOrderCodes: [],
+    flushedSlices: [],
+  };
+
+  if (!isFirestorePersistenceActive()) {
+    return {
+      ok: true,
+      quotaBlocked: false,
+      pulledSlices: [],
+      pushedOk: true,
+      flushedPending: false,
+      clearedPending: emptyCleared,
+    };
+  }
+
+  if (isFirestoreQuotaBlocked()) {
+    return {
+      ok: false,
+      quotaBlocked: true,
+      pulledSlices: [],
+      pushedOk: false,
+      flushedPending: false,
+      clearedPending: emptyCleared,
+      error: lastQuotaError || 'Firestore quota cooldown active (HTTP 429)',
+    };
+  }
+
+  const auth = await resolveServerOnlyAuthToken(adminTokenOverride);
+  const pulledSlices: string[] = [];
+  let clearedPending = emptyCleared;
+
+  // Step 1: Flush offline/pending SQLite queue items first so local deletions & edits are not overwritten
+  if (auth && !isFirestoreQuotaBlocked()) {
+    clearedPending = await syncPendingDonationsAndOrdersToFirestore(db, auth.token);
+  }
+
+  // Step 2: Pull missing / newer records from Firestore respecting local tombstones and dirty queues
+  if (!isFirestoreQuotaBlocked()) {
+    if (await hydrateAdditiveMissingStateFromFirestore(db, auth?.token)) {
+      pulledSlices.push('meta', 'songs', 'donations');
+    }
+    if (!isFirestoreQuotaBlocked() && (await hydrateCommunityStateFromFirestore(db, auth?.token))) {
+      pulledSlices.push('community');
+    }
+    if (auth && !isFirestoreQuotaBlocked()) {
+      const [secOk, ordOk, poemSubOk, proseSubOk, songSubOk, fbOk] = await Promise.all([
+        hydrateAdminSecretsFromFirestore(db, auth.token, {
+          onTelegramBotToken: options?.onTelegramBotToken,
+        }),
+        hydrateAdminOrdersFromFirestore(db, auth.token),
+        hydrateAdminPoemSubmissionsFromFirestore(db, auth.token),
+        hydrateAdminProseSubmissionsFromFirestore(db, auth.token),
+        hydrateAdminSongSubmissionsFromFirestore(db, auth.token),
+        hydrateAdminSiteFeedbackFromFirestore(db, auth.token),
+      ]);
+      if (secOk) pulledSlices.push('adminSecrets');
+      if (ordOk) pulledSlices.push('orders');
+      if (poemSubOk) pulledSlices.push('poemSubmissions');
+      if (proseSubOk) pulledSlices.push('proseSubmissions');
+      if (songSubOk) pulledSlices.push('songSubmissions');
+      if (fbOk) pulledSlices.push('feedback');
+    }
+
+    // Add missing public works (poems, prose, blog, products, weeklyHighlights) if empty or absent
+    if (!isFirestoreQuotaBlocked()) {
+      const [poemsRes, proseRes, blogRes, productsRes, weeklyRes] = await Promise.all([
+        fetchPublicFsList('poems', auth),
+        fetchPublicFsList('prose', auth),
+        fetchPublicFsList('blogPosts', auth),
+        fetchPublicFsList('products', auth),
+        fetchPublicFsList('weeklyHighlights', auth),
+      ]);
+      if (poemsRes.ok && poemsRes.docs.length > 0 && (!db.poems || db.poems.length === 0)) {
+        await hydratePublicCatalogFromFirestore(db, auth?.token);
+        pulledSlices.push('poems');
+      } else {
+        if (poemsRes.ok && Array.isArray(db.poems)) {
+          const existingIds = new Set(db.poems.map((p) => p.id));
+          let added = false;
+          for (const doc of poemsRes.docs) {
+            const { id, data } = fromFsDocument(doc);
+            const poemId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+            if (!poemId || existingIds.has(poemId) || !data.title) continue;
+            db.poems.push({
+              id: poemId,
+              title: String(data.title || ''),
+              cycle: String(data.cycle || ''),
+              year: typeof data.year === 'number' ? data.year : new Date().getFullYear(),
+              excerpt: String(data.excerpt || ''),
+              content: String(data.content || ''),
+              ...(typeof data.note === 'string' && data.note ? { note: data.note } : {}),
+              ...(typeof data.imageUrl === 'string' && data.imageUrl ? { imageUrl: data.imageUrl } : {}),
+              ...(typeof data.isCommunity === 'boolean' ? { isCommunity: data.isCommunity } : {}),
+              ...(typeof data.authorUid === 'string' ? { authorUid: data.authorUid } : {}),
+              ...(typeof data.authorName === 'string' ? { authorName: data.authorName } : {}),
+            });
+            existingIds.add(poemId);
+            added = true;
+          }
+          if (added) pulledSlices.push('poems');
+        }
+        if (proseRes.ok && Array.isArray(db.prose)) {
+          const existingIds = new Set(db.prose.map((p) => p.id));
+          let added = false;
+          for (const doc of proseRes.docs) {
+            const { id, data } = fromFsDocument(doc);
+            const proseId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+            if (!proseId || existingIds.has(proseId) || !data.title) continue;
+            db.prose.push({
+              id: proseId,
+              title: String(data.title || ''),
+              genre: String(data.genre || ''),
+              pages: typeof data.pages === 'number' ? data.pages : 1,
+              publishedAt: String(data.publishedAt || ''),
+              slogan: String(data.slogan || ''),
+              excerpt: String(data.excerpt || ''),
+              content: String(data.content || ''),
+              chapters: Array.isArray(data.chapters) ? data.chapters : [],
+              tagIds: Array.isArray(data.tagIds) ? data.tagIds : [],
+              requiresAuth: Boolean(data.requiresAuth),
+              isPaid: Boolean(data.isPaid),
+              priceUah: typeof data.priceUah === 'number' ? data.priceUah : 0,
+              moodboardUrls: Array.isArray(data.moodboardUrls) ? data.moodboardUrls : [],
+            } as RawProseWork);
+            existingIds.add(proseId);
+            added = true;
+          }
+          if (added) pulledSlices.push('prose');
+        }
+        if (blogRes.ok && Array.isArray(db.blog)) {
+          const existingIds = new Set(db.blog.map((b) => b.id));
+          let added = false;
+          for (const doc of blogRes.docs) {
+            const { id, data } = fromFsDocument(doc);
+            const postId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+            if (!postId || existingIds.has(postId) || !data.title) continue;
+            db.blog.push({
+              id: postId,
+              title: String(data.title || ''),
+              category: String(data.category || ''),
+              publishedAt: String(data.publishedAt || ''),
+              readingMinutes: typeof data.readingMinutes === 'number' ? data.readingMinutes : 1,
+              coverImage: typeof data.coverImage === 'string' ? data.coverImage : '',
+              excerpt: String(data.excerpt || ''),
+              content: String(data.content || ''),
+            });
+            existingIds.add(postId);
+            added = true;
+          }
+          if (added) pulledSlices.push('blog');
+        }
+        if (productsRes.ok && Array.isArray(db.products)) {
+          const existingIds = new Set(db.products.map((p) => p.id));
+          let added = false;
+          for (const doc of productsRes.docs) {
+            const { id, data } = fromFsDocument(doc);
+            const prodId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+            if (!prodId || existingIds.has(prodId) || !data.title) continue;
+            db.products.push({
+              id: prodId,
+              type: (typeof data.type === 'string' ? data.type : 'paper_book') as any,
+              title: String(data.title || ''),
+              subtitle: String(data.subtitle || ''),
+              priceUah: typeof data.priceUah === 'number' ? data.priceUah : 0,
+              discountPercent: typeof data.discountPercent === 'number' ? data.discountPercent : 0,
+              promoActive: Boolean(data.promoActive),
+              promoLabel: String(data.promoLabel || ''),
+              coverImage: String(data.coverImage || ''),
+              description: String(data.description || ''),
+              sampleExcerpt: String(data.sampleExcerpt || ''),
+              formats: String(data.formats || ''),
+              pages: typeof data.pages === 'number' ? data.pages : 0,
+              year: typeof data.year === 'number' ? data.year : 0,
+              binding: String(data.binding || ''),
+              dimensions: String(data.dimensions || ''),
+              material: String(data.material || ''),
+              progressLabel: String(data.progressLabel || ''),
+              wordCount: typeof data.wordCount === 'number' ? data.wordCount : 0,
+              lastUpdated: String(data.lastUpdated || ''),
+            } as RawStoreProduct);
+            existingIds.add(prodId);
+            added = true;
+          }
+          if (added) pulledSlices.push('products');
+        }
+        if (weeklyRes.ok && weeklyRes.docs.length > 0) {
+          const existingPoemIds = new Set((db.weeklyPoems || []).map((w) => w.id));
+          const existingProseIds = new Set((db.weeklyProse || []).map((w) => w.id));
+          let addedWeekly = false;
+          for (const doc of weeklyRes.docs) {
+            const { id, data } = fromFsDocument(doc);
+            const item = { ...data, id: sanitizeId(data.id || id) } as any;
+            if (!item.id) continue;
+            if (data.targetType === 'poem' && !existingPoemIds.has(item.id)) {
+              if (!Array.isArray(db.weeklyPoems)) db.weeklyPoems = [];
+              db.weeklyPoems.push(item);
+              existingPoemIds.add(item.id);
+              addedWeekly = true;
+            } else if (data.targetType === 'prose' && !existingProseIds.has(item.id)) {
+              if (!Array.isArray(db.weeklyProse)) db.weeklyProse = [];
+              db.weeklyProse.push(item);
+              existingProseIds.add(item.id);
+              addedWeekly = true;
+            }
+          }
+          if (addedWeekly) pulledSlices.push('weeklyHighlights');
+        }
+      }
+    }
+  }
+
+  // Step 3: Push SQLite authoritative state back to Firestore if we have an admin/server token
+  let pushedOk = false;
+  if (auth && !isFirestoreQuotaBlocked()) {
+    pushedOk = await syncDatabaseToFirestore(db, auth.token, '', undefined, {
+      forceFullSync: true,
+    });
+    if (pushedOk && (db.monobankJarWatermark || (db.processedMonobankTxIds?.length || 0) > 0)) {
+      await syncAdminMonobankStateToFirestore(db, auth.token).catch(() => false);
+    }
+  }
+
+  const quotaBlocked = isFirestoreQuotaBlocked();
+  return {
+    ok: !quotaBlocked && (auth ? pushedOk : pulledSlices.length > 0),
+    quotaBlocked,
+    pulledSlices: Array.from(new Set(pulledSlices)),
+    pushedOk,
+    flushedPending: clearedPending.flushedAny,
+    clearedPending,
+    ...(quotaBlocked
+      ? { error: lastQuotaError || 'Firestore quota exceeded (HTTP 429)' }
+      : cloudSyncState.lastSyncError
+        ? { error: cloudSyncState.lastSyncError }
+        : !auth
+          ? { error: 'Увійдіть як адміністратор через Google для повного запису в Firestore' }
+          : {}),
+  };
 }
 
 // ============================================================================
@@ -4720,6 +5549,7 @@ async function purgeCollectionsList(
   const failedCollections: string[] = [];
 
   for (const col of collections) {
+    collectionDiffCache.delete(col);
     const listRes = await fetchFsList(col, auth.token);
     if (!listRes.ok) {
       failedCollections.push(col);
@@ -4864,12 +5694,12 @@ export async function saveMediaAssetToFirestore(
 export async function loadMediaAssetFromFirestore(
   filename: string
 ): Promise<{ mimeType: string; buffer: Buffer } | null> {
-  if (!isFirestorePersistenceActive()) return null;
+  if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return null;
   const assetId = sanitizeId(filename);
   if (!assetId) return null;
 
   const auth = await resolveServerOnlyAuthToken();
-  const rootRes = await fetchFsGet(`mediaAssets/${assetId}`, auth?.token);
+  const rootRes = await fetchPublicFsGet(`mediaAssets/${assetId}`, auth);
   if (rootRes.status === 404) return null;
   if (!rootRes.ok || !rootRes.doc) {
     throw new Error(`Firestore media asset fetch failed (${rootRes.status})`);
@@ -4888,7 +5718,7 @@ export async function loadMediaAssetFromFirestore(
   const partBuffers: Buffer[] = [];
   for (let i = 0; i < chunkCount; i += 1) {
     const chunkId = sanitizeCompositeId(`${assetId}__part_${i}`);
-    const chunkRes = await fetchFsGet(`mediaAssetChunks/${chunkId}`, auth?.token);
+    const chunkRes = await fetchPublicFsGet(`mediaAssetChunks/${chunkId}`, auth);
     if (!chunkRes.ok || !chunkRes.doc) {
       throw new Error(`Firestore media asset fetch failed (chunk ${i}: ${chunkRes.status})`);
     }
