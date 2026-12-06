@@ -450,7 +450,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
           icon: PenTool,
           attentionCount: pendingSubmissionsCount > 0 ? pendingSubmissionsCount : undefined,
         },
-        { id: 'store', label: 'Крамниця', icon: BookOpen },
         {
           id: 'songs',
           label: 'Пісні',
@@ -458,6 +457,14 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
           attentionCount: pendingSongSubmissionsCount > 0 ? pendingSongSubmissionsCount : undefined,
         },
         { id: 'interviews', label: 'Розмови', icon: Mic },
+      ],
+    },
+    {
+      id: 'shop',
+      title: 'Крамниця',
+      items: [
+        { id: 'store', label: 'Товари', icon: BookOpen },
+        { id: 'orders', label: 'Замовлення', icon: Package },
       ],
     },
     {
@@ -470,7 +477,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
           icon: MessageSquare,
           attentionCount: unreadSiteFeedbackCount > 0 ? unreadSiteFeedbackCount : undefined,
         },
-        { id: 'orders', label: 'Замовлення', icon: Package },
         { id: 'users', label: 'Користувачі', icon: Users },
       ],
     },
@@ -717,19 +723,20 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   </div>
                 </div>
               ))}
-              <div className="pt-2 border-t border-paper-sand/60 dark:border-night-elevated">
-                <p className="px-2 pb-1 text-xs font-semibold text-ink-muted dark:text-sandstone">
-                  Підготовка до запуску
-                </p>
+              <details className="group pt-2 border-t border-paper-sand/60 dark:border-night-elevated">
+                <summary className="px-2 pb-1 text-xs font-semibold text-ink-muted dark:text-sandstone cursor-pointer select-none list-none flex items-center justify-between">
+                  <span>Небезпечна зона</span>
+                  <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+                </summary>
                 <button
                   type="button"
                   onClick={openLaunchResetModal}
-                  className="w-full flex items-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/90 dark:hover:bg-rose-950/60 transition-colors cursor-pointer text-left"
+                  className="mt-1 w-full flex items-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/90 dark:hover:bg-rose-950/60 transition-colors cursor-pointer text-left"
                 >
                   <RotateCcw className="w-4 h-4 shrink-0" strokeWidth={1.85} />
                   <span>Очистити дані і статистику</span>
                 </button>
-              </div>
+              </details>
             </nav>
           )}
         </aside>
@@ -794,19 +801,20 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
             ))}
           </nav>
 
-          <div className="p-3 border-t border-paper-sand/80 dark:border-night-elevated shrink-0">
-            <p className="px-2 pb-1.5 text-xs font-semibold uppercase tracking-wide text-ink-muted dark:text-sandstone">
-              Підготовка до запуску
-            </p>
+          <details className="group p-3 border-t border-paper-sand/80 dark:border-night-elevated shrink-0">
+            <summary className="px-2 py-1 text-xs font-semibold uppercase tracking-wide text-ink-muted dark:text-sandstone cursor-pointer select-none list-none flex items-center justify-between">
+              <span>Небезпечна зона</span>
+              <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+            </summary>
             <button
               type="button"
               onClick={openLaunchResetModal}
-              className="w-full flex items-center gap-2.5 min-h-[40px] px-3 py-2 rounded-lg text-[13px] font-medium text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/90 dark:hover:bg-rose-950/60 transition-colors cursor-pointer text-left"
+              className="mt-2 w-full flex items-center gap-2.5 min-h-[40px] px-3 py-2 rounded-lg text-[13px] font-medium text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/90 dark:hover:bg-rose-950/60 transition-colors cursor-pointer text-left"
             >
               <RotateCcw className="w-4 h-4 shrink-0" strokeWidth={1.85} />
               <span>Очистити дані і статистику</span>
             </button>
-          </div>
+          </details>
         </aside>
 
         {/* Main Workspace Viewport */}
