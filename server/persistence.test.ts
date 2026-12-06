@@ -12,6 +12,8 @@ import {
   flushQueuedFirestoreSync,
   getFirestoreSyncStatus,
   hasPrivateMediaAssetInFirestore,
+  hydrateAdditiveMissingStateFromFirestore,
+  hydrateAdminDonationsFromFirestore,
   hydrateAdminSecretsFromFirestore,
   hydrateCommunityStateFromFirestore,
   hydrateGuestLikesFromFirestore,
@@ -24,12 +26,18 @@ import {
   saveMediaAssetToFirestore,
   savePrivateMediaAssetToFirestore,
   setFirestoreSyncFetchForTest,
+  syncAdminMonobankStateToFirestore,
   syncDatabaseToFirestore,
+  syncDonationToFirestore,
   syncGuestLikesToFirestore,
+  syncPendingDonationsAndOrdersToFirestore,
 } from './firestoreSync.ts';
 import { ensureAllPublicStateHydrated, resetLikesRuntimeCache } from './auth.ts';
 import {
+  clearFlushedPendingFirestoreSync,
+  enqueuePendingFirestoreSync,
   isSiteDatabaseEmpty,
+  recordDeletedEntityId,
   shouldHydrateCatalogFromFirestore,
 } from './db.ts';
 import { INITIAL_DATABASE } from './seedData.ts';
@@ -809,5 +817,363 @@ test('cloudbuild.yaml uses --update-env-vars and periodic GCS backup interval is
   const dbSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'db.ts'), 'utf-8');
   assert.ok(dbSrc.includes('}, 60 * 1000);'));
 });
+
+test('syncDatabaseToFirestore preserves remote addedAt/createdAt, isolates write-group errors, and recovers from verification error state', async () => {
+  const prevEnable = process.env.ENABLE_FIRESTORE_IN_TESTS;
+  process.env.ENABLE_FIRESTORE_IN_TESTS = '1';
+  resetFirestoreSyncStateForTest();
+
+  const store = new Map<string, StoredFsDoc>();
+  const docRoot = 'projects/awesome-ripsaw-nlxdt/databases/ai-studio-4cf756a5-3cad-4969-b2c6-f7bf0abf804f/documents';
+  let failSiteConfigProbe = true;
+  let rejectBlogCommit = true;
+
+  store.set(`${docRoot}/siteConfig/main`, {
+    name: `${docRoot}/siteConfig/main`,
+    fields: { songsSynced: { booleanValue: true } },
+    createTime: '2026-01-01T00:00:00.000Z',
+    updateTime: '2026-01-01T00:00:00.000Z',
+  });
+  store.set(`${docRoot}/songs/song-immut-1`, {
+    name: `${docRoot}/songs/song-immut-1`,
+    fields: {
+      id: { stringValue: 'song-immut-1' },
+      title: { stringValue: 'Стара назва' },
+      artist: { stringValue: 'Автор' },
+      soundcloudUrl: { stringValue: 'https://soundcloud.com/a/immut' },
+      embedTargetUrl: { stringValue: 'https://soundcloud.com/a/immut' },
+      addedAt: { stringValue: '2025-05-05T12:00:00.000Z' },
+      order: { integerValue: '0' },
+    },
+    createTime: '2025-05-05T12:00:00.000Z',
+    updateTime: '2025-05-05T12:00:00.000Z',
+  });
+  store.set(`${docRoot}/songCollections/scol-immut-1`, {
+    name: `${docRoot}/songCollections/scol-immut-1`,
+    fields: {
+      id: { stringValue: 'scol-immut-1' },
+      title: { stringValue: 'Колекція' },
+      text: { stringValue: 'Опис' },
+      photos: { arrayValue: {} },
+      tracks: { arrayValue: {} },
+      createdAt: { stringValue: '2025-06-06T08:00:00.000Z' },
+      order: { integerValue: '0' },
+    },
+    createTime: '2025-06-06T08:00:00.000Z',
+    updateTime: '2025-06-06T08:00:00.000Z',
+  });
+
+  setFirestoreSyncFetchForTest(
+    createInMemoryFirestoreFetch(store, {
+      onRequest: (url, init) => {
+        if (failSiteConfigProbe && url.includes('/siteConfig/main') && !url.includes(':commit')) {
+          return new Response('Transient 503', { status: 503 });
+        }
+        if (rejectBlogCommit && url.includes(':commit')) {
+          const bodyStr = String(init?.body || '');
+          if (bodyStr.includes('/documents/blog/')) {
+            return new Response(JSON.stringify({ error: { code: 400, message: 'INVALID_ARGUMENT' } }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+        }
+        return null;
+      },
+    })
+  );
+
+  try {
+    const db = structuredClone(INITIAL_DATABASE);
+    db.songs = [
+      {
+        id: 'song-immut-1',
+        title: 'Оновлена назва',
+        artist: 'Автор',
+        soundcloudUrl: 'https://soundcloud.com/a/immut',
+        embedTargetUrl: 'https://soundcloud.com/a/immut',
+        addedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ];
+    db.songCollections = [
+      {
+        id: 'scol-immut-1',
+        title: 'Оновлена колекція',
+        text: 'Опис',
+        photos: [],
+        tracks: [],
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+    ];
+    db.blog = [
+      {
+        id: 'blog-fail-1',
+        title: 'Тест блогу',
+        category: 'Думки',
+        publishedAt: '2026-12-01',
+        readingMinutes: 3,
+        excerpt: 'Уривок',
+        content: 'Контент',
+      },
+    ];
+
+    // 1. Initial probe fails -> error state
+    await hydratePublicCatalogFromFirestore(db);
+    assert.strictEqual(cloudSyncState.cloudConfigVerification, 'error');
+
+    // 2. SiteConfig recovers on re-probe, and blog group 400 must not prevent songs & songCollections from committing
+    failSiteConfigProbe = false;
+    await syncDatabaseToFirestore(db, 'admin-token-123', 'admin-uid-1', ['blog', 'songs']);
+    assert.strictEqual(cloudSyncState.cloudConfigVerification, 'verified_exists');
+
+    const syncedSong = store.get(`${docRoot}/songs/song-immut-1`);
+    assert.ok(syncedSong);
+    assert.deepStrictEqual(syncedSong.fields.title, { stringValue: 'Оновлена назва' });
+    assert.deepStrictEqual(syncedSong.fields.addedAt, { stringValue: '2025-05-05T12:00:00.000Z' });
+
+    const syncedCol = store.get(`${docRoot}/songCollections/scol-immut-1`);
+    assert.ok(syncedCol);
+    assert.deepStrictEqual(syncedCol.fields.createdAt, { stringValue: '2025-06-06T08:00:00.000Z' });
+  } finally {
+    setFirestoreSyncFetchForTest(null);
+    resetFirestoreSyncStateForTest();
+    if (prevEnable === undefined) delete process.env.ENABLE_FIRESTORE_IN_TESTS;
+    else process.env.ENABLE_FIRESTORE_IN_TESTS = prevEnable;
+  }
+});
+
+test('donations & adminSecrets/monobank sync, identity upgrade, dirty-local protection, and queue flush work across cold restart', async () => {
+  const prevEnable = process.env.ENABLE_FIRESTORE_IN_TESTS;
+  process.env.ENABLE_FIRESTORE_IN_TESTS = '1';
+  resetFirestoreSyncStateForTest();
+
+  const store = new Map<string, StoredFsDoc>();
+  const docRoot = 'projects/awesome-ripsaw-nlxdt/databases/ai-studio-4cf756a5-3cad-4969-b2c6-f7bf0abf804f/documents';
+  setFirestoreSyncFetchForTest(createInMemoryFirestoreFetch(store));
+
+  try {
+    // 1. Remote Firestore has an identified donation + Monobank secrets state
+    const db = structuredClone(INITIAL_DATABASE);
+    db.donations = [
+      {
+        id: 'don-upgrade-1',
+        guestUid: 'guest-maria-1',
+        displayName: 'Марія Донор',
+        note: 'Дякую за вірші!',
+        amountUah: 250,
+        donatedAt: '2026-04-01T10:00:00.000Z',
+        monobankTxId: 'mono_tx_upgrade_1',
+      },
+      {
+        id: 'don-dirty-local',
+        displayName: 'Чисте Віддалене Імʼя',
+        amountUah: 150,
+        donatedAt: '2026-04-02T10:00:00.000Z',
+      },
+      {
+        id: 'don-deleted-1',
+        displayName: 'Видалений донат',
+        amountUah: 90,
+        donatedAt: '2026-04-03T10:00:00.000Z',
+      },
+    ];
+    for (const d of db.donations) {
+      const ok = await syncDonationToFirestore(d, 'admin-token-123');
+      assert.strictEqual(ok, true);
+    }
+
+    db.monobankJarWatermark = {
+      jarId: 'jar_persist_9',
+      extJarId: 'ext_9',
+      lastAmountKopecks: 125000,
+      reconciledAt: '2026-04-04T12:00:00.000Z',
+      updatedAt: '2026-04-04T12:00:00.000Z',
+    };
+    db.processedMonobankTxIds = ['mono_tx_upgrade_1', 'mono_tx_extra_2'];
+    const monoSynced = await syncAdminMonobankStateToFirestore(db, 'admin-token-123');
+    assert.strictEqual(monoSynced, true);
+    assert.ok(store.has(`${docRoot}/adminSecrets/monobank`));
+
+    // 2. Local DB has Добродій placeholder for don-upgrade-1, a dirty pending edit for don-dirty-local, and tombstone for don-deleted-1
+    const localDb = structuredClone(INITIAL_DATABASE);
+    localDb.donations = [
+      {
+        id: 'don-upgrade-1',
+        displayName: 'Добродій',
+        amountUah: 250,
+        donatedAt: '2026-04-01T10:00:00.000Z',
+        monobankTxId: 'mono_tx_upgrade_1',
+      },
+      {
+        id: 'don-dirty-local',
+        displayName: 'Новий Локальний Автор',
+        amountUah: 150,
+        donatedAt: '2026-04-02T10:00:00.000Z',
+      },
+      {
+        id: 'don-queued-offline',
+        displayName: 'Офлайн Донат',
+        amountUah: 300,
+        donatedAt: '2026-04-05T10:00:00.000Z',
+        monobankTxId: 'mono_tx_offline_3',
+      },
+    ];
+    enqueuePendingFirestoreSync(localDb, {
+      donationIds: ['don-dirty-local', 'don-queued-offline'],
+      deletedDonationIds: ['don-deleted-1'],
+      monobankDirty: true,
+    });
+    recordDeletedEntityId(localDb, 'donation', 'don-deleted-1');
+    localDb.monobankJarWatermark = {
+      jarId: 'jar_persist_9',
+      extJarId: 'ext_9',
+      lastAmountKopecks: 155000,
+      reconciledAt: '2026-04-05T12:00:00.000Z',
+      updatedAt: '2026-04-05T12:00:00.000Z',
+    };
+    localDb.processedMonobankTxIds = ['mono_tx_offline_3'];
+
+    await hydrateAdminDonationsFromFirestore(localDb, 'admin-token-123');
+    // Добродій upgraded from remote
+    const upgraded = localDb.donations.find((d) => d.id === 'don-upgrade-1');
+    assert.strictEqual(upgraded?.displayName, 'Марія Донор');
+    assert.strictEqual(upgraded?.guestUid, 'guest-maria-1');
+    assert.strictEqual(upgraded?.note, 'Дякую за вірші!');
+    // Dirty local record preserved instead of overwritten by remote
+    const dirtyPreserved = localDb.donations.find((d) => d.id === 'don-dirty-local');
+    assert.strictEqual(dirtyPreserved?.displayName, 'Новий Локальний Автор');
+    // Tombstoned donation did not resurrect
+    assert.strictEqual(localDb.donations.some((d) => d.id === 'don-deleted-1'), false);
+
+    // Hydrate monobank secrets -> preserves higher local watermark & merges txIds
+    await hydrateAdminSecretsFromFirestore(localDb, 'admin-token-123');
+    assert.strictEqual(localDb.monobankJarWatermark?.lastAmountKopecks, 155000);
+    assert.ok(localDb.processedMonobankTxIds?.includes('mono_tx_upgrade_1'));
+    assert.ok(localDb.processedMonobankTxIds?.includes('mono_tx_extra_2'));
+    assert.ok(localDb.processedMonobankTxIds?.includes('mono_tx_offline_3'));
+
+    // 3. Flush pending queue -> pushes dirty/offline donations + monobank state + deletes tombstoned donation
+    const flushRes = await syncPendingDonationsAndOrdersToFirestore(localDb, 'admin-token-123');
+    assert.strictEqual(flushRes.flushedAny, true);
+    assert.ok(flushRes.flushedDonationIds.includes('don-queued-offline'));
+    assert.ok(flushRes.flushedDeletedDonationIds.includes('don-deleted-1'));
+    assert.strictEqual(flushRes.flushedMonobank, true);
+    assert.strictEqual(store.has(`${docRoot}/donations/don-deleted-1`), false);
+    assert.ok(store.has(`${docRoot}/donations/don-queued-offline`));
+
+    clearFlushedPendingFirestoreSync(localDb, {
+      donationIds: flushRes.flushedDonationIds,
+      deletedDonationIds: flushRes.flushedDeletedDonationIds,
+      monobankDirty: flushRes.flushedMonobank,
+      orderCodes: flushRes.flushedOrderCodes,
+      songSubmissionIds: flushRes.flushedSongSubmissionIds,
+      deletedSongSubmissionIds: flushRes.flushedDeletedSongSubmissionIds,
+      slices: flushRes.flushedSlices,
+    });
+    assert.deepStrictEqual(localDb.pendingFirestoreSync?.donationIds || [], []);
+    assert.deepStrictEqual(localDb.pendingFirestoreSync?.deletedDonationIds || [], []);
+    assert.strictEqual(Boolean(localDb.pendingFirestoreSync?.monobankDirty), false);
+  } finally {
+    setFirestoreSyncFetchForTest(null);
+    resetFirestoreSyncStateForTest();
+    if (prevEnable === undefined) delete process.env.ENABLE_FIRESTORE_IN_TESTS;
+    else process.env.ENABLE_FIRESTORE_IN_TESTS = prevEnable;
+  }
+});
+
+test('non-GCS partial SQLite boot triggers hydrateAdditiveMissingStateFromFirestore to restore missing songs, collections, and donations without overwriting local records', async () => {
+  const prevEnable = process.env.ENABLE_FIRESTORE_IN_TESTS;
+  process.env.ENABLE_FIRESTORE_IN_TESTS = '1';
+  resetFirestoreSyncStateForTest();
+  resetLikesRuntimeCache({ markHydrated: false });
+  setGcsBackupHooksForTest({ resetStatus: true, restoreHook: null });
+
+  const store = new Map<string, StoredFsDoc>();
+  const docRoot = 'projects/awesome-ripsaw-nlxdt/databases/ai-studio-4cf756a5-3cad-4969-b2c6-f7bf0abf804f/documents';
+  setFirestoreSyncFetchForTest(createInMemoryFirestoreFetch(store));
+
+  store.set(`${docRoot}/siteConfig/main`, {
+    name: `${docRoot}/siteConfig/main`,
+    fields: { songsSynced: { booleanValue: true } },
+    createTime: '2026-01-01T00:00:00.000Z',
+    updateTime: '2026-01-01T00:00:00.000Z',
+  });
+  store.set(`${docRoot}/songs/remote-song-1`, {
+    name: `${docRoot}/songs/remote-song-1`,
+    fields: {
+      id: { stringValue: 'remote-song-1' },
+      title: { stringValue: 'Відновлена пісня' },
+      artist: { stringValue: 'Автор' },
+      soundcloudUrl: { stringValue: 'https://soundcloud.com/a/restored' },
+      embedTargetUrl: { stringValue: 'https://soundcloud.com/a/restored' },
+      addedAt: { stringValue: '2026-01-10T00:00:00.000Z' },
+      order: { integerValue: '0' },
+    },
+    createTime: '2026-01-10T00:00:00.000Z',
+    updateTime: '2026-01-10T00:00:00.000Z',
+  });
+  store.set(`${docRoot}/songCollections/remote-col-1`, {
+    name: `${docRoot}/songCollections/remote-col-1`,
+    fields: {
+      id: { stringValue: 'remote-col-1' },
+      title: { stringValue: 'Відновлена підбірка' },
+      text: { stringValue: 'Опис' },
+      photos: { arrayValue: {} },
+      tracks: { arrayValue: {} },
+      createdAt: { stringValue: '2026-01-11T00:00:00.000Z' },
+      order: { integerValue: '0' },
+    },
+    createTime: '2026-01-11T00:00:00.000Z',
+    updateTime: '2026-01-11T00:00:00.000Z',
+  });
+  store.set(`${docRoot}/donations/remote-don-1`, {
+    name: `${docRoot}/donations/remote-don-1`,
+    fields: {
+      id: { stringValue: 'remote-don-1' },
+      displayName: { stringValue: 'Віддалений Донатер' },
+      amountUah: { integerValue: '500' },
+      donatedAt: { stringValue: '2026-01-12T00:00:00.000Z' },
+    },
+    createTime: '2026-01-12T00:00:00.000Z',
+    updateTime: '2026-01-12T00:00:00.000Z',
+  });
+
+  try {
+    // Partial DB (has 1 local poem so isSiteDatabaseEmpty === false, yet missing songs/collections/donations)
+    const partialDb = structuredClone(INITIAL_DATABASE);
+    partialDb.poems = [
+      {
+        id: 'local-poem-1',
+        title: 'Локальний вірш',
+        cycle: 'Цикл',
+        year: 2026,
+        excerpt: '...',
+        content: '...',
+      },
+    ];
+    assert.strictEqual(shouldHydrateCatalogFromFirestore(partialDb), false);
+    assert.strictEqual(wasSqliteRestoredFromGcs(), false);
+
+    const added = await ensureAllPublicStateHydrated(partialDb);
+    assert.strictEqual(added, true);
+    assert.strictEqual(partialDb.poems.length, 1);
+    assert.strictEqual(partialDb.poems[0].id, 'local-poem-1');
+    assert.ok(partialDb.songs.some((s) => s.id === 'remote-song-1'));
+    assert.ok(partialDb.songCollections.some((c) => c.id === 'remote-col-1'));
+    assert.ok(partialDb.donations.some((d) => d.id === 'remote-don-1'));
+
+    // Calling hydrateAdditiveMissingStateFromFirestore directly again is idempotent
+    const addedAgain = await hydrateAdditiveMissingStateFromFirestore(partialDb);
+    assert.strictEqual(addedAgain, false);
+  } finally {
+    setGcsBackupHooksForTest({ restoreHook: null, retryDelaysMs: null, resetStatus: true });
+    setFirestoreSyncFetchForTest(null);
+    resetFirestoreSyncStateForTest();
+    resetLikesRuntimeCache({ markHydrated: false });
+    if (prevEnable === undefined) delete process.env.ENABLE_FIRESTORE_IN_TESTS;
+    else process.env.ENABLE_FIRESTORE_IN_TESTS = prevEnable;
+  }
+});
+
 
 

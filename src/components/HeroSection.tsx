@@ -144,8 +144,11 @@ function HomeActionIcon({ kind }: { kind: HeroModalKind }) {
           strokeLinejoin="round"
           aria-hidden="true"
         >
-          <path d="M12 20.1s-7.25-4.55-7.25-10.1a4.35 4.35 0 0 1 7.25-3.22A4.35 4.35 0 0 1 19.25 10c0 5.55-7.25 10.1-7.25 10.1Z" />
-          <path d="M8.4 9.75a1.9 1.9 0 0 1 1.7-1.4" strokeOpacity={0.75} />
+          <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
+          <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V8z" />
+          <line x1="6" y1="2" x2="6" y2="4" />
+          <line x1="10" y1="2" x2="10" y2="4" />
+          <line x1="14" y1="2" x2="14" y2="4" />
         </svg>
       )}
 

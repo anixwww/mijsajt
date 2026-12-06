@@ -334,6 +334,17 @@ export interface SongSubmissionRecord {
   updatedAt: string;
 }
 
+export interface PendingFirestoreSyncState {
+  slices?: string[];
+  donationIds?: string[];
+  deletedDonationIds?: string[];
+  songSubmissionIds?: string[];
+  deletedSongSubmissionIds?: string[];
+  monobankDirty?: boolean;
+  orderCodes?: string[];
+  updatedAt?: string;
+}
+
 export interface SiteDatabase {
   activityResetAt?: string;
   chatClearedAt?: string;
@@ -390,6 +401,7 @@ export interface SiteDatabase {
   guestAccounts: GuestAccountRecord[];
   deletedAccountHashes?: string[];
   donations: DonorRecord[];
+  deletedDonationIds?: string[];
   feedback: FeedbackRecord[];
   chatMessages: GlobalChatMessage[];
   chatMeta?: ChatMetaState;
@@ -403,9 +415,13 @@ export interface SiteDatabase {
   userReadNotificationIds?: Record<string, string[]>;
   userDeletedNotificationIds?: Record<string, string[]>;
   songs: RawSong[];
+  deletedSongIds?: string[];
   songLikes: Record<string, string[]>;
   songCollections: RawSongCollection[];
+  deletedSongCollectionIds?: string[];
   songSubmissions: SongSubmissionRecord[];
+  deletedSongSubmissionIds?: string[];
+  pendingFirestoreSync?: PendingFirestoreSyncState;
   analytics: SiteAnalyticsData;
 }
 
@@ -498,6 +514,7 @@ export const INITIAL_DATABASE: SiteDatabase = {
   guestAccounts: [],
   deletedAccountHashes: [],
   donations: [],
+  deletedDonationIds: [],
   feedback: [],
   chatMessages: [],
   chatMeta: {
@@ -510,9 +527,12 @@ export const INITIAL_DATABASE: SiteDatabase = {
   userReadNotificationIds: {},
   userDeletedNotificationIds: {},
   songs: [],
+  deletedSongIds: [],
   songLikes: {},
   songCollections: [],
+  deletedSongCollectionIds: [],
   songSubmissions: [],
+  deletedSongSubmissionIds: [],
   analytics: {
     totalSessions: 0,
     seenSessionIds: [],

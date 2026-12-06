@@ -304,6 +304,10 @@
           "type": "string",
           "format": "date-time"
         },
+        "monobankTxId": {
+          "type": "string",
+          "maxLength": 128
+        },
         "isAnonymous": {
           "type": "boolean"
         }
@@ -348,6 +352,10 @@
         "storeAuthDiscountPercent": { "type": "number" },
         "proseTags": { "type": "array", "description": "Up to 50 prose tag definitions." },
         "songsSynced": { "type": "boolean" },
+        "deletedSongIds": { "type": "array", "description": "Up to 200 deleted song ID tombstones." },
+        "deletedSongCollectionIds": { "type": "array", "description": "Up to 200 deleted song collection ID tombstones." },
+        "deletedDonationIds": { "type": "array", "description": "Up to 200 deleted donation ID tombstones." },
+        "deletedSongSubmissionIds": { "type": "array", "description": "Up to 200 deleted song submission ID tombstones." },
         "activityResetAt": { "type": "string", "minLength": 0, "maxLength": 64 },
         "chatClearedAt": { "type": "string", "minLength": 0, "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -654,14 +662,23 @@
     },
     "AdminSecret": {
       "title": "AdminSecret",
-      "description": "Server integration secrets (such as Telegram Bot API token) restricted strictly to admins.",
+      "description": "Server integration secrets and Monobank operational state restricted strictly to admins.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "telegramBotToken": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "monobankJarWatermark": {
+          "type": "object",
+          "description": "Persisted Monobank Jar balance watermark to avoid duplicate or lost credits across deploys."
+        },
+        "processedMonobankTxIds": {
+          "type": "array",
+          "maxItems": 1000,
+          "description": "Recently processed Monobank transaction IDs."
+        },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "telegramBotToken", "updatedAt"]
+      "required": ["id", "updatedAt"]
     },
     "PoemLike": {
       "title": "PoemLike",
@@ -920,6 +937,32 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "songId", "likedUids", "updatedAt"]
+    },
+    "SongSubmission": {
+      "title": "SongSubmission",
+      "description": "User-submitted SoundCloud track pending admin moderation before publishing to Songs catalog.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "guestUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "artist": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "soundcloudUrl": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "embedTargetUrl": { "type": "string", "minLength": 10, "maxLength": 600 },
+        "artworkUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "note": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "moderationNote": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "publishedSongId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userNotifiedAt": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "readByAuthorUser": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorUid", "authorName", "title", "artist", "soundcloudUrl", "embedTargetUrl", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1038,6 +1081,10 @@
     "/songLikes/{songId}": {
       "schema": { "$ref": "#/entities/SongLike" },
       "description": "Persisted per-song liked user ID lists publicly readable and managed by server/admin."
+    },
+    "/songSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/SongSubmission" },
+      "description": "Reader-proposed SoundCloud tracks waiting for or processed by admin moderation."
     }
   }
 }

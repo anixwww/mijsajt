@@ -859,3 +859,95 @@ test('guestAccounts and paymentIntents are strictly server-only (deny read/write
   await assertFails(admin.doc('paymentIntents/inv__mono_1').update({ status: 'paid' }));
   await assertFails(admin.doc('paymentIntents/inv__mono_1').delete());
 });
+
+test('songSubmissions, adminSecrets/monobank, donations monobankTxId, and songLikes length bounds', async () => {
+  const anon = dbFor(testEnv.unauthenticatedContext());
+  const alice = dbFor(verifiedUser(ALICE_UID, ALICE_EMAIL));
+  const bob = dbFor(verifiedUser(BOB_UID, BOB_EMAIL));
+  const admin = dbFor(bootstrapAdmin());
+
+  await assertFails(
+    alice.doc('songSubmissions/ssub_spoof').set({
+      id: 'ssub_spoof',
+      authorUid: ALICE_UID,
+      authorName: 'Alice',
+      title: 'Трек',
+      artist: 'Виконавець',
+      soundcloudUrl: 'https://soundcloud.com/artist/track',
+      embedTargetUrl: 'https://soundcloud.com/artist/track',
+      status: 'pending',
+      moderationNote: 'Fake',
+      createdAt: serverTs(),
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertSucceeds(
+    alice.doc('songSubmissions/ssub_1').set({
+      id: 'ssub_1',
+      authorUid: ALICE_UID,
+      authorName: 'Alice',
+      title: 'Пісня спільноти',
+      artist: 'Гурт',
+      soundcloudUrl: 'https://soundcloud.com/artist/track-1',
+      embedTargetUrl: 'https://soundcloud.com/artist/track-1',
+      status: 'pending',
+      createdAt: serverTs(),
+      updatedAt: serverTs(),
+    })
+  );
+
+  await assertFails(bob.doc('songSubmissions/ssub_1').get());
+  await assertFails(bob.doc('songSubmissions/ssub_1').delete());
+  await assertSucceeds(alice.doc('songSubmissions/ssub_1').get());
+
+  await assertSucceeds(
+    admin.doc('songSubmissions/ssub_1').update({
+      status: 'approved',
+      moderationNote: 'Додано',
+      publishedSongId: 'song_pub_1',
+      updatedAt: serverTs(),
+    })
+  );
+  await assertFails(alice.doc('songSubmissions/ssub_1').delete());
+
+  // Admin secrets: monobank watermark + processed tx IDs
+  await assertSucceeds(
+    admin.doc('adminSecrets/monobank').set({
+      id: 'monobank',
+      monobankJarWatermark: {
+        jarId: 'jar_main_1',
+        lastAmountKopecks: 25000,
+        updatedAt: '2026-12-06T00:00:00.000Z',
+      },
+      processedMonobankTxIds: ['tx_mono_1'],
+      updatedAt: serverTs(),
+    })
+  );
+  await assertFails(alice.doc('adminSecrets/monobank').get());
+  await assertFails(anon.doc('adminSecrets/monobank').get());
+
+  // Donations with monobankTxId
+  await assertSucceeds(
+    admin.doc('donations/don_mono_1').set({
+      id: 'don_mono_1',
+      displayName: 'Добродій',
+      amountUah: 100,
+      monobankTxId: 'stmt_tx_abc_1',
+      donatedAt: '2026-12-06T00:00:00.000Z',
+      createdAt: serverTs(),
+    })
+  );
+
+  // Oversized songLikes ID (>128 chars) must be rejected cleanly
+  const oversizedLikeId = `ctrk__${'a'.repeat(125)}`;
+  await assertFails(
+    admin.doc(`songLikes/${oversizedLikeId}`).set({
+      id: oversizedLikeId,
+      songId: oversizedLikeId,
+      likedUids: [ALICE_UID],
+      updatedAt: serverTs(),
+    })
+  );
+});
+

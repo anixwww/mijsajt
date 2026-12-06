@@ -267,15 +267,22 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidIdList(val, maxItems) {
+      return val is list
+        && val.size() <= maxItems
+        && (val.size() == 0 || (val[0] is string && isValidId(val[0])));
+    }
+
     function isValidDonation(data, donationId) {
       return data.keys().hasAll(['id', 'displayName', 'amountUah', 'donatedAt', 'createdAt'])
-        && data.keys().hasOnly(['id', 'guestUid', 'displayName', 'photoUrl', 'amountUah', 'note', 'isAnonymous', 'donatedAt', 'createdAt'])
+        && data.keys().hasOnly(['id', 'guestUid', 'displayName', 'photoUrl', 'amountUah', 'note', 'monobankTxId', 'isAnonymous', 'donatedAt', 'createdAt'])
         && data.id is string && data.id == donationId && isValidId(data.id)
         && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && (!('photoUrl' in data) || isSafeMediaUrlOrEmpty(data.photoUrl, 500))
         && data.amountUah is number && data.amountUah >= 1 && data.amountUah <= 10000000
         && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && (!('monobankTxId' in data) || (data.monobankTxId is string && data.monobankTxId.size() <= 128))
         && (!('isAnonymous' in data) || data.isAnonymous is bool)
         && data.donatedAt is string && data.donatedAt.size() >= 1 && data.donatedAt.size() <= 64
         && data.createdAt is timestamp;
@@ -346,7 +353,9 @@ service cloud.firestore {
           'monobankCardLabel', 'monobankModalText', 'monobankEmptyText', 'contactEmail', 'interviews',
           'homeActionAboutTitle', 'homeActionContactTitle', 'homeActionMonobankTitle',
           'homeActionInterviewsTitle', 'homeRepeaters', 'proseAuthDiscountPercent', 'proseTelegramDiscountPercent',
-          'telegramChannelId', 'storeAuthDiscountPercent', 'proseTags', 'songsSynced', 'activityResetAt', 'chatClearedAt', 'updatedAt'
+          'telegramChannelId', 'storeAuthDiscountPercent', 'proseTags', 'songsSynced',
+          'deletedSongIds', 'deletedSongCollectionIds', 'deletedDonationIds', 'deletedSongSubmissionIds',
+          'activityResetAt', 'chatClearedAt', 'updatedAt'
         ])
         && data.id is string && data.id == configId && isValidId(data.id)
         && data.heroLeadText is string && data.heroLeadText.size() <= 2000
@@ -389,6 +398,10 @@ service cloud.firestore {
         && data.proseTags is list && data.proseTags.size() <= 50
         && (data.proseTags.size() == 0 || isValidProseTagMap(data.proseTags[0]))
         && (!('songsSynced' in data) || data.songsSynced is bool)
+        && (!('deletedSongIds' in data) || isValidIdList(data.deletedSongIds, 200))
+        && (!('deletedSongCollectionIds' in data) || isValidIdList(data.deletedSongCollectionIds, 200))
+        && (!('deletedDonationIds' in data) || isValidIdList(data.deletedDonationIds, 200))
+        && (!('deletedSongSubmissionIds' in data) || isValidIdList(data.deletedSongSubmissionIds, 200))
         && (!('activityResetAt' in data) || (data.activityResetAt is string && data.activityResetAt.size() <= 64))
         && (!('chatClearedAt' in data) || (data.chatClearedAt is string && data.chatClearedAt.size() <= 64))
         && data.updatedAt is timestamp;
@@ -683,11 +696,29 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMonobankJarWatermark(w) {
+      return w is map
+        && w.keys().hasAll(['jarId', 'lastAmountKopecks', 'updatedAt'])
+        && w.keys().hasOnly(['jarId', 'extJarId', 'lastAmountKopecks', 'reconciledAt', 'updatedAt'])
+        && w.jarId is string && w.jarId.size() >= 1 && w.jarId.size() <= 128
+        && (!('extJarId' in w) || (w.extJarId is string && w.extJarId.size() <= 128))
+        && w.lastAmountKopecks is number && w.lastAmountKopecks >= 0 && w.lastAmountKopecks <= 100000000000
+        && (!('reconciledAt' in w) || (w.reconciledAt is string && w.reconciledAt.size() <= 64))
+        && w.updatedAt is string && w.updatedAt.size() >= 1 && w.updatedAt.size() <= 64;
+    }
+
     function isValidAdminSecret(data, secretId) {
-      return data.keys().hasAll(['id', 'telegramBotToken', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'telegramBotToken', 'updatedAt'])
+      return data.keys().hasAll(['id', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'telegramBotToken', 'monobankJarWatermark', 'processedMonobankTxIds', 'updatedAt'])
         && data.id is string && data.id == secretId && isValidId(data.id)
-        && data.telegramBotToken is string && data.telegramBotToken.size() <= 200
+        && (!('telegramBotToken' in data) || (data.telegramBotToken is string && data.telegramBotToken.size() <= 200))
+        && (!('monobankJarWatermark' in data) || isValidMonobankJarWatermark(data.monobankJarWatermark))
+        && (!('processedMonobankTxIds' in data) || (
+          data.processedMonobankTxIds is list
+          && data.processedMonobankTxIds.size() <= 1000
+          && (data.processedMonobankTxIds.size() == 0 || (data.processedMonobankTxIds[0] is string && data.processedMonobankTxIds[0].size() >= 1 && data.processedMonobankTxIds[0].size() <= 200))
+        ))
+        && (secretId != 'telegram' || ('telegramBotToken' in data && data.telegramBotToken is string))
         && data.updatedAt is timestamp;
     }
 
@@ -842,6 +873,34 @@ service cloud.firestore {
         && data.songId is string && data.songId == songId && isValidId(data.songId)
         && data.likedUids is list && data.likedUids.size() <= 20000
         && (data.likedUids.size() == 0 || (data.likedUids[0] is string && isValidId(data.likedUids[0])))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSongSubmission(data, submissionId) {
+      return data.keys().hasAll(['id', 'authorUid', 'authorName', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'authorUid', 'guestUid', 'authorName', 'authorPhotoUrl',
+          'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'note',
+          'status', 'moderationNote', 'publishedSongId', 'userNotifiedAt', 'readByAuthorUser',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == submissionId && isValidId(data.id)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 140
+        && isSafeHttpUrl(data.soundcloudUrl, 500)
+        && isSafeHttpUrl(data.embedTargetUrl, 600)
+        && (!('artworkUrl' in data) || isSafeMediaUrlOrEmpty(data.artworkUrl, 500))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && data.status is string && (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected')
+        && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 1000))
+        && (!('publishedSongId' in data) || (data.publishedSongId is string && isValidId(data.publishedSongId)))
+        && (!('userNotifiedAt' in data) || (data.userNotifiedAt is string && data.userNotifiedAt.size() <= 64))
+        && (!('readByAuthorUser' in data) || data.readByAuthorUser is bool)
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -1049,7 +1108,7 @@ service cloud.firestore {
         && isAdmin()
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'displayName', 'photoUrl', 'amountUah', 'note', 'isAnonymous', 'donatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'displayName', 'photoUrl', 'amountUah', 'note', 'monobankTxId', 'isAnonymous', 'donatedAt']);
       allow delete: if isSignedIn() && isValidId(donationId) && isAdmin();
     }
 
@@ -1108,7 +1167,9 @@ service cloud.firestore {
           'monobankCardLabel', 'monobankModalText', 'monobankEmptyText', 'contactEmail', 'interviews',
           'homeActionAboutTitle', 'homeActionContactTitle', 'homeActionMonobankTitle',
           'homeActionInterviewsTitle', 'homeRepeaters', 'proseAuthDiscountPercent', 'proseTelegramDiscountPercent',
-          'telegramChannelId', 'storeAuthDiscountPercent', 'proseTags', 'songsSynced', 'activityResetAt', 'chatClearedAt', 'updatedAt'
+          'telegramChannelId', 'storeAuthDiscountPercent', 'proseTags', 'songsSynced',
+          'deletedSongIds', 'deletedSongCollectionIds', 'deletedDonationIds', 'deletedSongSubmissionIds',
+          'activityResetAt', 'chatClearedAt', 'updatedAt'
         ]);
       allow delete: if false;
     }
@@ -1443,7 +1504,9 @@ service cloud.firestore {
         && isAdmin()
         && incoming().id == existing().id
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['telegramBotToken', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'telegramBotToken', 'monobankJarWatermark', 'processedMonobankTxIds', 'updatedAt'
+        ]);
       allow delete: if isSignedIn() && isValidId(secretId) && isAdmin();
     }
 
@@ -1608,6 +1671,62 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['likedUids', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(songId) && isAdmin();
+    }
+
+    match /songSubmissions/{submissionId} {
+      allow get: if isSignedIn()
+        && isValidId(submissionId)
+        && (isAdmin() || existing().authorUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (isAdmin() || resource.data.authorUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidSongSubmission(incoming(), submissionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().authorUid == request.auth.uid
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedSongId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidSongSubmission(incoming(), submissionId)
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'authorPhotoUrl', 'title', 'artist',
+              'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'note',
+              'status', 'moderationNote', 'publishedSongId', 'userNotifiedAt', 'readByAuthorUser', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedSongId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'authorPhotoUrl', 'title', 'artist', 'note', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn()
+        && isValidId(submissionId)
+        && (isAdmin() || (isOwner(existing().authorUid) && (existing().status == 'rejected' || existing().status == 'pending')));
     }
 
     match /guestAccounts/{accountId} {

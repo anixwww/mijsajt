@@ -71,6 +71,7 @@ import {
   hydrateUserPoemSubmissionsFromFirestore,
   hydrateUserProseSubmissionsFromFirestore,
   hydrateUserSiteFeedbackFromFirestore,
+  hydrateUserSongSubmissionsFromFirestore,
   loadMediaAssetFromFirestore,
   refreshDonationsFromFirestoreIfStale,
   saveMediaAssetToFirestore,
@@ -5518,7 +5519,7 @@ function hasPaidProseAccess(
       }
       lastUserNotifHydrateByKey.set(ownerKey, nowMs);
       if (fbUid && optionalAuth?.firebaseIdToken) {
-        const [poemHydrated, proseHydrated, fbHydrated] = await Promise.all([
+        const [poemHydrated, proseHydrated, fbHydrated, songSubHydrated] = await Promise.all([
           hydrateUserPoemSubmissionsFromFirestore(db, fbUid, optionalAuth.firebaseIdToken).catch(
             () => false
           ),
@@ -5528,13 +5529,17 @@ function hasPaidProseAccess(
           hydrateUserSiteFeedbackFromFirestore(db, fbUid, optionalAuth.firebaseIdToken).catch(
             () => false
           ),
+          hydrateUserSongSubmissionsFromFirestore(db, fbUid, optionalAuth.firebaseIdToken).catch(
+            () => false
+          ),
         ]);
-        const slices: Array<'poems' | 'prose' | 'community'> = [];
+        const slices: Array<'poems' | 'prose' | 'community' | 'songs'> = [];
         if (poemHydrated) slices.push('poems');
         if (proseHydrated) slices.push('prose');
         if (fbHydrated) slices.push('community');
+        if (songSubHydrated) slices.push('songs');
         if (slices.length > 0) {
-          saveDatabase(db, { flushDelayMs: 3500, slices });
+          saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices });
         }
       } else if (clientId) {
         const cachedAdmin = getCachedAdminToken();

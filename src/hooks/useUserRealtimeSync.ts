@@ -338,68 +338,6 @@ export function useUserRealtimeSync({
   );
 
   const isAdmin = useAuthStore((s) => s.isAdmin);
-  const setAdminDonationNotification = useUiStore((s) => s.setAdminDonationNotification);
-
-  useEffect(() => {
-    if (!isAdmin) {
-      setAdminDonationNotification(null);
-      return;
-    }
-    let active = true;
-
-    const checkDonations = async () => {
-      try {
-        const res = await fetch('/api/leaderboard', { cache: 'no-store' });
-        if (!active || !res.ok) return;
-        const data = (await res.json()) as { donors?: Array<{ id: string; displayName: string; amountUah: number }> };
-        if (!active || !Array.isArray(data.donors) || data.donors.length === 0) return;
-
-        const latest = data.donors[0];
-        const lastSeenId = localStorage.getItem('dankiv_last_seen_donation_id');
-
-        if (!lastSeenId) {
-          localStorage.setItem('dankiv_last_seen_donation_id', latest.id);
-          return;
-        }
-
-        if (latest.id !== lastSeenId) {
-          let unreadCount = 0;
-          for (const d of data.donors) {
-            if (d.id === lastSeenId) break;
-            unreadCount++;
-          }
-          if (unreadCount > 0) {
-            const notifiedId = localStorage.getItem('dankiv_notified_donation_id');
-            if (latest.id !== notifiedId) {
-              localStorage.setItem('dankiv_notified_donation_id', latest.id);
-              setAdminDonationNotification({
-                id: latest.id,
-                donorName: latest.displayName,
-                amountUah: latest.amountUah,
-                message: (latest as any).message,
-                donatedAt: (latest as any).donatedAt || new Date().toISOString(),
-              });
-              if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-                try {
-                  new Notification('Новий донат! ☕', {
-                    body: `${latest.displayName} підтримав(ла) проєкт на ${latest.amountUah} ₴`,
-                    icon: '/pwa-192x192.png',
-                  });
-                } catch {}
-              }
-            }
-          }
-        }
-      } catch {}
-    };
-
-    void checkDonations();
-    const interval = window.setInterval(checkDonations, 25000);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-    };
-  }, [isAdmin]);
 
   // Admin notification bell polling (Prose = yellow, Store = red, Submissions = white)
   useEffect(() => {

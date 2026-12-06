@@ -579,7 +579,7 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     assert.strictEqual(okBody.ok, true);
     assert.ok(okBody.activityResetAt);
     assert.strictEqual(okBody.firestore?.ok, true);
-    assert.strictEqual(okBody.firestore?.deletedDocs, 13);
+    assert.strictEqual(okBody.firestore?.deletedDocs, 14);
     assert.deepStrictEqual(okBody.firestore?.failedCollections, []);
 
     // Verify Firestore purge hit activity collections only and never deleted content collections
@@ -595,6 +595,7 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
       'weeklyHighlights',
       'poemSubmissions',
       'proseSubmissions',
+      'songSubmissions',
       'users',
       'publicProfiles',
     ]) {

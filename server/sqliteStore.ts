@@ -281,6 +281,7 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       guestAccounts: (rawStore?.guestAccounts ?? []).filter((acc) => !COMPROMISED_SMOKE_UIDS.has(acc?.uid)),
       deletedAccountHashes: Array.isArray(rawStore?.deletedAccountHashes) ? rawStore.deletedAccountHashes : [],
       donations: rawStore?.donations ?? [],
+      deletedDonationIds: Array.isArray(rawStore?.deletedDonationIds) ? rawStore.deletedDonationIds : [],
       feedback: rawStore?.feedback ?? [],
       chatMessages: rawStore?.chatMessages ?? [],
       chatMeta: rawStore?.chatMeta ?? seeded.chatMeta,
@@ -294,10 +295,20 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       userReadNotificationIds: rawStore?.userReadNotificationIds ?? {},
       userDeletedNotificationIds: rawStore?.userDeletedNotificationIds ?? {},
       songs: Array.isArray(rawStore?.songs) ? rawStore.songs : [],
+      deletedSongIds: Array.isArray(rawStore?.deletedSongIds) ? rawStore.deletedSongIds : [],
       songLikes:
         rawStore?.songLikes && typeof rawStore.songLikes === 'object' ? rawStore.songLikes : {},
       songCollections: Array.isArray(rawStore?.songCollections) ? rawStore.songCollections : [],
+      deletedSongCollectionIds: Array.isArray(rawStore?.deletedSongCollectionIds)
+        ? rawStore.deletedSongCollectionIds
+        : [],
       songSubmissions: Array.isArray(rawStore?.songSubmissions) ? rawStore.songSubmissions : [],
+      deletedSongSubmissionIds: Array.isArray(rawStore?.deletedSongSubmissionIds)
+        ? rawStore.deletedSongSubmissionIds
+        : [],
+      ...(rawStore?.pendingFirestoreSync && typeof rawStore.pendingFirestoreSync === 'object'
+        ? { pendingFirestoreSync: rawStore.pendingFirestoreSync }
+        : {}),
       analytics: rawStore?.analytics ?? {
         totalSessions: 0,
         seenSessionIds: [],
@@ -342,6 +353,11 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
             proseTelegramDiscountPercent: dbObj.proseTelegramDiscountPercent,
             activityResetAt: dbObj.activityResetAt,
             chatClearedAt: dbObj.chatClearedAt,
+            deletedSongIds: dbObj.deletedSongIds ?? [],
+            deletedSongCollectionIds: dbObj.deletedSongCollectionIds ?? [],
+            deletedDonationIds: dbObj.deletedDonationIds ?? [],
+            deletedSongSubmissionIds: dbObj.deletedSongSubmissionIds ?? [],
+            pendingFirestoreSync: dbObj.pendingFirestoreSync,
             adminNotificationState: dbObj.adminNotificationState,
             userReadNotificationIds: dbObj.userReadNotificationIds,
             userDeletedNotificationIds: dbObj.userDeletedNotificationIds,
@@ -547,9 +563,25 @@ export function loadSiteDatabaseFromSqlite(): SiteDatabase {
       : {};
   const loadedSongCollections = Array.isArray(merged.songCollections) ? merged.songCollections : [];
   const loadedSongSubmissions = Array.isArray(merged.songSubmissions) ? merged.songSubmissions : [];
+  const deletedDonationIds = Array.isArray(merged.deletedDonationIds)
+    ? merged.deletedDonationIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const deletedSongIds = Array.isArray(merged.deletedSongIds)
+    ? merged.deletedSongIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const deletedSongCollectionIds = Array.isArray(merged.deletedSongCollectionIds)
+    ? merged.deletedSongCollectionIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const deletedSongSubmissionIds = Array.isArray(merged.deletedSongSubmissionIds)
+    ? merged.deletedSongSubmissionIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
   return {
     ...base,
     ...merged,
+    deletedDonationIds,
+    deletedSongIds,
+    deletedSongCollectionIds,
+    deletedSongSubmissionIds,
     songs: loadedSongs,
     songLikes: loadedSongLikes,
     songCollections: loadedSongCollections,
@@ -594,6 +626,11 @@ function getSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown {
         proseTelegramDiscountPercent: dbObj.proseTelegramDiscountPercent,
         activityResetAt: dbObj.activityResetAt,
         chatClearedAt: dbObj.chatClearedAt,
+        deletedSongIds: dbObj.deletedSongIds ?? [],
+        deletedSongCollectionIds: dbObj.deletedSongCollectionIds ?? [],
+        deletedDonationIds: dbObj.deletedDonationIds ?? [],
+        deletedSongSubmissionIds: dbObj.deletedSongSubmissionIds ?? [],
+        pendingFirestoreSync: dbObj.pendingFirestoreSync,
         adminNotificationState: dbObj.adminNotificationState,
         userReadNotificationIds: dbObj.userReadNotificationIds,
         userDeletedNotificationIds: dbObj.userDeletedNotificationIds,
@@ -1267,10 +1304,12 @@ function mergeCommunitySlicePayload(
   options?: {
     activityResetAtMs?: number;
     chatClearedAtMs?: number;
+    deletedDonationIds?: Set<string>;
   }
 ): Record<string, any> {
   const activityResetAtMs = options?.activityResetAtMs || 0;
   const chatClearedAtMs = options?.chatClearedAtMs || 0;
+  const deletedDonationIds = options?.deletedDonationIds;
   const chatCutMs = Math.max(activityResetAtMs, chatClearedAtMs);
   const base = remoteIsNewer ? { ...localPayload, ...remotePayload } : { ...remotePayload, ...localPayload };
 
@@ -1281,6 +1320,9 @@ function mergeCommunitySlicePayload(
     remoteIsNewer
   )
     .filter((d) => {
+      if (deletedDonationIds && typeof d?.id === 'string' && deletedDonationIds.has(d.id)) {
+        return false;
+      }
       if (activityResetAtMs <= 0) return true;
       const ms = Date.parse(String(d?.donatedAt || d?.createdAt || '')) || 0;
       return ms > activityResetAtMs;
@@ -1451,6 +1493,16 @@ function mergeCommunitySlicePayload(
   };
 }
 
+function unionStringList(a: unknown, b: unknown, limit: number): string[] {
+  const result = Array.from(
+    new Set<string>([
+      ...(Array.isArray(a) ? a.filter((v): v is string => typeof v === 'string' && v.trim().length > 0) : []),
+      ...(Array.isArray(b) ? b.filter((v): v is string => typeof v === 'string' && v.trim().length > 0) : []),
+    ])
+  );
+  return limit > 0 ? result.slice(-limit) : result;
+}
+
 function mergeMetaSlicePayload(
   localPayload: Record<string, any>,
   remotePayload: Record<string, any>,
@@ -1481,11 +1533,67 @@ function mergeMetaSlicePayload(
     ])
   ).slice(-500);
 
+  const deletedSongIds = unionStringList(localPayload.deletedSongIds, remotePayload.deletedSongIds, 200);
+  const deletedSongCollectionIds = unionStringList(
+    localPayload.deletedSongCollectionIds,
+    remotePayload.deletedSongCollectionIds,
+    200
+  );
+  const deletedDonationIds = unionStringList(
+    localPayload.deletedDonationIds,
+    remotePayload.deletedDonationIds,
+    200
+  );
+  const deletedSongSubmissionIds = unionStringList(
+    localPayload.deletedSongSubmissionIds,
+    remotePayload.deletedSongSubmissionIds,
+    200
+  );
+
+  const localPending = (localPayload.pendingFirestoreSync && typeof localPayload.pendingFirestoreSync === 'object')
+    ? localPayload.pendingFirestoreSync
+    : {};
+  const remotePending = (remotePayload.pendingFirestoreSync && typeof remotePayload.pendingFirestoreSync === 'object')
+    ? remotePayload.pendingFirestoreSync
+    : {};
+  const mergedPendingSlices = unionStringList(localPending.slices, remotePending.slices, 32);
+  const mergedPendingDonations = unionStringList(localPending.donationIds, remotePending.donationIds, 200);
+  const mergedPendingDeletedDonations = unionStringList(
+    localPending.deletedDonationIds,
+    remotePending.deletedDonationIds,
+    200
+  );
+  const mergedPendingSongSubmissions = unionStringList(
+    localPending.songSubmissionIds,
+    remotePending.songSubmissionIds,
+    200
+  );
+  const mergedPendingDeletedSongSubmissions = unionStringList(
+    localPending.deletedSongSubmissionIds,
+    remotePending.deletedSongSubmissionIds,
+    200
+  );
+  const mergedPendingOrderCodes = unionStringList(localPending.orderCodes, remotePending.orderCodes, 200);
+  const mergedMonobankDirty = Boolean(localPending.monobankDirty || remotePending.monobankDirty);
+  const mergedPendingUpdatedAt = maxIsoTimestamp(localPending.updatedAt, remotePending.updatedAt);
+  const hasPendingFirestoreSync =
+    mergedPendingSlices.length > 0 ||
+    mergedPendingDonations.length > 0 ||
+    mergedPendingDeletedDonations.length > 0 ||
+    mergedPendingSongSubmissions.length > 0 ||
+    mergedPendingDeletedSongSubmissions.length > 0 ||
+    mergedPendingOrderCodes.length > 0 ||
+    mergedMonobankDirty;
+
   const activityResetAt = maxIsoTimestamp(localPayload.activityResetAt, remotePayload.activityResetAt);
   const chatClearedAt = maxIsoTimestamp(localPayload.chatClearedAt, remotePayload.chatClearedAt);
 
-  return {
+  const mergedResult: Record<string, any> = {
     ...base,
+    deletedSongIds,
+    deletedSongCollectionIds,
+    deletedDonationIds,
+    deletedSongSubmissionIds,
     ...(activityResetAt ? { activityResetAt } : {}),
     ...(chatClearedAt ? { chatClearedAt } : {}),
     ...(txSet.size > 0 ? { processedMonobankTxIds: Array.from(txSet).slice(-500) } : {}),
@@ -1496,30 +1604,70 @@ function mergeMetaSlicePayload(
       deletedIds,
     },
   };
+  if (hasPendingFirestoreSync) {
+    mergedResult.pendingFirestoreSync = {
+      ...(mergedPendingSlices.length > 0 ? { slices: mergedPendingSlices } : {}),
+      ...(mergedPendingDonations.length > 0 ? { donationIds: mergedPendingDonations } : {}),
+      ...(mergedPendingDeletedDonations.length > 0
+        ? { deletedDonationIds: mergedPendingDeletedDonations }
+        : {}),
+      ...(mergedPendingSongSubmissions.length > 0
+        ? { songSubmissionIds: mergedPendingSongSubmissions }
+        : {}),
+      ...(mergedPendingDeletedSongSubmissions.length > 0
+        ? { deletedSongSubmissionIds: mergedPendingDeletedSongSubmissions }
+        : {}),
+      ...(mergedPendingOrderCodes.length > 0 ? { orderCodes: mergedPendingOrderCodes } : {}),
+      ...(mergedMonobankDirty ? { monobankDirty: true } : {}),
+      ...(mergedPendingUpdatedAt ? { updatedAt: mergedPendingUpdatedAt } : {}),
+    };
+  } else {
+    delete mergedResult.pendingFirestoreSync;
+  }
+  return mergedResult;
 }
 
 function mergeSongsSlicePayload(
   localPayload: Record<string, any>,
   remotePayload: Record<string, any>,
-  remoteIsNewer: boolean
+  remoteIsNewer: boolean,
+  options?: {
+    deletedSongIds?: Set<string>;
+    deletedSongCollectionIds?: Set<string>;
+    deletedSongSubmissionIds?: Set<string>;
+  }
 ): Record<string, any> {
   const songs = mergeArrayByKey(
     localPayload.songs,
     remotePayload.songs,
     'id',
     remoteIsNewer
-  );
+  ).filter((s) => !(options?.deletedSongIds && typeof s?.id === 'string' && options.deletedSongIds.has(s.id)));
   const songCollections = mergeArrayByKey(
     localPayload.songCollections,
     remotePayload.songCollections,
     'id',
     remoteIsNewer
+  ).filter(
+    (c) =>
+      !(
+        options?.deletedSongCollectionIds &&
+        typeof c?.id === 'string' &&
+        options.deletedSongCollectionIds.has(c.id)
+      )
   );
   const songSubmissions = mergeArrayByKey(
     localPayload.songSubmissions,
     remotePayload.songSubmissions,
     'id',
     remoteIsNewer
+  ).filter(
+    (sub) =>
+      !(
+        options?.deletedSongSubmissionIds &&
+        typeof sub?.id === 'string' &&
+        options.deletedSongSubmissionIds.has(sub.id)
+      )
   );
 
   const localLikes = (localPayload.songLikes && typeof localPayload.songLikes === 'object') ? localPayload.songLikes : {};
@@ -1834,6 +1982,28 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
 
         let mergedActivityResetAtMs = 0;
         let mergedChatClearedAtMs = 0;
+        const mergedDeletedDonationIds = new Set<string>();
+        const mergedDeletedSongIds = new Set<string>();
+        const mergedDeletedSongCollectionIds = new Set<string>();
+        const mergedDeletedSongSubmissionIds = new Set<string>();
+        const collectTombstones = (metaObj: Record<string, unknown>) => {
+          for (const v of Array.isArray(metaObj.deletedDonationIds) ? metaObj.deletedDonationIds : []) {
+            if (typeof v === 'string' && v.trim()) mergedDeletedDonationIds.add(v.trim());
+          }
+          for (const v of Array.isArray(metaObj.deletedSongIds) ? metaObj.deletedSongIds : []) {
+            if (typeof v === 'string' && v.trim()) mergedDeletedSongIds.add(v.trim());
+          }
+          for (const v of Array.isArray(metaObj.deletedSongCollectionIds)
+            ? metaObj.deletedSongCollectionIds
+            : []) {
+            if (typeof v === 'string' && v.trim()) mergedDeletedSongCollectionIds.add(v.trim());
+          }
+          for (const v of Array.isArray(metaObj.deletedSongSubmissionIds)
+            ? metaObj.deletedSongSubmissionIds
+            : []) {
+            if (typeof v === 'string' && v.trim()) mergedDeletedSongSubmissionIds.add(v.trim());
+          }
+        };
         const initialLocalMeta = localSliceByKey.get('meta');
         if (initialLocalMeta?.payload_json) {
           try {
@@ -1844,6 +2014,7 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
             if (typeof parsedMeta.chatClearedAt === 'string') {
               mergedChatClearedAtMs = Date.parse(parsedMeta.chatClearedAt) || 0;
             }
+            collectTombstones(parsedMeta);
           } catch {
             // Ignore malformed local meta
           }
@@ -1880,15 +2051,38 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
                     Date.parse(parsedRemoteMeta.chatClearedAt) || 0
                   );
                 }
+                collectTombstones(parsedRemoteMeta);
               } catch {
                 // Ignore
               }
-            } else if (sk === 'community' && (mergedActivityResetAtMs > 0 || mergedChatClearedAtMs > 0)) {
+            } else if (
+              sk === 'community' &&
+              (mergedActivityResetAtMs > 0 || mergedChatClearedAtMs > 0 || mergedDeletedDonationIds.size > 0)
+            ) {
               try {
                 const parsedRemoteComm = JSON.parse(rSlice.payload_json) as Record<string, any>;
                 const pruned = mergeCommunitySlicePayload(parsedRemoteComm, parsedRemoteComm, false, {
                   activityResetAtMs: mergedActivityResetAtMs,
                   chatClearedAtMs: mergedChatClearedAtMs,
+                  deletedDonationIds: mergedDeletedDonationIds,
+                });
+                finalPayloadJson = JSON.stringify(pruned);
+                finalHash = crypto.createHash('sha256').update(finalPayloadJson).digest('hex');
+              } catch {
+                // Ignore
+              }
+            } else if (
+              sk === 'songs' &&
+              (mergedDeletedSongIds.size > 0 ||
+                mergedDeletedSongCollectionIds.size > 0 ||
+                mergedDeletedSongSubmissionIds.size > 0)
+            ) {
+              try {
+                const parsedRemoteSongs = JSON.parse(rSlice.payload_json) as Record<string, any>;
+                const pruned = mergeSongsSlicePayload(parsedRemoteSongs, parsedRemoteSongs, false, {
+                  deletedSongIds: mergedDeletedSongIds,
+                  deletedSongCollectionIds: mergedDeletedSongCollectionIds,
+                  deletedSongSubmissionIds: mergedDeletedSongSubmissionIds,
                 });
                 finalPayloadJson = JSON.stringify(pruned);
                 finalHash = crypto.createHash('sha256').update(finalPayloadJson).digest('hex');
@@ -1921,6 +2115,7 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
                   Date.parse(mergedObj.chatClearedAt) || 0
                 );
               }
+              collectTombstones(mergedObj);
               const mergedJson = JSON.stringify(mergedObj);
               const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');
               if (mergedHash !== lSlice.content_hash) {
@@ -1942,7 +2137,16 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
           if (
             rSlice.content_hash &&
             rSlice.content_hash === lSlice.content_hash &&
-            !(sk === 'community' && (mergedActivityResetAtMs > 0 || mergedChatClearedAtMs > 0))
+            !(
+              sk === 'community' &&
+              (mergedActivityResetAtMs > 0 || mergedChatClearedAtMs > 0 || mergedDeletedDonationIds.size > 0)
+            ) &&
+            !(
+              sk === 'songs' &&
+              (mergedDeletedSongIds.size > 0 ||
+                mergedDeletedSongCollectionIds.size > 0 ||
+                mergedDeletedSongSubmissionIds.size > 0)
+            )
           ) {
             continue;
           }
@@ -1951,7 +2155,11 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
             try {
               const localObj = JSON.parse(lSlice.payload_json) as Record<string, any>;
               const remoteObj = JSON.parse(rSlice.payload_json) as Record<string, any>;
-              const mergedObj = mergeSongsSlicePayload(localObj, remoteObj, remoteIsNewer);
+              const mergedObj = mergeSongsSlicePayload(localObj, remoteObj, remoteIsNewer, {
+                deletedSongIds: mergedDeletedSongIds,
+                deletedSongCollectionIds: mergedDeletedSongCollectionIds,
+                deletedSongSubmissionIds: mergedDeletedSongSubmissionIds,
+              });
               const mergedJson = JSON.stringify(mergedObj);
               const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');
               if (mergedHash !== lSlice.content_hash) {
@@ -1977,6 +2185,7 @@ export function mergeRemoteSqliteSnapshotIntoLocal(
               const mergedObj = mergeCommunitySlicePayload(localObj, remoteObj, remoteIsNewer, {
                 activityResetAtMs: mergedActivityResetAtMs,
                 chatClearedAtMs: mergedChatClearedAtMs,
+                deletedDonationIds: mergedDeletedDonationIds,
               });
               const mergedJson = JSON.stringify(mergedObj);
               const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');

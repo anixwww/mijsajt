@@ -9,16 +9,21 @@ import { applyCloudTelegramBotToken, registerTelegramBotRoutes } from './src/api
 import { ensureWeeklyWinnersUpToDate } from './server/weeklyHighlights.ts';
 import {
   cloudSyncState,
+  getServerFirestoreAccessToken,
+  hydrateAdminDonationsFromFirestore,
   hydrateAdminOrdersFromFirestore,
   hydrateAdminSecretsFromFirestore,
+  hydrateAdminSongSubmissionsFromFirestore,
   hydrateSongsSliceIfEmptyFromFirestore,
   markCatalogAuthoritativeFromSqlite,
   reconcileSongLikesFromAccounts,
   syncAdminTelegramTokenToFirestore,
+  syncPendingDonationsAndOrdersToFirestore,
 } from './server/firestoreSync.ts';
 import {
   DATA_DIR,
   checkRateLimit,
+  clearFlushedPendingFirestoreSync,
   ensureDatabase,
   ensurePostgresDatabaseHydrated,
   getClientIpHash,
@@ -111,7 +116,7 @@ async function startServer() {
       console.error('[GCSBackup] Uploads directory sync failed:', err);
     });
     const needsInitialCloudHydration = shouldHydrateCatalogFromFirestore(initialDb);
-    if (needsInitialCloudHydration) {
+    if (needsInitialCloudHydration || !wasSqliteRestoredFromGcs()) {
       void ensureAllPublicStateHydrated(initialDb)
         .then(async () => {
           if (
@@ -286,7 +291,6 @@ async function startServer() {
         ? await ensurePostgresDatabaseHydrated()
         : ensureDatabase();
       if (!isPostgresActiveRuntime()) {
-        const shouldHydrateSecretsOnBoot = shouldHydrateCatalogFromFirestore(db);
         await ensureAllPublicStateHydrated(db);
         if (!wasSqliteRestoredFromGcs()) {
           await hydratePaymentIntentsStateFromCloud();
@@ -298,25 +302,49 @@ async function startServer() {
               saveDatabase(db, { slices: ['songs'] });
             }
           }
-        }
-        if (shouldHydrateSecretsOnBoot || !cloudSyncState.adminSecretsHydrated) {
-          if (shouldHydrateSecretsOnBoot) {
+          if (!cloudSyncState.adminSecretsHydrated) {
             const cachedAdminToken = getCachedAdminToken()?.token;
-            const [secretsHydrated, ordersHydrated] = await Promise.all([
-              hydrateAdminSecretsFromFirestore(db, cachedAdminToken, {
-                onTelegramBotToken: applyCloudTelegramBotToken,
-              }),
-              hydrateAdminOrdersFromFirestore(db, cachedAdminToken),
-            ]);
-            if (secretsHydrated || ordersHydrated) {
+            const [secretsHydrated, ordersHydrated, donationsHydrated, songSubsHydrated] =
+              await Promise.all([
+                hydrateAdminSecretsFromFirestore(db, cachedAdminToken, {
+                  onTelegramBotToken: applyCloudTelegramBotToken,
+                }),
+                hydrateAdminOrdersFromFirestore(db, cachedAdminToken),
+                hydrateAdminDonationsFromFirestore(db, cachedAdminToken),
+                hydrateAdminSongSubmissionsFromFirestore(db, cachedAdminToken || ''),
+              ]);
+            if (secretsHydrated || ordersHydrated || donationsHydrated || songSubsHydrated) {
+              const dirtySlices: Array<'meta' | 'prose' | 'products' | 'community' | 'songs'> = [];
+              if (secretsHydrated) dirtySlices.push('meta', 'prose', 'products');
+              if (donationsHydrated) dirtySlices.push('community');
+              if (songSubsHydrated) dirtySlices.push('songs');
               saveDatabase(db, {
-                slices: secretsHydrated ? ['meta', 'prose', 'products'] : [],
+                bumpCatalogRevision: false,
+                slices: dirtySlices,
                 ordersDirty: ordersHydrated,
               });
             }
-          } else {
-            markCatalogAuthoritativeFromSqlite();
           }
+          const flushToken =
+            getCachedAdminToken()?.token || (await getServerFirestoreAccessToken()) || '';
+          if (flushToken && db.pendingFirestoreSync) {
+            const flushRes = await syncPendingDonationsAndOrdersToFirestore(db, flushToken).catch(
+              () => null
+            );
+            if (flushRes?.flushedAny) {
+              clearFlushedPendingFirestoreSync(db, {
+                slices: flushRes.flushedSlices,
+                donationIds: flushRes.flushedDonationIds,
+                deletedDonationIds: flushRes.flushedDeletedDonationIds,
+                songSubmissionIds: flushRes.flushedSongSubmissionIds,
+                deletedSongSubmissionIds: flushRes.flushedDeletedSongSubmissionIds,
+                monobankDirty: flushRes.flushedMonobank,
+                orderCodes: flushRes.flushedOrderCodes,
+              });
+            }
+          }
+        } else {
+          markCatalogAuthoritativeFromSqlite();
         }
       }
       await ensureAvailableAuthorPhotos(db);

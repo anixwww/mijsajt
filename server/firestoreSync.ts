@@ -1,7 +1,16 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { SiteDatabase, GuestAccountRecord, RawProseWork, RawStoreProduct, RawSong, RawSongCollection } from './seedData.ts';
+import type {
+  SiteDatabase,
+  GuestAccountRecord,
+  RawProseWork,
+  RawStoreProduct,
+  RawSong,
+  RawSongCollection,
+  SongSubmissionRecord,
+  MonobankJarWatermark,
+} from './seedData.ts';
 import type { OrderRecord, ProseChapter, ReviewItem } from '../src/types.ts';
 
 // ============================================================================
@@ -452,13 +461,34 @@ async function fetchFsList(
 
     const listHeaders: Record<string, string> = {};
     if (token) listHeaders.Authorization = `Bearer ${token}`;
-    const listRes = await fsFetch(`${urls.httpDocRoot}/${collection}?pageSize=500`, {
-      headers: listHeaders,
-    });
-    if (listRes.status === 404) return { status: 404, docs: [], ok: true };
-    if (!listRes.ok) return { status: listRes.status, docs: [], ok: false };
-    const data = (await listRes.json()) as { documents?: FsDocument[] };
-    return { status: 200, docs: Array.isArray(data.documents) ? data.documents : [], ok: true };
+    const collectedDocs: FsDocument[] = [];
+    let pageToken = '';
+    const maxLimit = options?.limit && options.limit > 0 ? options.limit : 0;
+    for (let page = 0; page < 20; page += 1) {
+      const pageQuery = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const listRes = await fsFetch(`${urls.httpDocRoot}/${collection}?pageSize=500${pageQuery}`, {
+        headers: listHeaders,
+      });
+      if (listRes.status === 404 && page === 0) return { status: 404, docs: [], ok: true };
+      if (!listRes.ok) {
+        return collectedDocs.length > 0
+          ? { status: 200, docs: collectedDocs, ok: true }
+          : { status: listRes.status, docs: [], ok: false };
+      }
+      const data = (await listRes.json()) as { documents?: FsDocument[]; nextPageToken?: string };
+      if (Array.isArray(data.documents) && data.documents.length > 0) {
+        collectedDocs.push(...data.documents);
+      }
+      if (maxLimit > 0 && collectedDocs.length >= maxLimit) {
+        return { status: 200, docs: collectedDocs.slice(0, maxLimit), ok: true };
+      }
+      if (typeof data.nextPageToken === 'string' && data.nextPageToken) {
+        pageToken = data.nextPageToken;
+      } else {
+        break;
+      }
+    }
+    return { status: 200, docs: collectedDocs, ok: true };
   } catch {
     return { status: 500, docs: [], ok: false };
   }
@@ -530,7 +560,12 @@ function buildUpdateWithServerUpdatedAt(
 
 export function buildCollectionTrackLikeKey(arg1: string, arg2?: string, arg3?: string): string {
   if (arg2 === undefined && arg3 === undefined) {
-    return `ctrk__${sanitizeId(arg1)}`;
+    const sanitized = sanitizeId(arg1);
+    if (sanitized.length <= 122) {
+      return `ctrk__${sanitized}`;
+    }
+    const hash12 = crypto.createHash('sha256').update(String(arg1)).digest('hex').slice(0, 12);
+    return `ctrk__${sanitized.slice(0, 109)}_${hash12}`;
   }
   return `${arg1}:${sanitizeId(arg2 || '')}:${sanitizeId(arg3 || '')}`;
 }
@@ -547,6 +582,10 @@ export function reconcileSongLikesFromAccounts(db: SiteDatabase): boolean {
     if (!s?.id) continue;
     if (s.soundcloudUrl) {
       catalogKeyToId.set(buildCollectionTrackLikeKey(s.soundcloudUrl), s.id);
+      const legacyTruncated = `ctrk__${sanitizeId(s.soundcloudUrl)}`.slice(0, 128);
+      if (!catalogKeyToId.has(legacyTruncated)) {
+        catalogKeyToId.set(legacyTruncated, s.id);
+      }
     }
   }
 
@@ -864,6 +903,125 @@ function cleanProseChaptersForRule(chapters: unknown): ProseChapter[] {
     }));
 }
 
+function songSubmissionToFsObj(
+  sub: SongSubmissionRecord,
+  options?: { isAdmin?: boolean; existingAuthorUid?: string }
+): Record<string, any> | null {
+  const id = sanitizeId(sub?.id);
+  const authorUid = sanitizeId(options?.existingAuthorUid || sub?.authorUid);
+  const soundcloudUrl = sanitizeHttpUrl(sub?.soundcloudUrl, 500);
+  const embedTargetUrl = sanitizeHttpUrl(sub?.embedTargetUrl || sub?.soundcloudUrl, 600);
+  if (!id || !authorUid || !soundcloudUrl || !embedTargetUrl) return null;
+  const guestUid = sanitizeId(sub.guestUid);
+  const authorPhotoUrl = sanitizeMediaUrl(sub.authorPhotoUrl, 500);
+  const artworkUrl = sanitizeMediaUrl(sub.artworkUrl, 500);
+  const includeAdminModeration = Boolean(options?.isAdmin);
+  const status =
+    includeAdminModeration && (sub.status === 'approved' || sub.status === 'rejected')
+      ? sub.status
+      : 'pending';
+
+  return {
+    id,
+    authorUid,
+    ...(guestUid ? { guestUid } : {}),
+    authorName: (String(sub.authorName || 'Читач').trim() || 'Читач').slice(0, 80),
+    ...(authorPhotoUrl ? { authorPhotoUrl } : {}),
+    title: (String(sub.title || 'Без назви').trim() || 'Без назви').slice(0, 200),
+    artist: (String(sub.artist || 'Невідомий виконавець').trim() || 'Невідомий виконавець').slice(0, 140),
+    soundcloudUrl,
+    embedTargetUrl,
+    ...(artworkUrl ? { artworkUrl } : {}),
+    ...(sub.note ? { note: String(sub.note).slice(0, 1000) } : {}),
+    status,
+    ...(includeAdminModeration && sub.moderationNote
+      ? { moderationNote: String(sub.moderationNote).slice(0, 1000) }
+      : {}),
+    ...(includeAdminModeration && sub.publishedSongId && sanitizeId(sub.publishedSongId)
+      ? { publishedSongId: sanitizeId(sub.publishedSongId) }
+      : {}),
+    ...(includeAdminModeration && sub.userNotifiedAt
+      ? { userNotifiedAt: String(sub.userNotifiedAt).slice(0, 64) }
+      : {}),
+    ...(includeAdminModeration && typeof sub.readByAuthorUser === 'boolean'
+      ? { readByAuthorUser: sub.readByAuthorUser }
+      : {}),
+  };
+}
+
+function songSubmissionFromFsDoc(doc: FsDocument): SongSubmissionRecord | null {
+  const { id, data } = fromFsDocument(doc);
+  const subId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+  const authorUid = sanitizeId(data.authorUid);
+  const soundcloudUrl = sanitizeHttpUrl(data.soundcloudUrl, 500);
+  if (!subId || !authorUid || !soundcloudUrl) return null;
+  const embedTargetUrl = sanitizeHttpUrl(data.embedTargetUrl, 600) || soundcloudUrl;
+  const guestUid = sanitizeId(data.guestUid);
+  const authorPhotoUrl = sanitizeMediaUrl(data.authorPhotoUrl, 500);
+  const artworkUrl = sanitizeMediaUrl(data.artworkUrl, 500);
+  const status =
+    data.status === 'approved' || data.status === 'rejected' ? data.status : 'pending';
+  const createdAt =
+    typeof data.createdAt === 'string' && data.createdAt
+      ? data.createdAt
+      : doc.createTime || new Date().toISOString();
+  const updatedAt =
+    typeof data.updatedAt === 'string' && data.updatedAt
+      ? data.updatedAt
+      : doc.updateTime || createdAt;
+
+  return {
+    id: subId,
+    authorUid,
+    ...(guestUid ? { guestUid } : {}),
+    authorName: (typeof data.authorName === 'string' && data.authorName.trim())
+      ? data.authorName.trim()
+      : 'Читач',
+    ...(authorPhotoUrl ? { authorPhotoUrl } : {}),
+    title: typeof data.title === 'string' && data.title ? data.title : 'Без назви',
+    artist: typeof data.artist === 'string' && data.artist ? data.artist : 'Невідомий виконавець',
+    soundcloudUrl,
+    embedTargetUrl,
+    ...(artworkUrl ? { artworkUrl } : {}),
+    ...(typeof data.note === 'string' && data.note ? { note: data.note } : {}),
+    status,
+    ...(typeof data.moderationNote === 'string' && data.moderationNote
+      ? { moderationNote: data.moderationNote }
+      : {}),
+    ...(typeof data.publishedSongId === 'string' && sanitizeId(data.publishedSongId)
+      ? { publishedSongId: sanitizeId(data.publishedSongId) }
+      : {}),
+    ...(typeof data.userNotifiedAt === 'string' && data.userNotifiedAt
+      ? { userNotifiedAt: data.userNotifiedAt }
+      : {}),
+    ...(typeof data.readByAuthorUser === 'boolean' ? { readByAuthorUser: data.readByAuthorUser } : {}),
+    createdAt,
+    updatedAt,
+  };
+}
+
+function cleanTombstoneIdList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const v of raw) {
+    const clean = sanitizeId(v);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out.slice(-200);
+}
+
+function unionTombstoneListIntoDb(existing: unknown, incoming: unknown): string[] {
+  const combined = cleanTombstoneIdList([
+    ...(Array.isArray(existing) ? existing : []),
+    ...(Array.isArray(incoming) ? incoming : []),
+  ]);
+  return combined.slice(-200);
+}
+
 function siteConfigToFsObj(db: SiteDatabase): Record<string, any> {
   const safeSocialLinks = (Array.isArray(db.socialLinks) ? db.socialLinks : [])
     .filter((s) => s && typeof s.platform === 'string')
@@ -927,9 +1085,40 @@ function siteConfigToFsObj(db: SiteDatabase): Record<string, any> {
     storeAuthDiscountPercent: Math.max(0, Math.min(90, Number(db.storeAuthDiscountPercent) || 0)),
     proseTags: safeTags,
     songsSynced: true,
+    deletedSongIds: cleanTombstoneIdList(db.deletedSongIds),
+    deletedSongCollectionIds: cleanTombstoneIdList(db.deletedSongCollectionIds),
+    deletedDonationIds: cleanTombstoneIdList(db.deletedDonationIds),
+    deletedSongSubmissionIds: cleanTombstoneIdList(db.deletedSongSubmissionIds),
     ...(db.activityResetAt ? { activityResetAt: String(db.activityResetAt).slice(0, 64) } : {}),
     ...(db.chatClearedAt ? { chatClearedAt: String(db.chatClearedAt).slice(0, 64) } : {}),
   };
+}
+
+function applySiteConfigTombstonesFromFsData(db: SiteDatabase, data: Record<string, any>): void {
+  if (Array.isArray(data.deletedSongIds)) {
+    db.deletedSongIds = unionTombstoneListIntoDb(db.deletedSongIds, data.deletedSongIds);
+  }
+  if (Array.isArray(data.deletedSongCollectionIds)) {
+    db.deletedSongCollectionIds = unionTombstoneListIntoDb(
+      db.deletedSongCollectionIds,
+      data.deletedSongCollectionIds
+    );
+  }
+  if (Array.isArray(data.deletedDonationIds)) {
+    db.deletedDonationIds = unionTombstoneListIntoDb(db.deletedDonationIds, data.deletedDonationIds);
+  }
+  if (Array.isArray(data.deletedSongSubmissionIds)) {
+    db.deletedSongSubmissionIds = unionTombstoneListIntoDb(
+      db.deletedSongSubmissionIds,
+      data.deletedSongSubmissionIds
+    );
+  }
+  if (typeof data.activityResetAt === 'string' && data.activityResetAt) {
+    db.activityResetAt = maxIsoTimestamp(db.activityResetAt, data.activityResetAt) || data.activityResetAt;
+  }
+  if (typeof data.chatClearedAt === 'string' && data.chatClearedAt) {
+    db.chatClearedAt = maxIsoTimestamp(db.chatClearedAt, data.chatClearedAt) || data.chatClearedAt;
+  }
 }
 
 function applySiteConfigFromFsData(db: SiteDatabase, data: Record<string, any>): void {
@@ -958,22 +1147,100 @@ function applySiteConfigFromFsData(db: SiteDatabase, data: Record<string, any>):
   if (typeof data.telegramChannelId === 'string') db.telegramChannelId = data.telegramChannelId;
   if (typeof data.storeAuthDiscountPercent === 'number') db.storeAuthDiscountPercent = data.storeAuthDiscountPercent;
   if (Array.isArray(data.proseTags)) db.proseTags = data.proseTags;
-  if (typeof data.activityResetAt === 'string' && data.activityResetAt) {
-    db.activityResetAt = maxIsoTimestamp(db.activityResetAt, data.activityResetAt) || data.activityResetAt;
-  }
-  if (typeof data.chatClearedAt === 'string' && data.chatClearedAt) {
-    db.chatClearedAt = maxIsoTimestamp(db.chatClearedAt, data.chatClearedAt) || data.chatClearedAt;
-  }
+  applySiteConfigTombstonesFromFsData(db, data);
 }
 
 // ============================================================================
 // Public Catalog Hydration & Safe Songs Supplement
 // ============================================================================
 
+function mergeRemoteDonationRecord(
+  db: SiteDatabase,
+  donId: string,
+  data: Record<string, any>,
+  doc: FsDocument,
+  deletedDonationSet: Set<string>,
+  dirtyDonationSet: Set<string>,
+  resetMs: number
+): boolean {
+  if (!donId || deletedDonationSet.has(donId)) return false;
+  const donatedAt = String(data.donatedAt || data.createdAt || doc.createTime || new Date().toISOString());
+  if (resetMs > 0 && parseIsoTimestampMs(donatedAt) <= resetMs) return false;
+  if (!Array.isArray(db.donations)) db.donations = [];
+
+  const existing = db.donations.find((d) => d.id === donId);
+  const remoteGuestUid =
+    typeof data.guestUid === 'string' && data.guestUid.trim() ? data.guestUid.trim() : undefined;
+  const remoteName =
+    typeof data.displayName === 'string' && data.displayName.trim()
+      ? data.displayName.trim()
+      : 'Добродій';
+  const remotePhoto =
+    typeof data.photoUrl === 'string' && data.photoUrl.trim() ? data.photoUrl.trim() : undefined;
+  const remoteNote =
+    typeof data.note === 'string' && data.note.trim() ? data.note.trim() : undefined;
+  const remoteTxId =
+    typeof data.monobankTxId === 'string' && data.monobankTxId.trim()
+      ? data.monobankTxId.trim()
+      : undefined;
+  const remoteAnon = typeof data.isAnonymous === 'boolean' ? data.isAnonymous : undefined;
+
+  if (!existing) {
+    db.donations.push({
+      id: donId,
+      ...(remoteGuestUid ? { guestUid: remoteGuestUid } : {}),
+      displayName: remoteName,
+      ...(remotePhoto ? { photoUrl: remotePhoto } : {}),
+      amountUah: Number(data.amountUah) || 0,
+      ...(remoteNote ? { note: remoteNote } : {}),
+      ...(remoteTxId ? { monobankTxId: remoteTxId } : {}),
+      ...(remoteAnon !== undefined ? { isAnonymous: remoteAnon } : {}),
+      donatedAt,
+    });
+    return true;
+  }
+
+  if (dirtyDonationSet.has(donId)) {
+    return false;
+  }
+
+  let upgraded = false;
+  if (remoteGuestUid && !existing.guestUid) {
+    existing.guestUid = remoteGuestUid;
+    upgraded = true;
+  }
+  if (
+    (!existing.displayName || existing.displayName === 'Добродій') &&
+    remoteName &&
+    remoteName !== 'Добродій'
+  ) {
+    existing.displayName = remoteName;
+    upgraded = true;
+  }
+  if (remotePhoto && !existing.photoUrl) {
+    existing.photoUrl = remotePhoto;
+    upgraded = true;
+  }
+  if (remoteNote && !existing.note) {
+    existing.note = remoteNote;
+    upgraded = true;
+  }
+  if (remoteTxId && !existing.monobankTxId) {
+    existing.monobankTxId = remoteTxId;
+    upgraded = true;
+  }
+  if (remoteAnon !== undefined && existing.isAnonymous === undefined) {
+    existing.isAnonymous = remoteAnon;
+    upgraded = true;
+  }
+  return upgraded;
+}
+
 async function fetchAndApplySongsCollectionsFromFirestore(
   db: SiteDatabase,
-  token?: string | null
-): Promise<{ ok: boolean; hadSongsData: boolean }> {
+  token?: string | null,
+  options?: { additive?: boolean }
+): Promise<{ ok: boolean; hadSongsData: boolean; changed: boolean }> {
   const [songsRes, colsRes, songLikesRes] = await Promise.all([
     fetchFsList('songs', token),
     fetchFsList('songCollections', token),
@@ -981,26 +1248,58 @@ async function fetchAndApplySongsCollectionsFromFirestore(
   ]);
 
   if (!songsRes.ok && !colsRes.ok) {
-    return { ok: false, hadSongsData: false };
+    return { ok: false, hadSongsData: false, changed: false };
   }
 
+  const deletedSongSet = new Set(Array.isArray(db.deletedSongIds) ? db.deletedSongIds : []);
+  const deletedColSet = new Set(
+    Array.isArray(db.deletedSongCollectionIds) ? db.deletedSongCollectionIds : []
+  );
+
   let hadSongsData = false;
+  let changed = false;
+
+  if (Array.isArray(db.songs) && deletedSongSet.size > 0) {
+    const beforeLen = db.songs.length;
+    db.songs = db.songs.filter((s) => s && !deletedSongSet.has(s.id));
+    if (db.songs.length !== beforeLen) changed = true;
+  }
+  if (Array.isArray(db.songCollections) && deletedColSet.size > 0) {
+    const beforeLen = db.songCollections.length;
+    db.songCollections = db.songCollections.filter((c) => c && !deletedColSet.has(c.id));
+    if (db.songCollections.length !== beforeLen) changed = true;
+  }
 
   if (songsRes.ok && songsRes.docs.length > 0) {
     const parsed = songsRes.docs
       .map((doc) => ({
         song: songFromFsDoc(doc),
-        order: typeof doc.fields?.order?.integerValue === 'string'
-          ? Number(doc.fields.order.integerValue)
-          : typeof doc.fields?.order?.doubleValue === 'number'
-            ? doc.fields.order.doubleValue
-            : 0,
+        order:
+          typeof doc.fields?.order?.integerValue === 'string'
+            ? Number(doc.fields.order.integerValue)
+            : typeof doc.fields?.order?.doubleValue === 'number'
+              ? doc.fields.order.doubleValue
+              : 0,
       }))
-      .filter((item): item is { song: RawSong; order: number } => Boolean(item.song))
+      .filter((item): item is { song: RawSong; order: number } =>
+        Boolean(item.song && !deletedSongSet.has(item.song.id))
+      )
       .sort((a, b) => a.order - b.order)
       .map((item) => item.song);
     if (parsed.length > 0) {
-      db.songs = parsed;
+      if (!options?.additive || !Array.isArray(db.songs) || db.songs.length === 0) {
+        db.songs = parsed;
+        changed = true;
+      } else {
+        const existingIds = new Set(db.songs.map((s) => s.id));
+        for (const song of parsed) {
+          if (!existingIds.has(song.id)) {
+            db.songs.push(song);
+            existingIds.add(song.id);
+            changed = true;
+          }
+        }
+      }
       hadSongsData = true;
     }
   }
@@ -1008,11 +1307,25 @@ async function fetchAndApplySongsCollectionsFromFirestore(
   if (colsRes.ok && colsRes.docs.length > 0) {
     const parsedCols = colsRes.docs
       .map(songCollectionFromFsDoc)
-      .filter((x): x is RawSongCollection & { _order: number } => Boolean(x))
+      .filter((x): x is RawSongCollection & { _order: number } =>
+        Boolean(x && !deletedColSet.has(x.id))
+      )
       .sort((a, b) => a._order - b._order)
       .map(({ _order, ...rest }) => rest);
     if (parsedCols.length > 0) {
-      db.songCollections = parsedCols;
+      if (!options?.additive || !Array.isArray(db.songCollections) || db.songCollections.length === 0) {
+        db.songCollections = parsedCols;
+        changed = true;
+      } else {
+        const existingIds = new Set(db.songCollections.map((c) => c.id));
+        for (const col of parsedCols) {
+          if (!existingIds.has(col.id)) {
+            db.songCollections.push(col);
+            existingIds.add(col.id);
+            changed = true;
+          }
+        }
+      }
       hadSongsData = true;
     }
   }
@@ -1033,13 +1346,17 @@ async function fetchAndApplySongsCollectionsFromFirestore(
         )
       );
       if (uids.length > 0) {
-        const merged = Array.from(new Set([...(db.songLikes[songId] || []), ...uids]));
-        db.songLikes[songId] = merged;
+        const prev = db.songLikes[songId] || [];
+        const merged = Array.from(new Set([...prev, ...uids]));
+        if (merged.length !== prev.length) {
+          db.songLikes[songId] = merged;
+          changed = true;
+        }
       }
     }
   }
 
-  return { ok: true, hadSongsData };
+  return { ok: true, hadSongsData, changed };
 }
 
 export async function hydrateSongsSliceIfEmptyFromFirestore(
@@ -1058,6 +1375,141 @@ export async function hydrateSongsSliceIfEmptyFromFirestore(
     return true;
   }
   return false;
+}
+
+export async function hydrateAdditiveMissingStateFromFirestore(
+  db: SiteDatabase,
+  serverTokenOverride?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken(serverTokenOverride);
+  const token = auth?.token || null;
+
+  let changed = false;
+  try {
+    const configResp = await fetchFsGet('siteConfig/main', token);
+    if (configResp.status === 200 && configResp.doc) {
+      cloudSyncState.cloudConfigExists = true;
+      cloudSyncState.cloudConfigVerification = 'verified_exists';
+      const { data } = fromFsDocument(configResp.doc);
+      const pendingMetaDirty = Boolean(db.pendingFirestoreSync?.slices?.includes('meta'));
+      const beforeMetaSnapshot = JSON.stringify({
+        heroLeadText: db.heroLeadText,
+        authorAboutText: db.authorAboutText,
+        authorPhotoUrl: db.authorPhotoUrl,
+        authorPhotos: db.authorPhotos,
+        socialLinks: db.socialLinks,
+        monobankJarUrl: db.monobankJarUrl,
+        monobankModalTitle: db.monobankModalTitle,
+        monobankModalSubtitle: db.monobankModalSubtitle,
+        monobankCardLabel: db.monobankCardLabel,
+        monobankModalText: db.monobankModalText,
+        monobankEmptyText: db.monobankEmptyText,
+        contactEmail: db.contactEmail,
+        interviews: db.interviews,
+        homeActionAboutTitle: db.homeActionAboutTitle,
+        homeActionContactTitle: db.homeActionContactTitle,
+        homeActionMonobankTitle: db.homeActionMonobankTitle,
+        homeActionInterviewsTitle: db.homeActionInterviewsTitle,
+        homeRepeaters: db.homeRepeaters,
+        proseAuthDiscountPercent: db.proseAuthDiscountPercent,
+        proseTelegramDiscountPercent: db.proseTelegramDiscountPercent,
+        telegramChannelId: db.telegramChannelId,
+        storeAuthDiscountPercent: db.storeAuthDiscountPercent,
+        proseTags: db.proseTags,
+        deletedSongIds: db.deletedSongIds,
+        deletedSongCollectionIds: db.deletedSongCollectionIds,
+        deletedDonationIds: db.deletedDonationIds,
+        deletedSongSubmissionIds: db.deletedSongSubmissionIds,
+        activityResetAt: db.activityResetAt,
+        chatClearedAt: db.chatClearedAt,
+      });
+      if (!pendingMetaDirty) {
+        applySiteConfigFromFsData(db, data);
+      } else {
+        applySiteConfigTombstonesFromFsData(db, data);
+      }
+      const afterMetaSnapshot = JSON.stringify({
+        heroLeadText: db.heroLeadText,
+        authorAboutText: db.authorAboutText,
+        authorPhotoUrl: db.authorPhotoUrl,
+        authorPhotos: db.authorPhotos,
+        socialLinks: db.socialLinks,
+        monobankJarUrl: db.monobankJarUrl,
+        monobankModalTitle: db.monobankModalTitle,
+        monobankModalSubtitle: db.monobankModalSubtitle,
+        monobankCardLabel: db.monobankCardLabel,
+        monobankModalText: db.monobankModalText,
+        monobankEmptyText: db.monobankEmptyText,
+        contactEmail: db.contactEmail,
+        interviews: db.interviews,
+        homeActionAboutTitle: db.homeActionAboutTitle,
+        homeActionContactTitle: db.homeActionContactTitle,
+        homeActionMonobankTitle: db.homeActionMonobankTitle,
+        homeActionInterviewsTitle: db.homeActionInterviewsTitle,
+        homeRepeaters: db.homeRepeaters,
+        proseAuthDiscountPercent: db.proseAuthDiscountPercent,
+        proseTelegramDiscountPercent: db.proseTelegramDiscountPercent,
+        telegramChannelId: db.telegramChannelId,
+        storeAuthDiscountPercent: db.storeAuthDiscountPercent,
+        proseTags: db.proseTags,
+        deletedSongIds: db.deletedSongIds,
+        deletedSongCollectionIds: db.deletedSongCollectionIds,
+        deletedDonationIds: db.deletedDonationIds,
+        deletedSongSubmissionIds: db.deletedSongSubmissionIds,
+        activityResetAt: db.activityResetAt,
+        chatClearedAt: db.chatClearedAt,
+      });
+      if (beforeMetaSnapshot !== afterMetaSnapshot) {
+        changed = true;
+      }
+    } else if (configResp.status === 404) {
+      cloudSyncState.cloudConfigExists = false;
+      cloudSyncState.cloudConfigVerification = 'verified_absent';
+    } else {
+      cloudSyncState.cloudConfigVerification = 'error';
+      cloudSyncState.lastSyncError = `Failed to verify siteConfig/main (HTTP ${configResp.status})`;
+      return false;
+    }
+
+    const [songsRes, donationsRes] = await Promise.all([
+      fetchAndApplySongsCollectionsFromFirestore(db, token, { additive: true }),
+      fetchFsList('donations', token),
+    ]);
+    if (songsRes.changed) {
+      changed = true;
+    }
+
+    if (donationsRes.ok && donationsRes.docs.length > 0) {
+      const deletedDonationSet = new Set(Array.isArray(db.deletedDonationIds) ? db.deletedDonationIds : []);
+      const dirtyDonationSet = new Set(
+        Array.isArray(db.pendingFirestoreSync?.donationIds) ? db.pendingFirestoreSync.donationIds : []
+      );
+      const resetMs = parseIsoTimestampMs(db.activityResetAt);
+      for (const doc of donationsRes.docs) {
+        const { id, data } = fromFsDocument(doc);
+        const donId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+        if (mergeRemoteDonationRecord(db, donId, data, doc, deletedDonationSet, dirtyDonationSet, resetMs)) {
+          changed = true;
+        }
+      }
+    }
+
+    if (reconcileSongLikesFromAccounts(db)) {
+      changed = true;
+    }
+    if (pruneDbByResetTimestamps(db)) {
+      changed = true;
+    }
+
+    cloudSyncState.publicHydrated = true;
+    cloudSyncState.communityHydrated = true;
+    cloudSyncState.hydratedSlices.add('songs');
+    return changed;
+  } catch (err) {
+    logFirestoreError('hydrateAdditiveMissingStateFromFirestore', err);
+    return false;
+  }
 }
 
 export async function hydratePublicCatalogFromFirestore(
@@ -1328,26 +1780,61 @@ async function syncCollectionDiff(params: {
   writes: any[];
   token: string;
   deleteRemoved?: boolean;
+  preserveImmutableFields?: string[];
+  preserveExistingCreatedAt?: boolean;
 }): Promise<void> {
   const desiredMap = new Map<string, Record<string, any>>();
   for (const e of params.entries) {
     if (e.id) desiredMap.set(e.id, e.fields);
   }
 
-  for (const [id, fieldsObj] of desiredMap.entries()) {
+  const needsFetch =
+    Boolean(params.deleteRemoved) ||
+    Boolean(params.preserveImmutableFields && params.preserveImmutableFields.length > 0) ||
+    Boolean(params.preserveExistingCreatedAt);
+
+  const existing = needsFetch
+    ? await fetchFsList(params.collection, params.token)
+    : { status: 200, docs: [] as FsDocument[], ok: true };
+
+  const existingById = new Map<string, FsDocument>();
+  if (existing.ok) {
+    for (const doc of existing.docs) {
+      const { id } = fromFsDocument(doc);
+      if (id) existingById.set(id, doc);
+    }
+  }
+
+  for (const [id, rawFieldsObj] of desiredMap.entries()) {
+    const existingDoc = existingById.get(id);
+    const fieldsObj = { ...rawFieldsObj };
+    if (existingDoc && params.preserveImmutableFields && params.preserveImmutableFields.length > 0) {
+      const { data: existingData } = fromFsDocument(existingDoc);
+      for (const fieldName of params.preserveImmutableFields) {
+        if (existingData[fieldName] !== undefined) {
+          fieldsObj[fieldName] = existingData[fieldName];
+        }
+      }
+    }
+    const timestampOptions = params.preserveExistingCreatedAt
+      ? existingDoc?.fields?.createdAt
+        ? { timestampCreatedAtField: existingDoc.fields.createdAt }
+        : { transformCreatedAt: true }
+      : undefined;
     params.writes.push(
-      buildUpdateWithServerUpdatedAt(`${params.docRoot}/${params.collection}/${id}`, fieldsObj)
+      buildUpdateWithServerUpdatedAt(
+        `${params.docRoot}/${params.collection}/${id}`,
+        fieldsObj,
+        timestampOptions
+      )
     );
   }
 
-  if (params.deleteRemoved) {
-    const existing = await fetchFsList(params.collection, params.token);
-    if (existing.ok) {
-      for (const doc of existing.docs) {
-        const { id } = fromFsDocument(doc);
-        if (id && !desiredMap.has(id)) {
-          params.writes.push({ delete: `${params.docRoot}/${params.collection}/${id}` });
-        }
+  if (params.deleteRemoved && existing.ok) {
+    for (const doc of existing.docs) {
+      const { id } = fromFsDocument(doc);
+      if (id && !desiredMap.has(id)) {
+        params.writes.push({ delete: `${params.docRoot}/${params.collection}/${id}` });
       }
     }
   }
@@ -1370,15 +1857,8 @@ export async function syncDatabaseToFirestore(
     return false;
   }
 
-  if (cloudSyncState.cloudConfigVerification === 'error') {
-    cloudSyncState.lastSyncOk = false;
-    cloudSyncState.lastSyncError =
-      cloudSyncState.lastSyncError || 'Refusing Firestore sync while remote state verification failed';
-    return false;
-  }
-
-  // Probe siteConfig/main before writing to verify remote state (anti-wipe check)
-  if (cloudSyncState.cloudConfigVerification === 'unknown') {
+  // Probe siteConfig/main before writing to verify remote state (anti-wipe & auto-recovery check)
+  if (cloudSyncState.cloudConfigVerification === 'unknown' || cloudSyncState.cloudConfigVerification === 'error') {
     const probe = await fetchFsGet('siteConfig/main', auth.token);
     if (probe.status === 200) {
       cloudSyncState.cloudConfigExists = true;
@@ -1396,16 +1876,23 @@ export async function syncDatabaseToFirestore(
 
   const syncAll = !slices || slices.length === 0 || cloudSyncState.cloudConfigVerification === 'verified_absent';
   const sliceSet = new Set(slices || []);
-  const writes: any[] = [];
+  const writeGroups: Array<{ label: string; writes: any[] }> = [];
+  const createWriteGroup = (label: string): any[] => {
+    const bucket: any[] = [];
+    writeGroups.push({ label, writes: bucket });
+    return bucket;
+  };
 
   try {
     if (syncAll || sliceSet.has('meta') || sliceSet.has('songs') || !cloudSyncState.cloudConfigExists) {
-      writes.push(
+      const configWrites = createWriteGroup('siteConfig');
+      configWrites.push(
         buildUpdateWithServerUpdatedAt(`${urls.docRoot}/siteConfig/main`, siteConfigToFsObj(db))
       );
     }
 
     if (syncAll || sliceSet.has('songs')) {
+      const songWrites = createWriteGroup('songs');
       const songEntries = (db.songs || [])
         .map((song, idx) => {
           const obj = songToFsObj(song, idx);
@@ -1416,9 +1903,10 @@ export async function syncDatabaseToFirestore(
         collection: 'songs',
         entries: songEntries,
         docRoot: urls.docRoot,
-        writes,
+        writes: songWrites,
         token: auth.token,
         deleteRemoved: true,
+        preserveImmutableFields: ['addedAt'],
       });
 
       const colEntries = (db.songCollections || [])
@@ -1431,9 +1919,10 @@ export async function syncDatabaseToFirestore(
         collection: 'songCollections',
         entries: colEntries,
         docRoot: urls.docRoot,
-        writes,
+        writes: songWrites,
         token: auth.token,
         deleteRemoved: true,
+        preserveImmutableFields: ['createdAt'],
       });
 
       const songLikeEntries: Array<{ id: string; fields: Record<string, any> }> = [];
@@ -1451,13 +1940,35 @@ export async function syncDatabaseToFirestore(
         collection: 'songLikes',
         entries: songLikeEntries,
         docRoot: urls.docRoot,
-        writes,
+        writes: songWrites,
         token: auth.token,
         deleteRemoved: true,
+      });
+
+      const deletedSongSubSet = new Set(
+        Array.isArray(db.deletedSongSubmissionIds) ? db.deletedSongSubmissionIds : []
+      );
+      const songSubmissionEntries = (db.songSubmissions || [])
+        .filter((sub) => sub && sub.id && !deletedSongSubSet.has(sub.id))
+        .map((sub) => {
+          const obj = songSubmissionToFsObj(sub, { isAdmin: true });
+          return obj ? { id: obj.id, fields: obj } : null;
+        })
+        .filter((x): x is { id: string; fields: Record<string, any> } => Boolean(x));
+      await syncCollectionDiff({
+        collection: 'songSubmissions',
+        entries: songSubmissionEntries,
+        docRoot: urls.docRoot,
+        writes: songWrites,
+        token: auth.token,
+        deleteRemoved: true,
+        preserveImmutableFields: ['authorUid'],
+        preserveExistingCreatedAt: true,
       });
     }
 
     if (syncAll || sliceSet.has('poems')) {
+      const writes = createWriteGroup('poems');
       const poemEntries = (db.poems || [])
         .map((poem, idx): { id: string; fields: Record<string, any> } | null => {
           const id = sanitizeId(poem.id);
@@ -1512,6 +2023,7 @@ export async function syncDatabaseToFirestore(
     }
 
     if (syncAll || sliceSet.has('prose')) {
+      const proseWrites = createWriteGroup('prose');
       const proseEntries: Array<{ id: string; fields: Record<string, any> }> = [];
       const privateEntries: Array<{ id: string; fields: Record<string, any> }> = [];
 
@@ -1587,7 +2099,7 @@ export async function syncDatabaseToFirestore(
         collection: 'prose',
         entries: proseEntries,
         docRoot: urls.docRoot,
-        writes,
+        writes: proseWrites,
         token: auth.token,
         deleteRemoved: true,
       });
@@ -1595,13 +2107,14 @@ export async function syncDatabaseToFirestore(
         collection: 'prosePrivate',
         entries: privateEntries,
         docRoot: urls.docRoot,
-        writes,
+        writes: proseWrites,
         token: auth.token,
         deleteRemoved: true,
       });
     }
 
     if (syncAll || sliceSet.has('blog')) {
+      const blogWrites = createWriteGroup('blog');
       const blogEntries = (db.blog || [])
         .map((post, idx): { id: string; fields: Record<string, any> } | null => {
           const id = sanitizeId(post.id);
@@ -1627,13 +2140,14 @@ export async function syncDatabaseToFirestore(
         collection: 'blogPosts',
         entries: blogEntries,
         docRoot: urls.docRoot,
-        writes,
+        writes: blogWrites,
         token: auth.token,
         deleteRemoved: true,
       });
     }
 
     if (syncAll || sliceSet.has('products')) {
+      const productWrites = createWriteGroup('products');
       const validTypes = new Set(['paper_book', 'ebook', 'wip_gdoc', 'poem_frame', 'painting']);
       const prodEntries: Array<{ id: string; fields: Record<string, any> }> = [];
       const secretEntries: Array<{ id: string; fields: Record<string, any> }> = [];
@@ -1687,7 +2201,7 @@ export async function syncDatabaseToFirestore(
         collection: 'products',
         entries: prodEntries,
         docRoot: urls.docRoot,
-        writes,
+        writes: productWrites,
         token: auth.token,
         deleteRemoved: true,
       });
@@ -1695,13 +2209,14 @@ export async function syncDatabaseToFirestore(
         collection: 'productSecrets',
         entries: secretEntries,
         docRoot: urls.docRoot,
-        writes,
+        writes: productWrites,
         token: auth.token,
         deleteRemoved: true,
       });
     }
 
     if (syncAll || sliceSet.has('poems') || sliceSet.has('prose')) {
+      const weeklyWrites = createWriteGroup('weeklyHighlights');
       const weeklyEntries: Array<{ id: string; fields: Record<string, any> }> = [];
       for (const w of db.weeklyPoems || []) {
         const id = sanitizeId(w?.id);
@@ -1742,13 +2257,15 @@ export async function syncDatabaseToFirestore(
           collection: 'weeklyHighlights',
           entries: weeklyEntries,
           docRoot: urls.docRoot,
-          writes,
+          writes: weeklyWrites,
           token: auth.token,
           deleteRemoved: false,
         });
       }
     }
 
+    const nonEmptyGroups = writeGroups.filter((g) => g.writes.length > 0);
+    const writes = nonEmptyGroups.flatMap((g) => g.writes);
     if (writes.length === 0) {
       cloudSyncState.lastSyncAt = new Date().toISOString();
       cloudSyncState.lastSyncOk = true;
@@ -1758,6 +2275,30 @@ export async function syncDatabaseToFirestore(
 
     const commitRes = await commitWritesDetailed(writes, auth.token);
     if (!commitRes.ok) {
+      if ((commitRes.status === 400 || commitRes.status === 403) && nonEmptyGroups.length > 1) {
+        const failedLabels: string[] = [];
+        let lastErrText = commitRes.errorText || '';
+        for (const group of nonEmptyGroups) {
+          const groupRes = await commitWritesDetailed(group.writes, auth.token);
+          if (!groupRes.ok) {
+            failedLabels.push(`${group.label}(${groupRes.status})`);
+            if (groupRes.errorText) lastErrText = groupRes.errorText;
+          } else if (group.label === 'siteConfig') {
+            cloudSyncState.cloudConfigExists = true;
+            cloudSyncState.cloudConfigVerification = 'verified_exists';
+          }
+        }
+        cloudSyncState.lastSyncAt = new Date().toISOString();
+        if (failedLabels.length === 0) {
+          cloudSyncState.lastSyncOk = true;
+          cloudSyncState.lastSyncError = null;
+          return true;
+        }
+        cloudSyncState.lastSyncOk = false;
+        cloudSyncState.lastSyncError = `Partial commit failed [${failedLabels.join(', ')}]${lastErrText ? `: ${lastErrText}` : ''}`;
+        logFirestoreError('syncDatabaseToFirestore', cloudSyncState.lastSyncError);
+        return false;
+      }
       cloudSyncState.lastSyncAt = new Date().toISOString();
       cloudSyncState.lastSyncOk = false;
       cloudSyncState.lastSyncError = `Commit failed (${commitRes.status})${commitRes.errorText ? `: ${commitRes.errorText}` : ''}`;
@@ -1871,10 +2412,11 @@ export async function hydrateAdminSecretsFromFirestore(
 
     let changed = false;
     try {
-      const [prodSecretsRes, prosePrivRes, telegramRes] = await Promise.all([
+      const [prodSecretsRes, prosePrivRes, telegramRes, monobankRes] = await Promise.all([
         fetchFsList('productSecrets', auth.token),
         fetchFsList('prosePrivate', auth.token),
         fetchFsGet('adminSecrets/telegram', auth.token),
+        fetchFsGet('adminSecrets/monobank', auth.token),
       ]);
 
       if (prodSecretsRes.ok && prodSecretsRes.docs.length > 0 && Array.isArray(db.products)) {
@@ -1953,6 +2495,50 @@ export async function hydrateAdminSecretsFromFirestore(
         }
       }
 
+      if (monobankRes.ok && monobankRes.doc) {
+        const { data } = fromFsDocument(monobankRes.doc);
+        if (Array.isArray(data.processedMonobankTxIds) && data.processedMonobankTxIds.length > 0) {
+          const localTx = Array.isArray(db.processedMonobankTxIds) ? db.processedMonobankTxIds : [];
+          const remoteTx = (data.processedMonobankTxIds as unknown[])
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim().slice(0, 200));
+          const mergedTx = Array.from(new Set([...localTx, ...remoteTx])).slice(-500);
+          if (mergedTx.length !== localTx.length || mergedTx.some((v, idx) => localTx[idx] !== v)) {
+            db.processedMonobankTxIds = mergedTx;
+            changed = true;
+          }
+        }
+        const rawWm = data.monobankJarWatermark;
+        if (rawWm && typeof rawWm === 'object' && typeof rawWm.jarId === 'string' && rawWm.jarId.trim()) {
+          const remoteWm: MonobankJarWatermark = {
+            jarId: rawWm.jarId.trim().slice(0, 128),
+            ...(typeof rawWm.extJarId === 'string' && rawWm.extJarId.trim()
+              ? { extJarId: rawWm.extJarId.trim().slice(0, 128) }
+              : {}),
+            lastAmountKopecks: Math.max(0, Math.round(Number(rawWm.lastAmountKopecks) || 0)),
+            ...(typeof rawWm.reconciledAt === 'string' && rawWm.reconciledAt
+              ? { reconciledAt: rawWm.reconciledAt.slice(0, 64) }
+              : {}),
+            updatedAt:
+              typeof rawWm.updatedAt === 'string' && rawWm.updatedAt
+                ? rawWm.updatedAt.slice(0, 64)
+                : new Date().toISOString(),
+          };
+          const localWm = db.monobankJarWatermark;
+          const shouldTakeRemote =
+            !localWm ||
+            (localWm.jarId !== remoteWm.jarId &&
+              parseIsoTimestampMs(remoteWm.updatedAt) > parseIsoTimestampMs(localWm.updatedAt)) ||
+            (localWm.jarId === remoteWm.jarId &&
+              (remoteWm.lastAmountKopecks > localWm.lastAmountKopecks ||
+                parseIsoTimestampMs(remoteWm.updatedAt) > parseIsoTimestampMs(localWm.updatedAt)));
+          if (shouldTakeRemote) {
+            db.monobankJarWatermark = remoteWm;
+            changed = true;
+          }
+        }
+      }
+
       cloudSyncState.adminSecretsHydrated = true;
       return changed;
     } catch (err) {
@@ -1983,6 +2569,61 @@ export async function syncAdminTelegramTokenToFirestore(
         telegramBotToken: String(botToken || '').trim().slice(0, 200),
       }),
     ],
+    auth.token
+  );
+  return res.ok;
+}
+
+export async function syncAdminMonobankStateToFirestore(
+  db: SiteDatabase,
+  adminToken?: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const urls = getBaseUrls();
+  if (!urls) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+
+  const cleanTxIds = Array.isArray(db.processedMonobankTxIds)
+    ? Array.from(
+        new Set(
+          db.processedMonobankTxIds
+            .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+            .map((v) => v.trim().slice(0, 200))
+        )
+      ).slice(-500)
+    : [];
+
+  const wm = db.monobankJarWatermark;
+  const cleanWm: MonobankJarWatermark | undefined =
+    wm && typeof wm.jarId === 'string' && wm.jarId.trim()
+      ? {
+          jarId: wm.jarId.trim().slice(0, 128),
+          ...(typeof wm.extJarId === 'string' && wm.extJarId.trim()
+            ? { extJarId: wm.extJarId.trim().slice(0, 128) }
+            : {}),
+          lastAmountKopecks: Math.max(
+            0,
+            Math.min(100_000_000_000, Math.round(Number(wm.lastAmountKopecks) || 0))
+          ),
+          ...(typeof wm.reconciledAt === 'string' && wm.reconciledAt.trim()
+            ? { reconciledAt: wm.reconciledAt.trim().slice(0, 64) }
+            : {}),
+          updatedAt:
+            typeof wm.updatedAt === 'string' && wm.updatedAt.trim()
+              ? wm.updatedAt.trim().slice(0, 64)
+              : new Date().toISOString(),
+        }
+      : undefined;
+
+  const fieldsObj: Record<string, any> = {
+    id: 'monobank',
+    ...(cleanWm ? { monobankJarWatermark: cleanWm } : {}),
+    ...(cleanTxIds.length > 0 ? { processedMonobankTxIds: cleanTxIds } : {}),
+  };
+
+  const res = await commitWritesDetailed(
+    [buildUpdateWithServerUpdatedAt(`${urls.docRoot}/adminSecrets/monobank`, fieldsObj)],
     auth.token
   );
   return res.ok;
@@ -2180,26 +2821,23 @@ export async function hydrateCommunityStateFromFirestore(
       }
 
       const resetMs = parseIsoTimestampMs(db.activityResetAt);
+      const deletedDonationSet = new Set(Array.isArray(db.deletedDonationIds) ? db.deletedDonationIds : []);
+      const dirtyDonationSet = new Set(
+        Array.isArray(db.pendingFirestoreSync?.donationIds) ? db.pendingFirestoreSync.donationIds : []
+      );
+      if (Array.isArray(db.donations) && deletedDonationSet.size > 0) {
+        const beforeLen = db.donations.length;
+        db.donations = db.donations.filter((d) => d && !deletedDonationSet.has(d.id));
+        if (db.donations.length !== beforeLen) changed = true;
+      }
       if (donationsRes.ok && donationsRes.docs.length > 0) {
         if (!Array.isArray(db.donations)) db.donations = [];
-        const byId = new Map(db.donations.map((d) => [d.id, d]));
         for (const doc of donationsRes.docs) {
           const { id, data } = fromFsDocument(doc);
           const donId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
-          if (!donId || byId.has(donId)) continue;
-          const donatedAt = String(data.donatedAt || data.createdAt || doc.createTime || new Date().toISOString());
-          if (resetMs > 0 && parseIsoTimestampMs(donatedAt) <= resetMs) continue;
-          db.donations.push({
-            id: donId,
-            ...(typeof data.guestUid === 'string' && data.guestUid ? { guestUid: data.guestUid } : {}),
-            displayName: String(data.displayName || 'Добродій'),
-            ...(typeof data.photoUrl === 'string' && data.photoUrl ? { photoUrl: data.photoUrl } : {}),
-            amountUah: Number(data.amountUah) || 0,
-            ...(typeof data.note === 'string' && data.note ? { note: data.note } : {}),
-            ...(typeof data.isAnonymous === 'boolean' ? { isAnonymous: data.isAnonymous } : {}),
-            donatedAt,
-          });
-          changed = true;
+          if (mergeRemoteDonationRecord(db, donId, data, doc, deletedDonationSet, dirtyDonationSet, resetMs)) {
+            changed = true;
+          }
         }
       }
 
@@ -3035,6 +3673,7 @@ export async function syncDonationToFirestore(
     photoUrl?: string;
     amountUah: number;
     note?: string;
+    monobankTxId?: string;
     isAnonymous?: boolean;
     donatedAt: string;
   },
@@ -3049,9 +3688,14 @@ export async function syncDonationToFirestore(
   const donId = sanitizeId(donation.id);
   if (!donId) return false;
   const existing = await fetchFsGet(`donations/${donId}`, auth.token);
+  if (existing.status !== 200 && existing.status !== 404) return false;
   const existingCreatedAt = existing.doc?.fields?.createdAt;
   const photoUrl = sanitizeMediaUrl(donation.photoUrl, 500);
   const guestUid = sanitizeId(donation.guestUid);
+  const monobankTxId =
+    typeof donation.monobankTxId === 'string' && donation.monobankTxId.trim()
+      ? donation.monobankTxId.trim().slice(0, 128)
+      : '';
 
   const fieldsObj = {
     id: donId,
@@ -3060,6 +3704,7 @@ export async function syncDonationToFirestore(
     ...(photoUrl ? { photoUrl } : {}),
     amountUah: Math.max(1, Math.min(10000000, Number(donation.amountUah) || 1)),
     ...(donation.note ? { note: String(donation.note).slice(0, 200) } : {}),
+    ...(monobankTxId ? { monobankTxId } : {}),
     ...(typeof donation.isAnonymous === 'boolean' ? { isAnonymous: donation.isAnonymous } : {}),
     donatedAt: String(donation.donatedAt || new Date().toISOString()).slice(0, 64),
   };
@@ -3073,7 +3718,16 @@ export async function syncDonationToFirestore(
             fields: { ...toFsFields(fieldsObj), createdAt: existingCreatedAt },
           },
           updateMask: {
-            fieldPaths: ['guestUid', 'displayName', 'photoUrl', 'amountUah', 'note', 'isAnonymous', 'donatedAt'],
+            fieldPaths: [
+              'guestUid',
+              'displayName',
+              'photoUrl',
+              'amountUah',
+              'note',
+              'monobankTxId',
+              'isAnonymous',
+              'donatedAt',
+            ],
           },
         },
       ],
@@ -3116,28 +3770,25 @@ export async function hydrateAdminDonationsFromFirestore(
   const res = await fetchFsList('donations', auth?.token);
   if (!res.ok) return false;
   const resetMs = parseIsoTimestampMs(db.activityResetAt);
+  const deletedDonationSet = new Set(Array.isArray(db.deletedDonationIds) ? db.deletedDonationIds : []);
+  const dirtyDonationSet = new Set(
+    Array.isArray(db.pendingFirestoreSync?.donationIds) ? db.pendingFirestoreSync.donationIds : []
+  );
   if (!Array.isArray(db.donations)) db.donations = [];
-  const existingIds = new Set(db.donations.map((d) => d.id));
   let changed = false;
+
+  if (deletedDonationSet.size > 0) {
+    const beforeLen = db.donations.length;
+    db.donations = db.donations.filter((d) => d && !deletedDonationSet.has(d.id));
+    if (db.donations.length !== beforeLen) changed = true;
+  }
 
   for (const doc of res.docs) {
     const { id, data } = fromFsDocument(doc);
     const donId = sanitizeId(data.id || id);
-    if (!donId || existingIds.has(donId)) continue;
-    const donatedAt = String(data.donatedAt || data.createdAt || doc.createTime || new Date().toISOString());
-    if (resetMs > 0 && parseIsoTimestampMs(donatedAt) <= resetMs) continue;
-    db.donations.push({
-      id: donId,
-      ...(typeof data.guestUid === 'string' && data.guestUid ? { guestUid: data.guestUid } : {}),
-      displayName: String(data.displayName || 'Добродій'),
-      ...(typeof data.photoUrl === 'string' && data.photoUrl ? { photoUrl: data.photoUrl } : {}),
-      amountUah: Number(data.amountUah) || 0,
-      ...(typeof data.note === 'string' && data.note ? { note: data.note } : {}),
-      ...(typeof data.isAnonymous === 'boolean' ? { isAnonymous: data.isAnonymous } : {}),
-      donatedAt,
-    });
-    existingIds.add(donId);
-    changed = true;
+    if (mergeRemoteDonationRecord(db, donId, data, doc, deletedDonationSet, dirtyDonationSet, resetMs)) {
+      changed = true;
+    }
   }
   return changed;
 }
@@ -3286,18 +3937,152 @@ export async function hydrateAdminOrdersFromFirestore(
 export async function syncPendingDonationsAndOrdersToFirestore(
   db: SiteDatabase,
   adminToken: string
-): Promise<void> {
-  if (!isFirestorePersistenceActive() || !adminToken) return;
-  const tasks: Promise<unknown>[] = [];
+): Promise<{
+  flushedAny: boolean;
+  flushedDonationIds: string[];
+  flushedDeletedDonationIds: string[];
+  flushedSongSubmissionIds: string[];
+  flushedDeletedSongSubmissionIds: string[];
+  flushedMonobank: boolean;
+  flushedOrderCodes: string[];
+  flushedSlices: string[];
+}> {
+  const emptyResult = {
+    flushedAny: false,
+    flushedDonationIds: [],
+    flushedDeletedDonationIds: [],
+    flushedSongSubmissionIds: [],
+    flushedDeletedSongSubmissionIds: [],
+    flushedMonobank: false,
+    flushedOrderCodes: [],
+    flushedSlices: [],
+  };
+  if (!isFirestorePersistenceActive() || !adminToken) return emptyResult;
+
+  const pending = db.pendingFirestoreSync && typeof db.pendingFirestoreSync === 'object'
+    ? db.pendingFirestoreSync
+    : {};
+  const deletedDonSet = new Set(Array.isArray(db.deletedDonationIds) ? db.deletedDonationIds : []);
+  const deletedSongSubSet = new Set(
+    Array.isArray(db.deletedSongSubmissionIds) ? db.deletedSongSubmissionIds : []
+  );
+
+  const pendingDonIds = Array.isArray(pending.donationIds) ? [...pending.donationIds] : [];
+  const pendingDeletedDonIds = Array.isArray(pending.deletedDonationIds)
+    ? [...pending.deletedDonationIds]
+    : [];
+  const pendingSongSubIds = Array.isArray(pending.songSubmissionIds)
+    ? [...pending.songSubmissionIds]
+    : [];
+  const pendingDeletedSongSubIds = Array.isArray(pending.deletedSongSubmissionIds)
+    ? [...pending.deletedSongSubmissionIds]
+    : [];
+  const pendingOrderCodes = Array.isArray(pending.orderCodes) ? [...pending.orderCodes] : [];
+  const pendingSlices = Array.isArray(pending.slices) ? [...pending.slices] : [];
+
+  const donTargetIds = new Set<string>(pendingDonIds);
   for (const d of (db.donations || []).slice(0, 50)) {
-    tasks.push(syncDonationToFirestore(d, adminToken));
+    if (d?.id) donTargetIds.add(d.id);
   }
-  for (const o of (db.orders || []).slice(0, 50)) {
-    if (!o.payment || o.payment.status === 'paid') {
-      tasks.push(syncOrderToFirestore(o, o.guestUid, adminToken));
+  const donationById = new Map((db.donations || []).map((d) => [d.id, d]));
+
+  const flushedDonationIds: string[] = [];
+  for (const donId of donTargetIds) {
+    if (deletedDonSet.has(donId)) {
+      if (pendingDonIds.includes(donId)) flushedDonationIds.push(donId);
+      continue;
+    }
+    const d = donationById.get(donId);
+    if (!d) {
+      if (pendingDonIds.includes(donId)) flushedDonationIds.push(donId);
+      continue;
+    }
+    const ok = await syncDonationToFirestore(d, adminToken).catch(() => false);
+    if (ok && pendingDonIds.includes(donId)) {
+      flushedDonationIds.push(donId);
     }
   }
-  await Promise.allSettled(tasks);
+
+  const flushedDeletedDonationIds: string[] = [];
+  for (const donId of pendingDeletedDonIds) {
+    const ok = await deleteDonationInFirestore(donId, adminToken).catch(() => false);
+    if (ok) flushedDeletedDonationIds.push(donId);
+  }
+
+  const subById = new Map((db.songSubmissions || []).map((s) => [s.id, s]));
+  const flushedSongSubmissionIds: string[] = [];
+  for (const subId of pendingSongSubIds) {
+    if (deletedSongSubSet.has(subId)) {
+      flushedSongSubmissionIds.push(subId);
+      continue;
+    }
+    const sub = subById.get(subId);
+    if (!sub) {
+      flushedSongSubmissionIds.push(subId);
+      continue;
+    }
+    const ok = await syncSongSubmissionToFirestore(sub, adminToken, { isAdmin: true }).catch(() => false);
+    if (ok) flushedSongSubmissionIds.push(subId);
+  }
+
+  const flushedDeletedSongSubmissionIds: string[] = [];
+  for (const subId of pendingDeletedSongSubIds) {
+    const ok = await deleteSongSubmissionInFirestore(subId, adminToken).catch(() => false);
+    if (ok) flushedDeletedSongSubmissionIds.push(subId);
+  }
+
+  const orderTargetCodes = new Set<string>(pendingOrderCodes);
+  for (const o of (db.orders || []).slice(0, 50)) {
+    if (o?.orderCode && (!o.payment || o.payment.status === 'paid')) {
+      orderTargetCodes.add(o.orderCode);
+    }
+  }
+  const orderByCode = new Map((db.orders || []).map((o) => [o.orderCode, o]));
+  const flushedOrderCodes: string[] = [];
+  for (const code of orderTargetCodes) {
+    const o = orderByCode.get(code);
+    if (!o) {
+      if (pendingOrderCodes.includes(code)) flushedOrderCodes.push(code);
+      continue;
+    }
+    const ok = await syncOrderToFirestore(o, o.guestUid, adminToken).catch(() => false);
+    if (ok && pendingOrderCodes.includes(code)) {
+      flushedOrderCodes.push(code);
+    }
+  }
+
+  let flushedMonobank = false;
+  if (pending.monobankDirty) {
+    flushedMonobank = await syncAdminMonobankStateToFirestore(db, adminToken).catch(() => false);
+  }
+
+  let flushedSlices: string[] = [];
+  if (pendingSlices.length > 0) {
+    const ok = await syncDatabaseToFirestore(db, adminToken, '', pendingSlices).catch(() => false);
+    if (ok) {
+      flushedSlices = pendingSlices;
+    }
+  }
+
+  const flushedAny =
+    flushedDonationIds.length > 0 ||
+    flushedDeletedDonationIds.length > 0 ||
+    flushedSongSubmissionIds.length > 0 ||
+    flushedDeletedSongSubmissionIds.length > 0 ||
+    flushedOrderCodes.length > 0 ||
+    flushedMonobank ||
+    flushedSlices.length > 0;
+
+  return {
+    flushedAny,
+    flushedDonationIds,
+    flushedDeletedDonationIds,
+    flushedSongSubmissionIds,
+    flushedDeletedSongSubmissionIds,
+    flushedMonobank,
+    flushedOrderCodes,
+    flushedSlices,
+  };
 }
 
 // ============================================================================
@@ -3511,6 +4296,106 @@ export async function hydrateUserProseSubmissionsFromFirestore(
   return hydrateAdminProseSubmissionsFromFirestore(db, idToken);
 }
 
+export async function syncSongSubmissionToFirestore(
+  sub: SongSubmissionRecord,
+  token: string,
+  options?: { isAdmin?: boolean }
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !token) return false;
+  const id = sanitizeId(sub?.id);
+  if (!id) return false;
+
+  const existing = await fetchFsGet(`songSubmissions/${id}`, token);
+  if (existing.status !== 200 && existing.status !== 404) return false;
+  const existingCreatedAt = existing.doc?.fields?.createdAt;
+  const existingAuthorUid = existing.doc ? sanitizeId(fromFsDocument(existing.doc).data.authorUid) : '';
+
+  const fieldsObj = songSubmissionToFsObj(sub, {
+    isAdmin: options?.isAdmin,
+    existingAuthorUid: existingAuthorUid || undefined,
+  });
+  if (!fieldsObj) return false;
+
+  const res = await commitWritesDetailed(
+    [
+      buildUpdateWithServerUpdatedAt(
+        `${urls.docRoot}/songSubmissions/${id}`,
+        fieldsObj,
+        existingCreatedAt
+          ? { timestampCreatedAtField: existingCreatedAt }
+          : { transformCreatedAt: true }
+      ),
+    ],
+    token
+  );
+  return res.ok;
+}
+
+export async function deleteSongSubmissionInFirestore(subId: string, token: string): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return true;
+  const urls = getBaseUrls();
+  if (!urls || !token) return false;
+  const id = sanitizeId(subId);
+  if (!id) return false;
+  const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/songSubmissions/${id}` }], token);
+  return res.ok;
+}
+
+export async function hydrateAdminSongSubmissionsFromFirestore(
+  db: SiteDatabase,
+  adminToken: string
+): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken(adminToken);
+  if (!auth) return false;
+  const res = await fetchFsList('songSubmissions', auth.token);
+  if (!res.ok) return false;
+  if (!Array.isArray(db.songSubmissions)) db.songSubmissions = [];
+
+  const deletedSet = new Set(Array.isArray(db.deletedSongSubmissionIds) ? db.deletedSongSubmissionIds : []);
+  const dirtySubIds = new Set(
+    Array.isArray(db.pendingFirestoreSync?.songSubmissionIds)
+      ? db.pendingFirestoreSync.songSubmissionIds
+      : []
+  );
+
+  let changed = false;
+  if (deletedSet.size > 0) {
+    const beforeLen = db.songSubmissions.length;
+    db.songSubmissions = db.songSubmissions.filter((s) => s && !deletedSet.has(s.id));
+    if (db.songSubmissions.length !== beforeLen) changed = true;
+  }
+
+  const byId = new Map(db.songSubmissions.map((s) => [s.id, s]));
+  for (const doc of res.docs) {
+    const parsed = songSubmissionFromFsDoc(doc);
+    if (!parsed || deletedSet.has(parsed.id)) continue;
+    const existing = byId.get(parsed.id);
+    if (!existing) {
+      db.songSubmissions.push(parsed);
+      byId.set(parsed.id, parsed);
+      changed = true;
+      continue;
+    }
+    if (dirtySubIds.has(parsed.id)) continue;
+    if (parseIsoTimestampMs(parsed.updatedAt) > parseIsoTimestampMs(existing.updatedAt)) {
+      Object.assign(existing, parsed);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export async function hydrateUserSongSubmissionsFromFirestore(
+  db: SiteDatabase,
+  _fbUid: string,
+  idToken: string
+): Promise<boolean> {
+  return hydrateAdminSongSubmissionsFromFirestore(db, idToken);
+}
+
 export async function syncSiteFeedbackToFirestore(record: any, token: string): Promise<boolean> {
   if (!isFirestorePersistenceActive()) return true;
   const urls = getBaseUrls();
@@ -3689,6 +4574,7 @@ export async function purgeActivityCollectionsInFirestore(
       'weeklyHighlights',
       'poemSubmissions',
       'proseSubmissions',
+      'songSubmissions',
       'users',
       'publicProfiles',
     ],

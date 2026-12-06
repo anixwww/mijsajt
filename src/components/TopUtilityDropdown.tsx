@@ -281,7 +281,6 @@ export function TopUtilityDropdown({
     isInIframe: isPWAInIframe,
     install: installPWA,
   } = usePWAInstall();
-  const updateAvailable = usePwaUpdateStore((s) => s.updateAvailable);
   const isUpdatingApp = usePwaUpdateStore((s) => s.isUpdating);
   const forceUpdateApp = usePwaUpdateStore((s) => s.forceUpdateApp);
 
@@ -1121,18 +1120,14 @@ export function TopUtilityDropdown({
             aria-expanded={menuOpen}
             aria-label={menuOpen ? 'Закрити меню налаштувань' : 'Відкрити меню налаштувань'}
             title={
-              updateAvailable
-                ? 'Налаштування · Доступне оновлення додатку'
-                : unreadFeedbackRepliesCount > 0
-                  ? 'Налаштування · Є відповідь автора на ваш відгук'
-                  : 'Налаштування, сповіщення та відгук'
+              unreadFeedbackRepliesCount > 0
+                ? 'Налаштування · Є відповідь автора на ваш відгук'
+                : 'Налаштування, сповіщення та відгук'
             }
             className={`relative touch-surface inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl transition-colors duration-150 shrink-0 cursor-pointer ${
               menuOpen
                 ? 'bg-ink/[0.08] dark:bg-white/12 text-ink dark:text-cream'
-                : updateAvailable
-                  ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
-                  : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/10'
+                : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/10'
             }`}
           >
             {menuOpen ? (
@@ -1140,14 +1135,11 @@ export function TopUtilityDropdown({
             ) : (
               <Menu className="w-[18px] h-[18px]" strokeWidth={1.9} />
             )}
-            {(unreadFeedbackRepliesCount > 0 || updateAvailable) && !menuOpen && (
+            {unreadFeedbackRepliesCount > 0 && !menuOpen && (
               <span
                 aria-hidden="true"
                 className="absolute top-1.5 right-1.5 flex h-2 w-2"
               >
-                {updateAvailable && (
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                )}
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500 ring-[1.5px] ring-paper dark:ring-night" />
               </span>
             )}
@@ -1905,47 +1897,21 @@ export function TopUtilityDropdown({
                   role="menuitem"
                   disabled={isUpdatingApp}
                   onClick={handleForceUpdateFromMenu}
-                  className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl transition-all cursor-pointer text-left disabled:opacity-70 ${
-                    updateAvailable
-                      ? 'bg-emerald-500/12 dark:bg-emerald-500/15 ring-1 ring-emerald-500/40 hover:bg-emerald-500/18 dark:hover:bg-emerald-500/22 shadow-[0_0_18px_-6px_rgba(16,185,129,0.45)]'
-                      : 'hover:bg-paper-warm dark:hover:bg-night-surface'
-                  }`}
+                  className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl transition-all cursor-pointer text-left disabled:opacity-70 hover:bg-paper-warm dark:hover:bg-night-surface"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                        updateAvailable
-                          ? 'bg-pear-pine-gradient text-white shadow-xs'
-                          : 'bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver'
-                      }`}
-                    >
+                    <span className="w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver">
                       <RefreshCw
                         className={`w-4 h-4 ${isUpdatingApp ? 'animate-spin' : ''}`}
                         strokeWidth={1.9}
                       />
                     </span>
                     <div className="min-w-0">
-                      <p
-                        className={`text-xs font-semibold truncate ${
-                          updateAvailable
-                            ? 'text-emerald-900 dark:text-emerald-200'
-                            : 'text-ink dark:text-cream'
-                        }`}
-                      >
+                      <p className="text-xs font-semibold truncate text-ink dark:text-cream">
                         Оновлення
                       </p>
-                      <p
-                        className={`text-xs truncate ${
-                          updateAvailable
-                            ? 'text-emerald-700 dark:text-emerald-300 font-medium'
-                            : 'text-ink-muted dark:text-parchment'
-                        }`}
-                      >
-                        {isUpdatingApp
-                          ? 'Оновлюємо застосунок...'
-                          : updateAvailable
-                            ? 'Доступна нова версія'
-                            : 'До останньої версії'}
+                      <p className="text-xs truncate text-ink-muted dark:text-parchment">
+                        {isUpdatingApp ? 'Оновлюємо застосунок...' : 'До останньої версії'}
                       </p>
                     </div>
                   </div>

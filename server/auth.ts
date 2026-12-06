@@ -11,6 +11,7 @@ import {
   UPLOADS_DIR,
   bumpCatalogRevision,
   checkRateLimit,
+  clearFlushedPendingFirestoreSync,
   createEndpointRateLimiter,
   ensureDataDirectories,
   ensureDatabase,
@@ -27,6 +28,7 @@ import {
   anonymizeUserPaymentRecordsSqlite,
   getSqliteSecret,
   setSqliteSecret,
+  wasSqliteRestoredFromGcs,
   type DbSliceKey,
 } from './sqliteStore.ts';
 import {
@@ -42,6 +44,7 @@ import { getOrCreateUser } from '../src/db/users.ts';
 import {
   cloudSyncState,
   deleteGuestAccountFromFirestore,
+  hydrateAdditiveMissingStateFromFirestore,
   hydrateAdminSecretsFromFirestore,
   hydrateCommunityStateFromFirestore,
   hydrateGuestLikesFromFirestore,
@@ -323,7 +326,22 @@ export function recordVerifiedAdminToken(token: string, claims: VerifiedFirebase
     cachedAdminSession = { token, uid: claims.uid, expiresAtMs: expMs };
     if (!isPostgresActiveRuntime()) {
       try {
-        void syncPendingDonationsAndOrdersToFirestore(ensureDatabase(), token);
+        const db = ensureDatabase();
+        void syncPendingDonationsAndOrdersToFirestore(db, token)
+          .then((res) => {
+            if (res.flushedAny) {
+              clearFlushedPendingFirestoreSync(db, {
+                slices: res.flushedSlices,
+                donationIds: res.flushedDonationIds,
+                deletedDonationIds: res.flushedDeletedDonationIds,
+                songSubmissionIds: res.flushedSongSubmissionIds,
+                deletedSongSubmissionIds: res.flushedDeletedSongSubmissionIds,
+                monobankDirty: res.flushedMonobank,
+                orderCodes: res.flushedOrderCodes,
+              });
+            }
+          })
+          .catch(() => {});
       } catch {
         // Non-fatal if DB is not initialized yet
       }
@@ -741,6 +759,21 @@ export async function ensureAllPublicStateHydrated(db: SiteDatabase): Promise<bo
   }
 
   if (!shouldHydrateCatalogFromFirestore(db)) {
+    if (!wasSqliteRestoredFromGcs() && !cloudSyncState.publicHydrated) {
+      const added = await hydrateAdditiveMissingStateFromFirestore(db);
+      const songLikesReconciled = added ? reconcileSongLikesFromAccounts(db) : false;
+      const weeklyRollover = ensureWeeklyWinnersUpToDate(db);
+      if (added || songLikesReconciled || weeklyRollover.changed) {
+        bumpCatalogRevision();
+        saveDatabase(db, {
+          bumpCatalogRevision: false,
+          flushDelayMs: 300,
+          slices: ['meta', 'poems', 'prose', 'songs', 'community'],
+        });
+        return true;
+      }
+      return false;
+    }
     markCatalogAuthoritativeFromSqlite();
     const weeklyRollover = ensureWeeklyWinnersUpToDate(db);
     if (weeklyRollover.changed) {

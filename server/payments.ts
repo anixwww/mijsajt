@@ -26,7 +26,9 @@ import {
   PROSE_PDF_DIR,
   bumpCatalogRevision,
   checkRateLimit,
+  clearFlushedPendingFirestoreSync,
   createEndpointRateLimiter,
+  enqueuePendingFirestoreSync,
   ensureDataDirectories,
   ensureDatabase,
   getClientIpHash,
@@ -56,6 +58,7 @@ import {
   hydrateSingleAuthorizedProse,
   isFirestorePersistenceActive,
   loadPrivateMediaAssetFromFirestore,
+  syncAdminMonobankStateToFirestore,
   syncDonationToFirestore,
   syncGuestAccountToFirestore,
   syncOrderToFirestore,
@@ -2101,6 +2104,63 @@ const loadStoreJarIntent = (intentId: string): MonobankStoreJarIntent | undefine
 
 type OptionalGuestAuthResult = Awaited<ReturnType<typeof tryAuthenticateOptionalGuest>>;
 
+function enqueuePaymentSyncIfNeeded(
+  db: SiteDatabase,
+  patch: Parameters<typeof enqueuePendingFirestoreSync>[1],
+  options?: { persistMeta?: boolean }
+): void {
+  if (isPostgresActiveRuntime() || !isFirestorePersistenceActive()) return;
+  enqueuePendingFirestoreSync(db, patch, { persistMeta: options?.persistMeta ?? false });
+}
+
+async function persistAndSyncDonationRecord(
+  db: SiteDatabase,
+  donation: DonorRecord,
+  tokenOverride?: string
+): Promise<boolean> {
+  if (isPostgresActiveRuntime() || !isFirestorePersistenceActive()) return true;
+  const syncToken = tokenOverride || getCachedAdminToken()?.token || '';
+  const ok = await syncDonationToFirestore(donation, syncToken).catch(() => false);
+  if (ok) {
+    clearFlushedPendingFirestoreSync(db, { donationIds: [donation.id] });
+    return true;
+  }
+  enqueuePendingFirestoreSync(db, { donationIds: [donation.id] });
+  return false;
+}
+
+async function persistAndSyncMonobankState(
+  db: SiteDatabase,
+  tokenOverride?: string
+): Promise<boolean> {
+  if (isPostgresActiveRuntime() || !isFirestorePersistenceActive()) return true;
+  const syncToken = tokenOverride || getCachedAdminToken()?.token || '';
+  const ok = await syncAdminMonobankStateToFirestore(db, syncToken).catch(() => false);
+  if (ok) {
+    clearFlushedPendingFirestoreSync(db, { monobankDirty: true });
+    return true;
+  }
+  enqueuePendingFirestoreSync(db, { monobankDirty: true });
+  return false;
+}
+
+async function persistAndSyncOrderRecord(
+  db: SiteDatabase,
+  orderRecord: OrderRecord,
+  targetUid?: string,
+  tokenOverride?: string
+): Promise<boolean> {
+  if (isPostgresActiveRuntime() || !isFirestorePersistenceActive()) return true;
+  const syncToken = tokenOverride || getCachedAdminToken()?.token || '';
+  const ok = await syncOrderToFirestore(orderRecord, targetUid, syncToken).catch(() => false);
+  if (ok) {
+    clearFlushedPendingFirestoreSync(db, { orderCodes: [orderRecord.orderCode] });
+    return true;
+  }
+  enqueuePendingFirestoreSync(db, { orderCodes: [orderRecord.orderCode] });
+  return false;
+}
+
 async function syncFinalizedOrderToCloud(
   db: SiteDatabase,
   orderRecord: OrderRecord,
@@ -2139,7 +2199,7 @@ async function syncFinalizedOrderToCloud(
       : '');
   const orderTargetUid =
     optionalAuth?.firebaseClaims?.uid || acc?.googleUid || orderRecord.guestUid || undefined;
-  tasks.push(syncOrderToFirestore(orderRecord, orderTargetUid, orderSyncToken));
+  tasks.push(persistAndSyncOrderRecord(db, orderRecord, orderTargetUid, orderSyncToken));
 
   const results = await Promise.all(tasks);
   return results.every(Boolean);
@@ -2545,7 +2605,8 @@ function reconcileMonobankJarLocked(
           createdAt: record.donatedAt,
         });
 
-        pendingCloudWrites.push(syncDonationToFirestore(record, getCachedAdminToken()?.token || ''));
+        enqueuePaymentSyncIfNeeded(db, { donationIds: [record.id] });
+        pendingCloudWrites.push(persistAndSyncDonationRecord(db, record));
       }
     }
   }
@@ -2565,6 +2626,10 @@ function reconcileMonobankJarLocked(
       reconciledAt: nowIso,
       updatedAt: nowIso,
     };
+    enqueuePaymentSyncIfNeeded(db, {
+      monobankDirty: true,
+      ...(dirtyOrders.length > 0 ? { orderCodes: dirtyOrders } : {}),
+    });
     const hasCommunityChanges = finalizedCount > 0 || creditedDonationsCount > 0;
     saveDatabase(db, {
       flushDelayMs: hasCommunityChanges ? 0 : 2500,
@@ -2572,6 +2637,7 @@ function reconcileMonobankJarLocked(
       slices: hasCommunityChanges ? ['meta', 'community'] : ['meta'],
       ...(dirtyOrders.length > 0 ? { ordersDirty: dirtyOrders } : {}),
     });
+    pendingCloudWrites.push(persistAndSyncMonobankState(db));
   }
 
   return {
@@ -2899,7 +2965,8 @@ function processPersonalStatementItemsLocked(
         createdAt: record.donatedAt,
       });
 
-      pendingCloudWrites.push(syncDonationToFirestore(record, getCachedAdminToken()?.token || ''));
+      enqueuePaymentSyncIfNeeded(db, { donationIds: [record.id] });
+      pendingCloudWrites.push(persistAndSyncDonationRecord(db, record));
     }
 
     processedSet.add(txId);
@@ -2926,12 +2993,21 @@ function processPersonalStatementItemsLocked(
         updatedAt: nowIso,
       };
     }
+    if (processedChanged || watermarkUpdated || dirtyOrders.length > 0) {
+      enqueuePaymentSyncIfNeeded(db, {
+        ...(processedChanged || watermarkUpdated ? { monobankDirty: true } : {}),
+        ...(dirtyOrders.length > 0 ? { orderCodes: dirtyOrders } : {}),
+      });
+    }
     saveDatabase(db, {
       flushDelayMs: hasCommunityChanges ? 0 : 2500,
       bumpCatalogRevision: hasCommunityChanges,
       slices: hasCommunityChanges ? ['meta', 'community'] : ['meta'],
       ...(dirtyOrders.length > 0 ? { ordersDirty: dirtyOrders } : {}),
     });
+    if (processedChanged || watermarkUpdated) {
+      pendingCloudWrites.push(persistAndSyncMonobankState(db));
+    }
   }
 
   return {
@@ -3344,10 +3420,9 @@ export function registerPaymentRoutes(app: express.Express): void {
           ? db.donations.find((d) => d.id === intent.donationId)
           : undefined;
         if (existingDonation && maybeUpgradeAnonymousDonation(existingDonation)) {
-          saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
-          if (syncToken) {
-            void syncDonationToFirestore(existingDonation, syncToken);
-          }
+          enqueuePaymentSyncIfNeeded(db, { donationIds: [existingDonation.id] });
+          saveDatabase(db, { flushDelayMs: 0, slices: ['community', 'meta'] });
+          void persistAndSyncDonationRecord(db, existingDonation, syncToken || undefined);
         }
         return {
           httpStatus: 200,
@@ -3407,10 +3482,9 @@ export function registerPaymentRoutes(app: express.Express): void {
           ? db.donations.find((d) => d.id === reloadedIntent.donationId)
           : undefined;
         if (existingDonation && maybeUpgradeAnonymousDonation(existingDonation)) {
-          saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
-          if (syncToken) {
-            void syncDonationToFirestore(existingDonation, syncToken);
-          }
+          enqueuePaymentSyncIfNeeded(db, { donationIds: [existingDonation.id] });
+          saveDatabase(db, { flushDelayMs: 0, slices: ['community', 'meta'] });
+          void persistAndSyncDonationRecord(db, existingDonation, syncToken || undefined);
         }
         return {
           httpStatus: 200,
@@ -3438,7 +3512,9 @@ export function registerPaymentRoutes(app: express.Express): void {
           updatedAt: nowIso,
         };
         lowerPendingJarBaselinesForWithdrawal(snap.jarId, snap.amountKopecks);
+        enqueuePaymentSyncIfNeeded(db, { monobankDirty: true });
         saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['meta'] });
+        void persistAndSyncMonobankState(db, syncToken || undefined);
         return {
           httpStatus: 200,
           body: {
@@ -3484,6 +3560,10 @@ export function registerPaymentRoutes(app: express.Express): void {
         persistDonationJarIntent(intent);
 
         db.donations.unshift(record);
+        enqueuePaymentSyncIfNeeded(db, {
+          donationIds: [record.id],
+          monobankDirty: true,
+        });
         saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'community'] });
 
         const chatDonorLabel = record.isAnonymous ? 'Добродій' : record.displayName || 'Добродій';
@@ -3494,9 +3574,8 @@ export function registerPaymentRoutes(app: express.Express): void {
           createdAt: record.donatedAt,
         });
 
-        if (syncToken) {
-          void syncDonationToFirestore(record, syncToken);
-        }
+        void persistAndSyncDonationRecord(db, record, syncToken || undefined);
+        void persistAndSyncMonobankState(db, syncToken || undefined);
 
         return {
           httpStatus: 200,
@@ -3524,10 +3603,9 @@ export function registerPaymentRoutes(app: express.Express): void {
           intent.creditedAmountUah = recentUnlinkedDonation.amountUah;
           intent.donationId = recentUnlinkedDonation.id;
           persistDonationJarIntent(intent);
-          saveDatabase(db, { flushDelayMs: 0, slices: ['community'] });
-          if (syncToken) {
-            void syncDonationToFirestore(recentUnlinkedDonation, syncToken);
-          }
+          enqueuePaymentSyncIfNeeded(db, { donationIds: [recentUnlinkedDonation.id] });
+          saveDatabase(db, { flushDelayMs: 0, slices: ['community', 'meta'] });
+          void persistAndSyncDonationRecord(db, recentUnlinkedDonation, syncToken || undefined);
           return {
             httpStatus: 200,
             body: {
@@ -3839,7 +3917,9 @@ export function registerPaymentRoutes(app: express.Express): void {
           updatedAt: nowIso,
         };
         lowerPendingJarBaselinesForWithdrawal(snap.jarId, snap.amountKopecks);
+        enqueuePaymentSyncIfNeeded(db, { monobankDirty: true });
         saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['meta'] });
+        void persistAndSyncMonobankState(db);
         return {
           httpStatus: 200,
           body: {
@@ -3882,6 +3962,10 @@ export function registerPaymentRoutes(app: express.Express): void {
         intent.finalizedOrderCode = orderCode;
         persistProseJarIntent(intent);
 
+        enqueuePaymentSyncIfNeeded(db, {
+          monobankDirty: true,
+          orderCodes: [orderRecord.orderCode],
+        });
         saveDatabase(db, {
           flushDelayMs: 0,
           slices: ['meta', 'community'],
@@ -3912,11 +3996,13 @@ export function registerPaymentRoutes(app: express.Express): void {
           (optionalAuth?.firebaseClaims && optionalAuth.firebaseIdToken
             ? optionalAuth.firebaseIdToken
             : '');
-        void syncOrderToFirestore(
+        void persistAndSyncOrderRecord(
+          db,
           orderRecord,
           optionalAuth?.firebaseClaims?.uid || orderRecord.guestUid || undefined,
           orderSyncToken
         );
+        void persistAndSyncMonobankState(db);
 
         return {
           httpStatus: 200,
@@ -4027,12 +4113,18 @@ export function registerPaymentRoutes(app: express.Express): void {
               intent.status = 'paid';
               intent.finalizedOrderCode = orderCode;
               persistProseJarIntent(intent);
+              enqueuePaymentSyncIfNeeded(db, {
+                monobankDirty: true,
+                orderCodes: [orderRecord.orderCode],
+              });
               saveDatabase(db, {
                 flushDelayMs: 0,
                 slices: ['meta', 'community'],
                 ordersDirty: [orderRecord.orderCode],
               });
               dispatchReceiptAsync(db, req, orderRecord, intent.buyerName, intent.buyerEmail);
+              void persistAndSyncOrderRecord(db, orderRecord, orderRecord.guestUid || undefined);
+              void persistAndSyncMonobankState(db);
               return {
                 cancelled: false,
                 ...buildPaidProseResponse(work, orderCode, unlockedAccess),
@@ -4363,7 +4455,9 @@ export function registerPaymentRoutes(app: express.Express): void {
           updatedAt: nowIso,
         };
         lowerPendingJarBaselinesForWithdrawal(snap.jarId, snap.amountKopecks);
+        enqueuePaymentSyncIfNeeded(db, { monobankDirty: true });
         saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['meta'] });
+        void persistAndSyncMonobankState(db);
         return {
           httpStatus: 200,
           body: {
@@ -4415,6 +4509,10 @@ export function registerPaymentRoutes(app: express.Express): void {
         intent.finalizedOrderCode = orderRecord.orderCode;
         persistStoreJarIntent(intent);
 
+        enqueuePaymentSyncIfNeeded(db, {
+          monobankDirty: true,
+          orderCodes: [orderRecord.orderCode],
+        });
         saveDatabase(db, {
           flushDelayMs: 0,
           slices: ['meta', 'community'],
@@ -4445,11 +4543,13 @@ export function registerPaymentRoutes(app: express.Express): void {
           (optionalAuth?.firebaseClaims && optionalAuth.firebaseIdToken
             ? optionalAuth.firebaseIdToken
             : '');
-        void syncOrderToFirestore(
+        void persistAndSyncOrderRecord(
+          db,
           orderRecord,
           orderRecord.guestUid || optionalAuth?.firebaseClaims?.uid || '',
           orderSyncToken
         );
+        void persistAndSyncMonobankState(db);
 
         return {
           httpStatus: 200,
@@ -4552,12 +4652,18 @@ export function registerPaymentRoutes(app: express.Express): void {
               intent.status = 'paid';
               intent.finalizedOrderCode = orderRecord.orderCode;
               persistStoreJarIntent(intent);
+              enqueuePaymentSyncIfNeeded(db, {
+                monobankDirty: true,
+                orderCodes: [orderRecord.orderCode],
+              });
               saveDatabase(db, {
                 flushDelayMs: 0,
                 slices: ['meta', 'community'],
                 ordersDirty: [orderRecord.orderCode],
               });
               dispatchReceiptAsync(db, req, orderRecord, intent.buyerName, intent.buyerEmail);
+              void persistAndSyncOrderRecord(db, orderRecord, orderRecord.guestUid || '');
+              void persistAndSyncMonobankState(db);
               return {
                 cancelled: false,
                 ...buildPaidOrderResponse(orderRecord, unlockedItems),
@@ -5005,7 +5111,8 @@ export function registerPaymentRoutes(app: express.Express): void {
             },
             optionalAuth.firebaseIdToken
           );
-          void syncOrderToFirestore(
+          void persistAndSyncOrderRecord(
+            db,
             orderRecord,
             optionalAuth.firebaseClaims.uid,
             optionalAuth.firebaseIdToken
@@ -5478,7 +5585,8 @@ export function registerPaymentRoutes(app: express.Express): void {
             },
             optionalAuth.firebaseIdToken
           );
-          void syncOrderToFirestore(
+          void persistAndSyncOrderRecord(
+            db,
             orderRecord,
             optionalAuth.firebaseClaims.uid,
             optionalAuth.firebaseIdToken
@@ -5591,7 +5699,7 @@ export function registerPaymentRoutes(app: express.Express): void {
             });
             pendingProse.finalizedOrderCode = orderCode;
             dispatchReceiptAsync(db, req, orderRecord, pendingProse.buyerName, pendingProse.buyerEmail);
-            void syncOrderToFirestore(orderRecord, orderRecord.guestUid || '', getCachedAdminToken()?.token || '');
+            void persistAndSyncOrderRecord(db, orderRecord, orderRecord.guestUid || '');
           }
         } else if (pendingProse.status === 'failure' || pendingProse.status === 'expired' || pendingProse.status === 'reversed') {
           const db = ensureDatabase();
@@ -5630,7 +5738,7 @@ export function registerPaymentRoutes(app: express.Express): void {
           const { orderRecord } = finalizePendingStoreOrder(db, pendingStore);
           pendingStore.finalizedOrderCode = orderRecord.orderCode;
           dispatchReceiptAsync(db, req, orderRecord, pendingStore.buyerName, pendingStore.buyerEmail);
-          void syncOrderToFirestore(orderRecord, orderRecord.guestUid || '', getCachedAdminToken()?.token || '');
+          void persistAndSyncOrderRecord(db, orderRecord, orderRecord.guestUid || '');
         } else if (pendingStore.status === 'failure' || pendingStore.status === 'expired' || pendingStore.status === 'reversed') {
           const db = ensureDatabase();
           const existingOrder = db.orders.find((o) => o.orderCode === pendingStore.orderCode);
@@ -5750,11 +5858,12 @@ export function registerPaymentRoutes(app: express.Express): void {
       }
 
       cleanupExpiredMonobankIntents();
-      processPersonalStatementItemsLocked(db, snap, [normalizedItem], {
+      const stmtRes = processPersonalStatementItemsLocked(db, snap, [normalizedItem], {
         req,
         autoFinalizePurchases: true,
         autoCreditDonations: true,
       });
+      await Promise.all(stmtRes.pendingCloudWrites).catch(() => []);
       return { httpStatus: 200, body: { ok: true } };
     });
 

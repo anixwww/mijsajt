@@ -997,7 +997,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
                 title="Попередня"
                 className="w-7 h-7 bg-transparent text-parchment/75 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
               >
-                <SkipBack className="w-3.5 h-3.5" />
+                <SkipBack className="w-[18px] h-[18px]" strokeWidth={1.9} />
               </button>
             )}
 
@@ -1014,9 +1014,9 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
               }`}
             >
               {isPlaying && !needsManualPlay ? (
-                <Pause className="w-3.5 h-3.5 fill-current" />
+                <Pause className="w-[18px] h-[18px] fill-current" strokeWidth={1.9} />
               ) : (
-                <Play className="w-3.5 h-3.5 fill-current" />
+                <Play className="w-[18px] h-[18px] fill-current" strokeWidth={1.9} />
               )}
             </button>
 
@@ -1028,7 +1028,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
                 title="Наступна"
                 className="w-7 h-7 bg-transparent text-parchment/75 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
               >
-                <SkipForward className="w-3.5 h-3.5" />
+                <SkipForward className="w-[18px] h-[18px]" strokeWidth={1.9} />
               </button>
             )}
 
@@ -1051,7 +1051,8 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
                 }`}
               >
                 <Heart
-                  className={`w-3.5 h-3.5 ${activeSong.likedByMe ? 'fill-current' : ''}`}
+                  className={`w-[18px] h-[18px] ${activeSong.likedByMe ? 'fill-current' : ''}`}
+                  strokeWidth={1.9}
                 />
               </button>
             )}
@@ -1073,9 +1074,9 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
                 }`}
               >
                 {isLooping ? (
-                  <Repeat1 className="w-3.5 h-3.5" />
+                  <Repeat1 className="w-[18px] h-[18px]" strokeWidth={1.9} />
                 ) : (
-                  <Repeat className="w-3.5 h-3.5" />
+                  <Repeat className="w-[18px] h-[18px]" strokeWidth={1.9} />
                 )}
               </button>
             )}
@@ -1087,7 +1088,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
               title="Закрити"
               className="w-7 h-7 bg-transparent text-parchment/75 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-[18px] h-[18px]" strokeWidth={1.9} />
             </button>
           </div>
         </div>

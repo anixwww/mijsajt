@@ -176,6 +176,187 @@ export function consumePendingCloudSyncSlices(): CloudSyncSlice[] {
   return result;
 }
 
+export function requeueCloudSyncSlices(slices: readonly CloudSyncSlice[]): void {
+  if (isPostgresActiveRuntime()) return;
+  for (const sk of slices) {
+    if (ALL_CLOUD_SYNC_SLICES.includes(sk)) {
+      pendingCloudSyncSlices.add(sk);
+    }
+  }
+}
+
+export type DeletedEntityKind = 'song' | 'songCollection' | 'donation' | 'songSubmission';
+
+export function recordDeletedEntityId(
+  db: SiteDatabase,
+  kind: DeletedEntityKind,
+  id: string
+): void {
+  const cleanId = typeof id === 'string' ? id.trim() : '';
+  if (!cleanId) return;
+  const field =
+    kind === 'song'
+      ? 'deletedSongIds'
+      : kind === 'songCollection'
+        ? 'deletedSongCollectionIds'
+        : kind === 'donation'
+          ? 'deletedDonationIds'
+          : 'deletedSongSubmissionIds';
+  const prev = Array.isArray(db[field]) ? db[field]! : [];
+  if (prev.includes(cleanId)) {
+    // Move to most recent tail and keep capped at 200
+    db[field] = [...prev.filter((item) => item !== cleanId), cleanId].slice(-200);
+    return;
+  }
+  db[field] = [...prev, cleanId].slice(-200);
+}
+
+function mergeUniqueLimited(existing: unknown, additions: readonly string[] | undefined, limit: number): string[] {
+  const base = Array.isArray(existing)
+    ? existing.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  if (!additions || additions.length === 0) {
+    return base.slice(-limit);
+  }
+  const set = new Set(base);
+  for (const raw of additions) {
+    const clean = typeof raw === 'string' ? raw.trim() : '';
+    if (clean) set.add(clean);
+  }
+  return Array.from(set).slice(-limit);
+}
+
+export function enqueuePendingFirestoreSync(
+  db: SiteDatabase,
+  patch: {
+    slices?: readonly CloudSyncSlice[];
+    donationIds?: readonly string[];
+    deletedDonationIds?: readonly string[];
+    songSubmissionIds?: readonly string[];
+    deletedSongSubmissionIds?: readonly string[];
+    monobankDirty?: boolean;
+    orderCodes?: readonly string[];
+  },
+  options?: { persistMeta?: boolean; flushDelayMs?: number }
+): void {
+  if (isPostgresActiveRuntime()) return;
+  const current = db.pendingFirestoreSync && typeof db.pendingFirestoreSync === 'object'
+    ? db.pendingFirestoreSync
+    : {};
+  const nextSlices = mergeUniqueLimited(current.slices, patch.slices, 32);
+  const nextDonationIds = mergeUniqueLimited(current.donationIds, patch.donationIds, 200);
+  const nextDeletedDonationIds = mergeUniqueLimited(current.deletedDonationIds, patch.deletedDonationIds, 200);
+  const nextSongSubmissionIds = mergeUniqueLimited(current.songSubmissionIds, patch.songSubmissionIds, 200);
+  const nextDeletedSongSubmissionIds = mergeUniqueLimited(
+    current.deletedSongSubmissionIds,
+    patch.deletedSongSubmissionIds,
+    200
+  );
+  const nextOrderCodes = mergeUniqueLimited(current.orderCodes, patch.orderCodes, 200);
+  const nextMonobankDirty = Boolean(current.monobankDirty || patch.monobankDirty);
+
+  const hasAny =
+    nextSlices.length > 0 ||
+    nextDonationIds.length > 0 ||
+    nextDeletedDonationIds.length > 0 ||
+    nextSongSubmissionIds.length > 0 ||
+    nextDeletedSongSubmissionIds.length > 0 ||
+    nextOrderCodes.length > 0 ||
+    nextMonobankDirty;
+
+  if (!hasAny) return;
+
+  db.pendingFirestoreSync = {
+    ...(nextSlices.length > 0 ? { slices: nextSlices } : {}),
+    ...(nextDonationIds.length > 0 ? { donationIds: nextDonationIds } : {}),
+    ...(nextDeletedDonationIds.length > 0 ? { deletedDonationIds: nextDeletedDonationIds } : {}),
+    ...(nextSongSubmissionIds.length > 0 ? { songSubmissionIds: nextSongSubmissionIds } : {}),
+    ...(nextDeletedSongSubmissionIds.length > 0
+      ? { deletedSongSubmissionIds: nextDeletedSongSubmissionIds }
+      : {}),
+    ...(nextOrderCodes.length > 0 ? { orderCodes: nextOrderCodes } : {}),
+    ...(nextMonobankDirty ? { monobankDirty: true } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (options?.persistMeta !== false) {
+    saveDatabase(db, {
+      bumpCatalogRevision: false,
+      flushDelayMs: options?.flushDelayMs ?? 500,
+      slices: ['meta'],
+    });
+  }
+}
+
+export function clearFlushedPendingFirestoreSync(
+  db: SiteDatabase,
+  cleared: {
+    slices?: readonly string[];
+    donationIds?: readonly string[];
+    deletedDonationIds?: readonly string[];
+    songSubmissionIds?: readonly string[];
+    deletedSongSubmissionIds?: readonly string[];
+    monobankDirty?: boolean;
+    orderCodes?: readonly string[];
+  }
+): boolean {
+  const current = db.pendingFirestoreSync;
+  if (!current || typeof current !== 'object') return false;
+
+  const removeSet = (list: unknown, toRemove?: readonly string[]): string[] => {
+    const arr = Array.isArray(list)
+      ? list.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      : [];
+    if (!toRemove || toRemove.length === 0) return arr;
+    const drop = new Set(toRemove);
+    return arr.filter((item) => !drop.has(item));
+  };
+
+  const nextSlices = removeSet(current.slices, cleared.slices);
+  const nextDonationIds = removeSet(current.donationIds, cleared.donationIds);
+  const nextDeletedDonationIds = removeSet(current.deletedDonationIds, cleared.deletedDonationIds);
+  const nextSongSubmissionIds = removeSet(current.songSubmissionIds, cleared.songSubmissionIds);
+  const nextDeletedSongSubmissionIds = removeSet(
+    current.deletedSongSubmissionIds,
+    cleared.deletedSongSubmissionIds
+  );
+  const nextOrderCodes = removeSet(current.orderCodes, cleared.orderCodes);
+  const nextMonobankDirty = cleared.monobankDirty ? false : Boolean(current.monobankDirty);
+
+  const hasRemaining =
+    nextSlices.length > 0 ||
+    nextDonationIds.length > 0 ||
+    nextDeletedDonationIds.length > 0 ||
+    nextSongSubmissionIds.length > 0 ||
+    nextDeletedSongSubmissionIds.length > 0 ||
+    nextOrderCodes.length > 0 ||
+    nextMonobankDirty;
+
+  if (!hasRemaining) {
+    delete db.pendingFirestoreSync;
+  } else {
+    db.pendingFirestoreSync = {
+      ...(nextSlices.length > 0 ? { slices: nextSlices } : {}),
+      ...(nextDonationIds.length > 0 ? { donationIds: nextDonationIds } : {}),
+      ...(nextDeletedDonationIds.length > 0 ? { deletedDonationIds: nextDeletedDonationIds } : {}),
+      ...(nextSongSubmissionIds.length > 0 ? { songSubmissionIds: nextSongSubmissionIds } : {}),
+      ...(nextDeletedSongSubmissionIds.length > 0
+        ? { deletedSongSubmissionIds: nextDeletedSongSubmissionIds }
+        : {}),
+      ...(nextOrderCodes.length > 0 ? { orderCodes: nextOrderCodes } : {}),
+      ...(nextMonobankDirty ? { monobankDirty: true } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  saveDatabase(db, {
+    bumpCatalogRevision: false,
+    flushDelayMs: 500,
+    slices: ['meta'],
+  });
+  return true;
+}
+
 export function getCatalogRevision(): number {
   return catalogRevision;
 }
@@ -364,24 +545,18 @@ async function runSerializedGcsBackup(options: {
   if (dirtyPendingWrite) {
     flushDatabaseSync();
   }
-  if (activeGcsBackupPromise) {
-    await activeGcsBackupPromise.catch(() => false);
-  }
   if (!dirtySinceGcsBackup && options.reason === 'periodic') {
     return true;
   }
   const generationBefore = sqliteFlushGeneration;
-  const backupTask = (async () => {
-    try {
-      const ok = await backupSqliteToGcs(getSqliteDb(), DATA_DIR, options);
+  const backupTask = backupSqliteToGcs(getSqliteDb(), DATA_DIR, options)
+    .then((ok) => {
       if (ok && sqliteFlushGeneration === generationBefore) {
         dirtySinceGcsBackup = false;
       }
       return ok;
-    } catch {
-      return false;
-    }
-  })();
+    })
+    .catch(() => false);
   activeGcsBackupPromise = backupTask;
   try {
     return await backupTask;

@@ -873,11 +873,7 @@ export const ReviewsBlock = memo(function ReviewsBlock({
             style={isTransparent && textColor ? { color: textColor } : undefined}
             className={
               isTransparent
-                ? `bg-transparent border-b transition-colors ${
-                    textColor
-                      ? 'border-current/20 focus-within:border-current/55'
-                      : 'border-black/12 dark:border-white/15 focus-within:border-black/40 dark:focus-within:border-white/40'
-                  }`
+                ? 'bg-transparent transition-colors'
                 : 'rounded-xl bg-paper-warm dark:bg-night-hover focus-within:ring-1 focus-within:ring-pine/30 dark:focus-within:ring-white/25 transition-all'
             }
           >
@@ -902,21 +898,22 @@ export const ReviewsBlock = memo(function ReviewsBlock({
               <button
                 type="submit"
                 disabled={!canSubmit}
+                aria-label={submitLabel}
+                title={submitLabel}
                 style={isTransparent && textColor ? { color: textColor } : undefined}
                 className={
                   isTransparent
-                    ? `inline-flex items-center gap-1.5 px-1 py-1 text-xs font-semibold bg-transparent hover:opacity-75 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0 ${
+                    ? `inline-flex items-center justify-center p-1.5 bg-transparent hover:opacity-75 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0 ${
                         textColor ? '' : 'text-emerald-700 dark:text-emerald-400'
                       }`
-                    : 'inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap shrink-0'
+                    : 'inline-flex items-center justify-center p-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0'
                 }
               >
                 {hasSelectedRating && !hasComment ? (
-                  <Check className="w-3 h-3" strokeWidth={2.2} />
+                  <Check className="w-4 h-4" strokeWidth={2.2} />
                 ) : (
-                  <Send className="w-3 h-3" strokeWidth={1.9} />
+                  <Send className="w-4 h-4" strokeWidth={1.9} />
                 )}
-                <span>{submitLabel}</span>
               </button>
             </div>
           </div>
