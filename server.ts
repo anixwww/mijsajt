@@ -10,6 +10,7 @@ import { ensureWeeklyWinnersUpToDate } from './server/weeklyHighlights.ts';
 import {
   cloudSyncState,
   getServerFirestoreAccessToken,
+  hydrateAnalyticsFromFirestore,
   hydrateAdminDonationsFromFirestore,
   hydrateAdminOrdersFromFirestore,
   hydrateAdminSecretsFromFirestore,
@@ -31,6 +32,7 @@ import {
   registerPostPostgresHydrateHook,
   registerUploadRoutes,
   saveDatabase,
+  syncRuntimeSets,
   shouldHydrateCatalogFromFirestore,
   startPeriodicGcsBackup,
   verifySameOrigin,
@@ -127,6 +129,20 @@ async function startServer() {
     void syncAndRestoreMediaDirectoriesWithGcs(DATA_DIR, { folders: ['uploads'] }).catch((err) => {
       console.error('[GCSBackup] Uploads directory sync failed:', err);
     });
+    void hydrateAnalyticsFromFirestore(initialDb)
+      .then((changed) => {
+        if (changed) {
+          syncRuntimeSets(initialDb);
+          saveDatabase(initialDb, {
+            bumpCatalogRevision: false,
+            flushDelayMs: 300,
+            slices: ['analytics'],
+          });
+        }
+      })
+      .catch((err) => {
+        console.error('Analytics hydration error:', err);
+      });
     const needsInitialCloudHydration = shouldHydrateCatalogFromFirestore(initialDb);
     if (needsInitialCloudHydration || !wasSqliteRestoredFromGcs()) {
       void (async () => {

@@ -29,8 +29,10 @@ import {
   createPersistentRateLimitStore,
 } from './persistentRateLimit.ts';
 import {
+  flushAnalyticsSync,
   flushQueuedFirestoreSync,
   loadMediaAssetFromFirestore,
+  scheduleAnalyticsSync,
 } from './firestoreSync.ts';
 import {
   backupSqliteToGcs,
@@ -657,6 +659,7 @@ export function registerDatabaseShutdownHooks(): void {
     void Promise.race([
       Promise.allSettled([
         flushQueuedFirestoreSync(8500),
+        flushAnalyticsSync(8500),
         shutdownGcsBackup,
       ]),
       new Promise((resolve) => setTimeout(resolve, 4800)),
@@ -710,8 +713,12 @@ export function saveDatabase(
       if (enqueueCloudSync && shouldBumpRevision && sk !== 'analytics') {
         pendingCloudSyncSlices.add(sk);
       }
+      if (enqueueCloudSync && sk === 'analytics') {
+        scheduleAnalyticsSync(db);
+      }
     }
   } else if (!options?.ordersDirty) {
+    if (enqueueCloudSync) scheduleAnalyticsSync(db);
     for (const sk of ALL_DB_SLICES) {
       pendingDirtySlices.add(sk);
     }

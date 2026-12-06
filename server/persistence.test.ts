@@ -41,6 +41,7 @@ import {
   shouldHydrateCatalogFromFirestore,
 } from './db.ts';
 import { INITIAL_DATABASE } from './seedData.ts';
+import { hydrateAnalyticsFromFirestore, syncAnalyticsToFirestore } from './firestoreSync.ts';
 import {
   inspectMissingMediaFiles,
   restoreSqliteFromGcsIfNeeded,
@@ -1177,3 +1178,52 @@ test('non-GCS partial SQLite boot triggers hydrateAdditiveMissingStateFromFirest
 
 
 
+
+test('analytics round-trips through Firestore (chunked) and survives a fresh database', async () => {
+  const prevEnable = process.env.ENABLE_FIRESTORE_IN_TESTS;
+  const prevToken = process.env.FIRESTORE_ACCESS_TOKEN;
+  process.env.ENABLE_FIRESTORE_IN_TESTS = '1';
+  process.env.FIRESTORE_ACCESS_TOKEN = 'server-token';
+  resetFirestoreSyncStateForTest();
+  const store = new Map<string, StoredFsDoc>();
+  setFirestoreSyncFetchForTest(createInMemoryFirestoreFetch(store));
+  try {
+    const source = structuredClone(INITIAL_DATABASE);
+    source.analytics.totalSessions = 7;
+    source.analytics.totalClicks = 3;
+    source.analytics.visitRecords = Array.from({ length: 1700 }, (_, i) => ({
+      id: `v${i}`,
+      ipHash: `ip${i}`,
+      timestamp: '2026-01-01T00:00:00.000Z',
+      dateKey: '2026-01-01',
+      hour: 1,
+      entrySection: 'home',
+      deviceType: 'desktop' as const,
+      browser: 'x',
+      os: 'y',
+      referrerHost: '',
+      isNewVisitor: true,
+    }));
+    assert.strictEqual(await syncAnalyticsToFirestore(source), true);
+    assert.ok([...store.keys()].some((k) => k.endsWith('/analytics/summary')));
+    assert.ok([...store.keys()].some((k) => k.endsWith('/analytics/visits_0002')));
+
+    const fresh = structuredClone(INITIAL_DATABASE);
+    assert.strictEqual(await hydrateAnalyticsFromFirestore(fresh), true);
+    assert.strictEqual(fresh.analytics.totalSessions, 7);
+    assert.strictEqual(fresh.analytics.visitRecords?.length, 1700);
+
+    // Local data that is larger than remote must not be overwritten by a smaller remote copy
+    const bigger = structuredClone(source);
+    bigger.analytics.totalSessions = 50;
+    assert.strictEqual(await hydrateAnalyticsFromFirestore(bigger), false);
+    assert.strictEqual(bigger.analytics.totalSessions, 50);
+  } finally {
+    setFirestoreSyncFetchForTest(null);
+    resetFirestoreSyncStateForTest();
+    if (prevEnable === undefined) delete process.env.ENABLE_FIRESTORE_IN_TESTS;
+    else process.env.ENABLE_FIRESTORE_IN_TESTS = prevEnable;
+    if (prevToken === undefined) delete process.env.FIRESTORE_ACCESS_TOKEN;
+    else process.env.FIRESTORE_ACCESS_TOKEN = prevToken;
+  }
+});

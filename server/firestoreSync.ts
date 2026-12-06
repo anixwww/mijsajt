@@ -1553,6 +1553,152 @@ export async function reconcileDonationsAndSongsAfterRestore(db: SiteDatabase): 
   }
 }
 
+// ---------------------------------------------------------------------------
+// Analytics: stored as `analytics/summary` + `analytics/visits_NNNN` chunks (JSON strings),
+// so every document stays far below Firestore's 1 MiB limit.
+// ---------------------------------------------------------------------------
+const ANALYTICS_VISIT_CHUNK = 800;
+const analyticsDocHashes = new Map<string, string>();
+let analyticsRemoteChunkCount = 0;
+let analyticsSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let analyticsPendingDb: SiteDatabase | null = null;
+let analyticsActiveSync: Promise<boolean> | null = null;
+
+function analyticsDocId(index: number): string {
+  return `visits_${String(index).padStart(4, '0')}`;
+}
+
+function buildAnalyticsDocs(db: SiteDatabase): Map<string, string> {
+  const { visitRecords, ...rest } = db.analytics;
+  const visits = Array.isArray(visitRecords) ? visitRecords : [];
+  const chunkCount = Math.ceil(visits.length / ANALYTICS_VISIT_CHUNK);
+  const docs = new Map<string, string>();
+  docs.set('summary', JSON.stringify({ ...rest, __visitChunks: chunkCount }));
+  for (let i = 0; i < chunkCount; i++) {
+    docs.set(
+      analyticsDocId(i),
+      JSON.stringify(visits.slice(i * ANALYTICS_VISIT_CHUNK, (i + 1) * ANALYTICS_VISIT_CHUNK))
+    );
+  }
+  return docs;
+}
+
+export async function syncAnalyticsToFirestore(db: SiteDatabase): Promise<boolean> {
+  if (!isFirestorePersistenceActive() || !db.analytics) return true;
+  const urls = getBaseUrls();
+  const auth = await resolveServerOnlyAuthToken();
+  if (!urls || !auth) return false;
+  const docs = buildAnalyticsDocs(db);
+  const nowIso = new Date().toISOString();
+  const writes: any[] = [];
+  const nextHashes = new Map<string, string>();
+  for (const [docId, json] of docs) {
+    const hash = crypto.createHash('sha1').update(json).digest('hex');
+    nextHashes.set(docId, hash);
+    if (analyticsDocHashes.get(docId) === hash) continue;
+    writes.push({
+      update: {
+        name: `${urls.docRoot}/analytics/${docId}`,
+        fields: toFsFields({ json, updatedAt: nowIso }),
+      },
+    });
+  }
+  const chunkCount = docs.size - 1;
+  for (let i = chunkCount; i < analyticsRemoteChunkCount; i++) {
+    writes.push({ delete: `${urls.docRoot}/analytics/${analyticsDocId(i)}` });
+  }
+  if (writes.length === 0) return true;
+  const res = await commitWritesDetailed(writes, auth.token);
+  if (!res.ok) return false;
+  analyticsDocHashes.clear();
+  for (const [k, v] of nextHashes) analyticsDocHashes.set(k, v);
+  analyticsRemoteChunkCount = chunkCount;
+  return true;
+}
+
+export function scheduleAnalyticsSync(db: SiteDatabase, delayMs = 15_000): void {
+  if (!isFirestorePersistenceActive()) return;
+  analyticsPendingDb = db;
+  if (analyticsSyncTimer) return;
+  analyticsSyncTimer = setTimeout(() => {
+    analyticsSyncTimer = null;
+    void flushAnalyticsSync(8000);
+  }, delayMs);
+  analyticsSyncTimer.unref();
+}
+
+export async function flushAnalyticsSync(timeoutMs = 8000): Promise<boolean> {
+  if (analyticsSyncTimer) {
+    clearTimeout(analyticsSyncTimer);
+    analyticsSyncTimer = null;
+  }
+  const run = async (): Promise<boolean> => {
+    if (analyticsActiveSync) await analyticsActiveSync.catch(() => false);
+    const target = analyticsPendingDb;
+    if (!target) return true;
+    analyticsPendingDb = null;
+    analyticsActiveSync = syncAnalyticsToFirestore(target).catch(() => false);
+    try {
+      const ok = await analyticsActiveSync;
+      if (!ok) analyticsPendingDb = target;
+      return ok;
+    } finally {
+      analyticsActiveSync = null;
+    }
+  };
+  return Promise.race([
+    run(),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), timeoutMs)),
+  ]);
+}
+
+/** Adopts the Firestore copy when it holds more data than the local one. Returns true if db changed. */
+export async function hydrateAnalyticsFromFirestore(db: SiteDatabase): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken();
+  if (!auth) return false;
+  try {
+    const res = await fetchFsList('analytics', auth.token);
+    if (!res.ok || res.docs.length === 0) {
+      if (res.ok) scheduleAnalyticsSync(db, 5_000);
+      return false;
+    }
+    const raw = new Map<string, string>();
+    for (const doc of res.docs) {
+      const { id, data } = fromFsDocument(doc);
+      if (typeof data.json === 'string') raw.set(id, data.json);
+    }
+    const summaryJson = raw.get('summary');
+    if (!summaryJson) return false;
+    const summary = JSON.parse(summaryJson) as Record<string, any>;
+    const chunkCount = Number(summary.__visitChunks) || 0;
+    const visits: any[] = [];
+    for (let i = 0; i < chunkCount; i++) {
+      const chunkJson = raw.get(analyticsDocId(i));
+      if (!chunkJson) return false; // incomplete remote copy: never adopt partial data
+      visits.push(...(JSON.parse(chunkJson) as any[]));
+    }
+    delete summary.__visitChunks;
+    const score = (a: any, v: number) =>
+      (Number(a?.totalSessions) || 0) + (Number(a?.totalClicks) || 0) + v;
+    const localVisits = Array.isArray(db.analytics?.visitRecords) ? db.analytics.visitRecords.length : 0;
+    analyticsRemoteChunkCount = chunkCount;
+    if (score(summary, visits.length) > score(db.analytics, localVisits)) {
+      db.analytics = { ...db.analytics, ...summary, visitRecords: visits } as SiteDatabase['analytics'];
+      analyticsDocHashes.clear();
+      for (const [id, json] of raw) {
+        analyticsDocHashes.set(id, crypto.createHash('sha1').update(json).digest('hex'));
+      }
+      return true;
+    }
+    scheduleAnalyticsSync(db, 5_000);
+    return false;
+  } catch (err) {
+    logFirestoreError('hydrateAnalyticsFromFirestore', err);
+    return false;
+  }
+}
+
 export async function hydratePublicCatalogFromFirestore(
   db: SiteDatabase,
   serverTokenOverride?: string
