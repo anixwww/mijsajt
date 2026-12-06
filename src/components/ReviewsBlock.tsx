@@ -319,7 +319,7 @@ const ReviewCard = memo(function ReviewCard({
               className={
                 transparent
                   ? `inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-transparent hover:opacity-75 transition-opacity cursor-pointer disabled:opacity-45 ${
-                      textColor ? '' : 'text-emerald-700 dark:text-emerald-400'
+                      textColor ? '' : 'text-pine dark:text-silver'
                     }`
                   : 'btn-editorial-primary px-3 py-1.5 text-xs font-semibold gap-1.5 disabled:opacity-45'
               }
@@ -444,6 +444,14 @@ export const ReviewsBlock = memo(function ReviewsBlock({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleteSubmittingId, setDeleteSubmittingId] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useState<{ text: string; isError?: boolean } | null>(null);
+  const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = commentTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, [comment]);
 
   useEffect(() => {
     setComment('');
@@ -873,49 +881,62 @@ export const ReviewsBlock = memo(function ReviewsBlock({
             style={isTransparent && textColor ? { color: textColor } : undefined}
             className={
               isTransparent
-                ? 'bg-transparent transition-colors'
-                : 'rounded-xl bg-paper-warm dark:bg-night-hover focus-within:ring-1 focus-within:ring-pine/30 dark:focus-within:ring-white/25 transition-all'
+                ? 'flex items-end gap-2 bg-transparent py-1 transition-colors'
+                : 'flex items-end gap-2 rounded-xl bg-paper-warm dark:bg-night-hover px-3 py-2 focus-within:ring-1 focus-within:ring-pine/30 dark:focus-within:ring-white/25 transition-all'
             }
           >
             <textarea
-              rows={2}
+              ref={commentTextareaRef}
+              rows={1}
               maxLength={1500}
               value={comment}
               onChange={(e) => setComment(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (canSubmit) {
+                    e.currentTarget.form?.requestSubmit();
+                  }
+                }
+              }}
               placeholder="Коментар..."
               style={isTransparent && textColor ? { color: textColor } : undefined}
               className={
                 isTransparent
-                  ? `w-full bg-transparent px-0 pt-2 pb-1 text-sm focus:outline-none resize-none ${
+                  ? `min-w-0 flex-1 bg-transparent px-0 py-1.5 text-sm leading-snug focus:outline-none resize-none max-h-36 overflow-y-auto ${
                       textColor
                         ? 'placeholder:text-current/55'
                         : 'text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80]'
                     }`
-                  : 'w-full bg-transparent px-3.5 pt-3 pb-1 text-sm text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80] focus:outline-none resize-none'
+                  : 'min-w-0 flex-1 bg-transparent px-0.5 py-1.5 text-sm leading-snug text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80] focus:outline-none resize-none max-h-36 overflow-y-auto'
               }
             />
-            <div className={`flex items-center justify-end ${isTransparent ? 'pb-2 pt-1' : 'px-2.5 pb-2'}`}>
-              <button
-                type="submit"
-                disabled={!canSubmit}
-                aria-label={submitLabel}
-                title={submitLabel}
-                style={isTransparent && textColor ? { color: textColor } : undefined}
-                className={
-                  isTransparent
-                    ? `inline-flex items-center justify-center p-1.5 bg-transparent hover:opacity-75 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0 ${
-                        textColor ? '' : 'text-emerald-700 dark:text-emerald-400'
-                      }`
-                    : 'inline-flex items-center justify-center p-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0'
-                }
-              >
-                {hasSelectedRating && !hasComment ? (
-                  <Check className="w-4 h-4" strokeWidth={2.2} />
-                ) : (
-                  <Send className="w-4 h-4" strokeWidth={1.9} />
-                )}
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={!canSubmit}
+              aria-label={submitLabel}
+              aria-hidden={isTransparent && !canSubmit && !submitting}
+              tabIndex={isTransparent && !canSubmit && !submitting ? -1 : undefined}
+              title={submitLabel}
+              style={isTransparent && textColor ? { color: textColor } : undefined}
+              className={
+                isTransparent
+                  ? `inline-flex items-center justify-center w-9 h-9 rounded-xl bg-transparent transition-all duration-150 shrink-0 ${
+                      canSubmit || submitting
+                        ? 'opacity-100 scale-100 hover:opacity-80 active:scale-[0.95] cursor-pointer'
+                        : 'opacity-0 scale-90 pointer-events-none'
+                    } ${textColor ? '' : 'text-pine dark:text-silver'}`
+                  : 'inline-flex items-center justify-center w-10 h-9 rounded-xl bg-pine text-paper dark:bg-silver dark:text-night hover:opacity-95 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0'
+              }
+            >
+              {submitting ? (
+                <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.9} />
+              ) : hasSelectedRating && !hasComment ? (
+                <Check className="w-4 h-4" strokeWidth={2.2} />
+              ) : (
+                <Send className="w-4 h-4" strokeWidth={1.9} />
+              )}
+            </button>
           </div>
 
           {statusMessage && (

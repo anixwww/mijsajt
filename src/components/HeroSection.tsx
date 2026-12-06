@@ -25,6 +25,7 @@ import { trackClick } from '../utils/analytics.ts';
 import { triggerHapticFeedback } from '../utils/haptics.ts';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
+import { sanitizeSafeHref } from '../utils/urlRouting.ts';
 import { EditorialImage } from './EditorialImage.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import type { HeroModalKind } from './HeroActionModals.tsx';
@@ -652,19 +653,40 @@ export const HeroSection = memo(function HeroSection({
                 { key: 'monobank', label: resolvedMonobankLabel },
                 { key: 'contact', label: homeActionContactTitle },
               ] as const
-            ).map(({ key, label }) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => handleOpenModal(key)}
-                className={actionRowClass}
-              >
-                <HomeActionIcon kind={key} />
-                <span className="text-[13.5px] sm:text-[14px] font-medium tracking-[-0.005em] dark:tracking-[0.005em] text-pine-night dark:text-cream leading-snug whitespace-nowrap truncate">
-                  {label}
-                </span>
-              </button>
-            ))}
+            ).map(({ key, label }) => {
+              if (key === 'monobank' && monobankJarUrl.trim()) {
+                const safeJar = sanitizeSafeHref(monobankJarUrl, '');
+                const jarHref = /^https?:\/\//i.test(safeJar) ? safeJar : `https://${monobankJarUrl.trim()}`;
+                return (
+                  <a
+                    key={key}
+                    href={jarHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => trackClick('home_action:monobank_direct', 'Головна: Підтримати (пряма банка)', 'action')}
+                    className={actionRowClass}
+                  >
+                    <HomeActionIcon kind={key} />
+                    <span className="text-[13.5px] sm:text-[14px] font-medium tracking-[-0.005em] dark:tracking-[0.005em] text-pine-night dark:text-cream leading-snug whitespace-nowrap truncate">
+                      {label}
+                    </span>
+                  </a>
+                );
+              }
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => handleOpenModal(key)}
+                  className={actionRowClass}
+                >
+                  <HomeActionIcon kind={key} />
+                  <span className="text-[13.5px] sm:text-[14px] font-medium tracking-[-0.005em] dark:tracking-[0.005em] text-pine-night dark:text-cream leading-snug whitespace-nowrap truncate">
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
           </m.div>
         );
 
