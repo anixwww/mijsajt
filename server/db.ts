@@ -590,6 +590,7 @@ if (!isPostgresActiveRuntime()) {
         flushDatabaseSync();
       }
     },
+    isLocalDbEmpty: () => (cachedDb ? isSiteDatabaseEmpty(cachedDb) : false),
     postMerge: () => {
       if (!cachedDb) return;
       const reloaded = loadSiteDatabaseFromSqlite();
@@ -634,7 +635,7 @@ export function registerDatabaseShutdownHooks(): void {
     if (isPostgresActiveRuntime()) {
       void Promise.race([
         inFlightPostgresSavePromise,
-        new Promise((resolve) => setTimeout(resolve, 4800)),
+        new Promise((resolve) => setTimeout(resolve, 9000)),
       ]).finally(() => {
         process.exit(0);
       });
@@ -649,13 +650,13 @@ export function registerDatabaseShutdownHooks(): void {
         await runSerializedGcsBackup({
           reason: 'shutdown',
           maxRetries: 1,
-          timeoutMs: 4200,
+          timeoutMs: 8000,
         });
       }
     })();
     void Promise.race([
       Promise.allSettled([
-        flushQueuedFirestoreSync(4500),
+        flushQueuedFirestoreSync(8500),
         shutdownGcsBackup,
       ]),
       new Promise((resolve) => setTimeout(resolve, 4800)),

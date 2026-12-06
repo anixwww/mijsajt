@@ -1512,6 +1512,47 @@ export async function hydrateAdditiveMissingStateFromFirestore(
   }
 }
 
+/**
+ * After SQLite was restored from the GCS snapshot, the snapshot is the single source of truth.
+ * It can however be older than the last writes of the previous instance (deploy overlap, the
+ * <=60s backup window). Donations and songs are append-mostly, so we add back ONLY records that
+ * Firestore has and the snapshot lacks. Site config, edits and tombstoned deletions are never touched.
+ */
+export async function reconcileDonationsAndSongsAfterRestore(db: SiteDatabase): Promise<boolean> {
+  if (!isFirestorePersistenceActive()) return false;
+  const auth = await resolveServerOnlyAuthToken();
+  const token = auth?.token || null;
+  if (!token) return false;
+  let changed = false;
+  try {
+    const [songsRes, donationsRes] = await Promise.all([
+      fetchAndApplySongsCollectionsFromFirestore(db, token, { additive: true }),
+      fetchFsList('donations', token),
+    ]);
+    if (songsRes.changed) changed = true;
+    if (donationsRes.ok && donationsRes.docs.length > 0) {
+      const deletedDonationSet = new Set(Array.isArray(db.deletedDonationIds) ? db.deletedDonationIds : []);
+      const dirtyDonationSet = new Set(
+        Array.isArray(db.pendingFirestoreSync?.donationIds) ? db.pendingFirestoreSync.donationIds : []
+      );
+      const resetMs = parseIsoTimestampMs(db.activityResetAt);
+      for (const doc of donationsRes.docs) {
+        const { id, data } = fromFsDocument(doc);
+        const donId = sanitizeId(typeof data.id === 'string' && data.id ? data.id : id);
+        if (!donId || (db.donations || []).some((d) => d.id === donId)) continue;
+        if (mergeRemoteDonationRecord(db, donId, data, doc, deletedDonationSet, dirtyDonationSet, resetMs)) {
+          changed = true;
+        }
+      }
+    }
+    if (changed) reconcileSongLikesFromAccounts(db);
+    return changed;
+  } catch (err) {
+    logFirestoreError('reconcileDonationsAndSongsAfterRestore', err);
+    return false;
+  }
+}
+
 export async function hydratePublicCatalogFromFirestore(
   db: SiteDatabase,
   serverTokenOverride?: string

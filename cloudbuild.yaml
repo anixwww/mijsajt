@@ -49,10 +49,27 @@ steps:
       - '--update-env-vars=NODE_ENV=production,SITE_DATA_DIR=/app/data'
       - '--allow-unauthenticated'
 
+  # Sets the SQLite backup bucket only when _GCS_BACKUP_BUCKET is provided,
+  # so an empty value can never wipe a live setting.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id: 'set-backup-bucket'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        if [ -n "${_GCS_BACKUP_BUCKET}" ]; then
+          gcloud run services update ${_SERVICE} --region=${_REGION} \
+            --update-env-vars="GCS_BACKUP_BUCKET=${_GCS_BACKUP_BUCKET},GCS_BACKUP_PREFIX=${_GCS_BACKUP_PREFIX}"
+        else
+          echo "GCS_BACKUP_BUCKET substitution not set; leaving the live value unchanged"
+        fi
+
 substitutions:
   _REGION: europe-central2
   _REPO: web
   _SERVICE: dankiv-writer-site
+  _GCS_BACKUP_BUCKET: ''
+  _GCS_BACKUP_PREFIX: dankiv-prod
 
 options:
   logging: CLOUD_LOGGING_ONLY

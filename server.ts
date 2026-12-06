@@ -16,6 +16,7 @@ import {
   hydrateAdminSongSubmissionsFromFirestore,
   hydrateSongsSliceIfEmptyFromFirestore,
   markCatalogAuthoritativeFromSqlite,
+  reconcileDonationsAndSongsAfterRestore,
   reconcileSongLikesFromAccounts,
   syncAdminTelegramTokenToFirestore,
   syncPendingDonationsAndOrdersToFirestore,
@@ -40,6 +41,8 @@ import {
   setPostgresSecret,
 } from './server/postgresStore.ts';
 import {
+  isGcsBackupConfigured,
+  isProductionRuntime,
   restoreSqliteFromGcsIfNeeded,
   syncAndRestoreMediaDirectoriesWithGcs,
 } from './server/gcsBackup.ts';
@@ -105,6 +108,15 @@ async function startServer() {
       );
       process.exit(1);
     }
+    if (isProductionRuntime() && !isGcsBackupConfigured()) {
+      emitProductionAlert({
+        alertType: 'GCS_BACKUP_NOT_CONFIGURED',
+        severity: 'CRITICAL',
+        message:
+          'GCS_BACKUP_BUCKET is not set: SQLite lives on an ephemeral disk and every deploy starts from Firestore only',
+        context: {},
+      });
+    }
     const initialDb = ensureDatabase();
     startPeriodicGcsBackup();
     await syncAndRestoreMediaDirectoriesWithGcs(DATA_DIR, { folders: ['ebooks', 'prose-pdfs'] }).catch(
@@ -133,6 +145,20 @@ async function startServer() {
     } else {
       markCatalogAuthoritativeFromSqlite();
       resetLikesRuntimeCache({ markHydrated: true });
+      void reconcileDonationsAndSongsAfterRestore(initialDb)
+        .then((changed) => {
+          if (changed) {
+            saveDatabase(initialDb, {
+              bumpCatalogRevision: true,
+              flushDelayMs: 300,
+              slices: ['songs', 'community'],
+            });
+            resetLikesRuntimeCache({ markHydrated: true });
+          }
+        })
+        .catch((err) => {
+          console.error('Post-restore donations/songs reconcile error:', err);
+        });
     }
   }
 

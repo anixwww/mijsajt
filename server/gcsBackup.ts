@@ -119,12 +119,16 @@ const backupHealth: {
   lastConflictMessage: null,
 };
 
+let localDbIsEmptyHook: (() => boolean) | null = null;
+
 export function registerGcsBackupLifecycleHooks(hooks: {
   preBackup?: (() => void) | null;
   postMerge?: (() => void) | null;
+  isLocalDbEmpty?: (() => boolean) | null;
 }): void {
   if (hooks.preBackup !== undefined) preBackupHook = hooks.preBackup;
   if (hooks.postMerge !== undefined) postMergeHook = hooks.postMerge;
+  if (hooks.isLocalDbEmpty !== undefined) localDbIsEmptyHook = hooks.isLocalDbEmpty;
 }
 
 export function isProductionRuntime(): boolean {
@@ -498,6 +502,18 @@ async function performSingleUploadAttempt(
     `.app.db.snap-${process.pid}-${Date.now()}-${attempt}.tmp`
   );
   try {
+    // Never replace an existing remote snapshot with an empty local database
+    // (e.g. fresh disk + failed Firestore hydration): that would destroy the only good copy.
+    if (localDbIsEmptyHook && localDbIsEmptyHook() && knownRemoteGeneration !== '0') {
+      const message = 'Skipped GCS upload: local database is empty but a remote snapshot exists';
+      emitProductionAlert({
+        alertType: 'SQLITE_EMPTY_UPLOAD_BLOCKED',
+        severity: 'CRITICAL',
+        message,
+        context: { bucket: cfg.bucket, objectName: cfg.objectName, reason },
+      });
+      return { ok: false, nonRetryable: true, error: new Error(message), message };
+    }
     if (knownRemoteGeneration === null) {
       const meta = await fetchRemoteObjectGeneration(cfg);
       if (!meta.ok) {
