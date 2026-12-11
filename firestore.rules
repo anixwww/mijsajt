@@ -1,0 +1,1811 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCompositeId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 300 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email is string && (
+          request.auth.token.email.lower() == 'andrijdankiv5@gmail.com' ||
+          request.auth.token.email.lower() == 'andriidankiv.writer@gmail.com'
+        ))
+      );
+    }
+
+    function isSafeHttpUrl(val, maxLen) {
+      return val is string && val.size() >= 10 && val.size() <= maxLen && val.matches('^https?://.+');
+    }
+
+    function isSafeHttpUrlOrEmpty(val, maxLen) {
+      return val is string && val.size() <= maxLen && (val.size() == 0 || val.matches('^https?://.+'));
+    }
+
+    function isSafeMediaUrlOrEmpty(val, maxLen) {
+      return val is string && val.size() <= maxLen && (
+        val.size() == 0 ||
+        val.matches('^https?://.+') ||
+        val.matches('^/(uploads|src/assets)/.+') ||
+        val.matches('^data:image/(png|jpeg|jpg|webp|gif|avif);base64,.+')
+      );
+    }
+
+    function isValidImagePalette(palette) {
+      return palette is map
+        && palette.keys().hasAll(['background', 'text'])
+        && palette.keys().hasOnly(['background', 'secondaryBackground', 'text', 'isDark'])
+        && palette.background is string && palette.background.size() >= 4 && palette.background.size() <= 32
+        && palette.text is string && palette.text.size() >= 4 && palette.text.size() <= 32
+        && (!('secondaryBackground' in palette) || (palette.secondaryBackground is string && palette.secondaryBackground.size() >= 4 && palette.secondaryBackground.size() <= 32))
+        && (!('isDark' in palette) || palette.isDark is bool);
+    }
+
+    function isValidSoundCloudTrackMap(track) {
+      return track is map
+        && track.keys().hasAll(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl'])
+        && track.keys().hasOnly(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl'])
+        && track.id is string && track.id.size() >= 1 && track.id.size() <= 128
+        && track.title is string && track.title.size() >= 1 && track.title.size() <= 200
+        && track.artist is string && track.artist.size() >= 1 && track.artist.size() <= 140
+        && isSafeHttpUrl(track.soundcloudUrl, 500)
+        && isSafeHttpUrl(track.embedTargetUrl, 600)
+        && (!('artworkUrl' in track) || isSafeMediaUrlOrEmpty(track.artworkUrl, 500));
+    }
+
+    function isValidMonthlySelectionTrackMap(track) {
+      return track is map
+        && track.keys().hasAll(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'addedAt'])
+        && track.keys().hasOnly(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'note', 'addedAt'])
+        && track.id is string && track.id.size() >= 1 && track.id.size() <= 128
+        && track.title is string && track.title.size() >= 1 && track.title.size() <= 200
+        && track.artist is string && track.artist.size() >= 1 && track.artist.size() <= 140
+        && isSafeHttpUrl(track.soundcloudUrl, 500)
+        && isSafeHttpUrl(track.embedTargetUrl, 500)
+        && (!('artworkUrl' in track) || isSafeMediaUrlOrEmpty(track.artworkUrl, 500))
+        && (!('note' in track) || (track.note is string && track.note.size() <= 500))
+        && track.addedAt is string && track.addedAt.size() >= 10 && track.addedAt.size() <= 64;
+    }
+
+    function isValidSongTrackMap(track) {
+      return track is map
+        && track.keys().hasAll(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'addedAt'])
+        && track.keys().hasOnly(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'addedAt'])
+        && track.id is string && track.id.size() >= 1 && track.id.size() <= 128
+        && track.title is string && track.title.size() >= 1 && track.title.size() <= 200
+        && track.artist is string && track.artist.size() >= 1 && track.artist.size() <= 140
+        && isSafeHttpUrl(track.soundcloudUrl, 500)
+        && isSafeHttpUrl(track.embedTargetUrl, 600)
+        && (!('artworkUrl' in track) || isSafeMediaUrlOrEmpty(track.artworkUrl, 500))
+        && track.addedAt is string && track.addedAt.size() >= 10 && track.addedAt.size() <= 64;
+    }
+
+    function isValidProseChapterMap(ch) {
+      return ch is map
+        && ch.keys().hasAll(['id', 'title', 'content', 'publishedAt'])
+        && ch.keys().hasOnly(['id', 'title', 'content', 'publishedAt'])
+        && ch.id is string && ch.id.size() >= 1 && ch.id.size() <= 128
+        && ch.title is string && ch.title.size() <= 240
+        && ch.content is string && ch.content.size() <= 400000
+        && ch.publishedAt is string && ch.publishedAt.size() <= 120;
+    }
+
+    function isValidSocialLinkMap(item) {
+      return item is map
+        && item.keys().hasAll(['platform', 'label', 'url', 'enabled'])
+        && item.keys().hasOnly(['platform', 'label', 'url', 'enabled'])
+        && item.platform is string
+        && (item.platform == 'telegram' || item.platform == 'instagram' || item.platform == 'facebook' || item.platform == 'youtube' || item.platform == 'threads' || item.platform == 'x' || item.platform == 'tiktok')
+        && item.label is string && item.label.size() <= 80
+        && isSafeHttpUrlOrEmpty(item.url, 500)
+        && item.enabled is bool;
+    }
+
+    function isValidInterviewMap(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'title', 'outlet', 'dateLabel'])
+        && item.keys().hasOnly(['id', 'title', 'outlet', 'dateLabel', 'content', 'url'])
+        && item.id is string && item.id.size() >= 1 && item.id.size() <= 128
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 240
+        && item.outlet is string && item.outlet.size() <= 160
+        && item.dateLabel is string && item.dateLabel.size() <= 80
+        && (!('content' in item) || (item.content is string && item.content.size() <= 100000))
+        && (!('url' in item) || isSafeHttpUrlOrEmpty(item.url, 1000));
+    }
+
+    function isValidProseTagMap(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'label', 'color'])
+        && item.keys().hasOnly(['id', 'label', 'color'])
+        && item.id is string && item.id.size() >= 1 && item.id.size() <= 128
+        && item.label is string && item.label.size() >= 1 && item.label.size() <= 80
+        && item.color is string && item.color.size() >= 1 && item.color.size() <= 32;
+    }
+
+    function isValidOrderItemMap(item) {
+      return item is map
+        && item.keys().hasAll(['productId', 'orderCode', 'title', 'type', 'purchasedAt'])
+        && item.keys().hasOnly([
+          'productId', 'orderCode', 'title', 'type', 'proseId', 'purchasedAt',
+          'gdocGuestUrl', 'downloadUrl', 'ebookFileName', 'ebookFileSize',
+          'pdfFileName', 'pdfFileSize', 'hasPdf', 'formats', 'progressLabel',
+          'shippingSummary', 'paymentTransactionId'
+        ])
+        && item.productId is string && isValidId(item.productId)
+        && item.orderCode is string && isValidId(item.orderCode)
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 240
+        && item.type is string && (
+          item.type == 'paper_book' || item.type == 'ebook' || item.type == 'wip_gdoc' ||
+          item.type == 'poem_frame' || item.type == 'painting' || item.type == 'prose_access'
+        )
+        && (!('proseId' in item) || (item.proseId is string && isValidId(item.proseId)))
+        && item.purchasedAt is string && item.purchasedAt.size() >= 1 && item.purchasedAt.size() <= 64
+        && (!('gdocGuestUrl' in item) || isSafeHttpUrlOrEmpty(item.gdocGuestUrl, 1000))
+        && (!('downloadUrl' in item) || (item.downloadUrl is string && item.downloadUrl.size() <= 500))
+        && (!('ebookFileName' in item) || (item.ebookFileName is string && item.ebookFileName.size() <= 250))
+        && (!('ebookFileSize' in item) || (item.ebookFileSize is number && item.ebookFileSize >= 0 && item.ebookFileSize <= 200000000))
+        && (!('pdfFileName' in item) || (item.pdfFileName is string && item.pdfFileName.size() <= 250))
+        && (!('pdfFileSize' in item) || (item.pdfFileSize is number && item.pdfFileSize >= 0 && item.pdfFileSize <= 200000000))
+        && (!('hasPdf' in item) || item.hasPdf is bool)
+        && (!('formats' in item) || (item.formats is string && item.formats.size() <= 200))
+        && (!('progressLabel' in item) || (item.progressLabel is string && item.progressLabel.size() <= 200))
+        && (!('shippingSummary' in item) || (item.shippingSummary is string && item.shippingSummary.size() <= 300))
+        && (!('paymentTransactionId' in item) || (item.paymentTransactionId is string && item.paymentTransactionId.size() <= 128));
+    }
+
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'likedPoemIds', 'likedRadioTrackIds',
+          'donorChatText', 'totalTimeSeconds', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254 && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('likedPoemIds' in data) || (data.likedPoemIds is list && data.likedPoemIds.size() <= 500 && (data.likedPoemIds.size() == 0 || isValidId(data.likedPoemIds[0]))))
+        && (!('likedRadioTrackIds' in data) || (data.likedRadioTrackIds is list && data.likedRadioTrackIds.size() <= 500 && (data.likedRadioTrackIds.size() == 0 || isValidId(data.likedRadioTrackIds[0]))))
+        && (!('donorChatText' in data) || (data.donorChatText is string && data.donorChatText.size() <= 120))
+        && (!('totalTimeSeconds' in data) || (data.totalTimeSeconds is number && data.totalTimeSeconds >= 0 && data.totalTimeSeconds <= 100000000))
+        && (!('lastSeenAt' in data) || (data.lastSeenAt is string && data.lastSeenAt.size() <= 64))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'guestUid', 'displayName', 'photoUrl', 'likedPoemIds',
+          'likedRadioTrackIds', 'totalTimeSeconds', 'purchasesCount',
+          'donorChatText', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoUrl' in data) || isSafeMediaUrlOrEmpty(data.photoUrl, 500))
+        && (!('likedPoemIds' in data) || (data.likedPoemIds is list && data.likedPoemIds.size() <= 500 && (data.likedPoemIds.size() == 0 || isValidId(data.likedPoemIds[0]))))
+        && (!('likedRadioTrackIds' in data) || (data.likedRadioTrackIds is list && data.likedRadioTrackIds.size() <= 500 && (data.likedRadioTrackIds.size() == 0 || isValidId(data.likedRadioTrackIds[0]))))
+        && (!('totalTimeSeconds' in data) || (data.totalTimeSeconds is number && data.totalTimeSeconds >= 0 && data.totalTimeSeconds <= 100000000))
+        && (!('purchasesCount' in data) || (data.purchasesCount is number && data.purchasesCount >= 0 && data.purchasesCount <= 10000))
+        && (!('donorChatText' in data) || (data.donorChatText is string && data.donorChatText.size() <= 80))
+        && (!('lastSeenAt' in data) || (data.lastSeenAt is string && data.lastSeenAt.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReview(data, reviewId) {
+      return data.keys().hasAll(['id', 'targetType', 'targetId', 'authorUid', 'authorName', 'rating', 'comment', 'createdAt'])
+        && data.keys().hasOnly(['id', 'targetType', 'targetId', 'authorUid', 'authorName', 'authorPhotoUrl', 'rating', 'comment', 'createdAt'])
+        && data.id is string && data.id == reviewId && isValidId(data.id)
+        && data.targetType is string && (data.targetType == 'poem' || data.targetType == 'prose' || data.targetType == 'product')
+        && data.targetId is string && isValidId(data.targetId)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && (data.rating == null || (data.rating is number && data.rating >= 0.1 && data.rating <= 5))
+        && data.comment is string && data.comment.size() >= 0 && data.comment.size() <= 1500
+        && (data.comment.size() > 0 || (data.rating is number && data.rating >= 0.1 && data.rating <= 5))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWorkVote(data, voteId) {
+      return data.keys().hasAll(['id', 'targetType', 'targetId', 'userId', 'rating', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'targetType', 'targetId', 'userId', 'rating', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == voteId && isValidCompositeId(data.id)
+        && data.targetType is string && (data.targetType == 'poem' || data.targetType == 'prose' || data.targetType == 'product')
+        && data.targetId is string && isValidId(data.targetId)
+        && data.userId is string && isValidId(data.userId)
+        && data.rating is number && data.rating >= 0.1 && data.rating <= 5
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, messageId) {
+      return data.keys().hasAll(['id', 'authorUid', 'authorName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'authorUid', 'authorName', 'authorPhotoUrl', 'isAdmin', 'isSystem', 'systemKind', 'text', 'attachment', 'replyTo', 'editedAt', 'reactions', 'createdAt'])
+        && data.id is string && data.id == messageId && isValidId(data.id)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && (!('isAdmin' in data) || data.isAdmin is bool)
+        && (!('isSystem' in data) || data.isSystem is bool)
+        && (!('systemKind' in data) || (data.systemKind is string && data.systemKind.size() <= 32))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 600
+        && (!('attachment' in data) || (data.attachment is map && data.attachment.keys().hasAll(['type', 'id', 'title'])))
+        && (!('editedAt' in data) || (data.editedAt is string && data.editedAt.size() <= 64))
+        && (!('reactions' in data) || data.reactions is map)
+        && (!('replyTo' in data) || (
+          data.replyTo is map
+          && data.replyTo.keys().hasAll(['id', 'authorUid', 'authorName', 'text'])
+          && data.replyTo.keys().hasOnly(['id', 'authorUid', 'authorName', 'text'])
+          && data.replyTo.id is string && isValidId(data.replyTo.id)
+          && data.replyTo.authorUid is string && isValidId(data.replyTo.authorUid)
+          && data.replyTo.authorName is string && data.replyTo.authorName.size() >= 1 && data.replyTo.authorName.size() <= 80
+          && data.replyTo.text is string && data.replyTo.text.size() >= 1 && data.replyTo.text.size() <= 180
+        ))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIdList(val, maxItems) {
+      return val is list
+        && val.size() <= maxItems
+        && (val.size() == 0 || (val[0] is string && isValidId(val[0])));
+    }
+
+    function isValidDonation(data, donationId) {
+      return data.keys().hasAll(['id', 'displayName', 'amountUah', 'donatedAt', 'createdAt'])
+        && data.keys().hasOnly(['id', 'guestUid', 'displayName', 'photoUrl', 'amountUah', 'note', 'monobankTxId', 'isAnonymous', 'donatedAt', 'createdAt'])
+        && data.id is string && data.id == donationId && isValidId(data.id)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoUrl' in data) || isSafeMediaUrlOrEmpty(data.photoUrl, 500))
+        && data.amountUah is number && data.amountUah >= 1 && data.amountUah <= 10000000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && (!('monobankTxId' in data) || (data.monobankTxId is string && data.monobankTxId.size() <= 128))
+        && (!('isAnonymous' in data) || data.isAnonymous is bool)
+        && data.donatedAt is string && data.donatedAt.size() >= 1 && data.donatedAt.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll(['orderCode', 'buyerName', 'buyerEmail', 'totalUah', 'items', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'orderCode', 'guestUid', 'buyerName', 'buyerEmail',
+          'buyerNameMasked', 'buyerEmailMasked', 'buyerEmailHash',
+          'encryptedPii', 'integrityVerified', 'piiLocked',
+          'totalUah', 'payment', 'items', 'createdAt', 'updatedAt'
+        ])
+        && (!('id' in data) || (data.id is string && data.id == orderId && isValidId(data.id)))
+        && data.orderCode is string && data.orderCode == orderId && isValidId(data.orderCode)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 120
+        && data.buyerEmail is string && data.buyerEmail.size() >= 3 && data.buyerEmail.size() <= 254
+        && (!('buyerNameMasked' in data) || (data.buyerNameMasked is string && data.buyerNameMasked.size() <= 120))
+        && (!('buyerEmailMasked' in data) || (data.buyerEmailMasked is string && data.buyerEmailMasked.size() <= 254))
+        && (!('buyerEmailHash' in data) || (data.buyerEmailHash is string && data.buyerEmailHash.size() <= 128))
+        && (!('encryptedPii' in data) || (
+          data.encryptedPii is map
+          && data.encryptedPii.keys().hasAll(['alg', 'iv', 'tag', 'ciphertext'])
+          && data.encryptedPii.keys().hasOnly(['alg', 'iv', 'tag', 'ciphertext'])
+          && data.encryptedPii.alg is string && data.encryptedPii.alg.size() <= 32
+          && data.encryptedPii.iv is string && data.encryptedPii.iv.size() <= 128
+          && data.encryptedPii.tag is string && data.encryptedPii.tag.size() <= 128
+          && data.encryptedPii.ciphertext is string && data.encryptedPii.ciphertext.size() <= 20000
+        ))
+        && (!('integrityVerified' in data) || data.integrityVerified is bool)
+        && (!('piiLocked' in data) || data.piiLocked is bool)
+        && data.totalUah is number && data.totalUah >= 0 && data.totalUah <= 10000000
+        && (!('payment' in data) || (
+          data.payment is map
+          && data.payment.keys().hasAll(['status', 'providerLabel', 'method', 'transactionId', 'paidAt'])
+          && data.payment.keys().hasOnly([
+            'status', 'providerLabel', 'method', 'cardBrand', 'cardLast4',
+            'cardFingerprint', 'encryptionProtocol', 'receiptSignature', 'transactionId', 'paidAt'
+          ])
+          && data.payment.status is string && data.payment.status == 'paid'
+          && data.payment.providerLabel is string && data.payment.providerLabel.size() <= 120
+          && data.payment.method is string && (data.payment.method == 'card' || data.payment.method == 'apple_google_pay' || data.payment.method == 'monobank')
+          && (!('cardBrand' in data.payment) || (data.payment.cardBrand is string && data.payment.cardBrand.size() <= 40))
+          && (!('cardLast4' in data.payment) || (data.payment.cardLast4 is string && data.payment.cardLast4.size() <= 8))
+          && (!('cardFingerprint' in data.payment) || (data.payment.cardFingerprint is string && data.payment.cardFingerprint.size() <= 128))
+          && (!('encryptionProtocol' in data.payment) || (data.payment.encryptionProtocol is string && data.payment.encryptionProtocol.size() <= 120))
+          && (!('receiptSignature' in data.payment) || (data.payment.receiptSignature is string && data.payment.receiptSignature.size() <= 256))
+          && data.payment.transactionId is string && data.payment.transactionId.size() <= 128
+          && data.payment.paidAt is string && data.payment.paidAt.size() <= 64
+        ))
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && isValidOrderItemMap(data.items[0])
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidSiteConfig(data, configId) {
+      return data.keys().hasAll([
+          'id', 'heroLeadText', 'authorAboutText', 'authorPhotoUrl', 'authorPhotos',
+          'socialLinks', 'monobankJarUrl', 'contactEmail', 'interviews',
+          'homeActionAboutTitle', 'homeActionContactTitle', 'homeActionMonobankTitle',
+          'homeActionInterviewsTitle', 'proseAuthDiscountPercent', 'storeAuthDiscountPercent',
+          'proseTags', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'heroLeadText', 'authorAboutText', 'authorPhotoUrl', 'authorPhotos',
+          'socialLinks', 'monobankJarUrl', 'monobankModalTitle', 'monobankModalSubtitle',
+          'monobankCardLabel', 'monobankModalText', 'monobankEmptyText', 'contactEmail', 'interviews',
+          'homeActionAboutTitle', 'homeActionContactTitle', 'homeActionMonobankTitle',
+          'homeActionInterviewsTitle', 'homeRepeaters', 'proseAuthDiscountPercent', 'proseTelegramDiscountPercent',
+          'telegramChannelId', 'storeAuthDiscountPercent', 'proseTags', 'songsSynced',
+          'deletedSongIds', 'deletedSongCollectionIds', 'deletedDonationIds', 'deletedSongSubmissionIds',
+          'activityResetAt', 'chatClearedAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == configId && isValidId(data.id)
+        && data.heroLeadText is string && data.heroLeadText.size() <= 2000
+        && data.authorAboutText is string && data.authorAboutText.size() <= 10000
+        && isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500)
+        && data.authorPhotos is list && data.authorPhotos.size() <= 20
+        && (data.authorPhotos.size() == 0 || isSafeMediaUrlOrEmpty(data.authorPhotos[0], 500))
+        && data.socialLinks is list && data.socialLinks.size() <= 20
+        && (data.socialLinks.size() == 0 || isValidSocialLinkMap(data.socialLinks[0]))
+        && isSafeHttpUrlOrEmpty(data.monobankJarUrl, 500)
+        && (!('monobankModalTitle' in data) || (data.monobankModalTitle is string && data.monobankModalTitle.size() <= 120))
+        && (!('monobankModalSubtitle' in data) || (data.monobankModalSubtitle is string && data.monobankModalSubtitle.size() <= 300))
+        && (!('monobankCardLabel' in data) || (data.monobankCardLabel is string && data.monobankCardLabel.size() <= 80))
+        && (!('monobankModalText' in data) || (data.monobankModalText is string && data.monobankModalText.size() <= 1500))
+        && (!('monobankEmptyText' in data) || (data.monobankEmptyText is string && data.monobankEmptyText.size() <= 1000))
+        && data.contactEmail is string && data.contactEmail.size() <= 254
+        && data.interviews is list && data.interviews.size() <= 50
+        && (data.interviews.size() == 0 || isValidInterviewMap(data.interviews[0]))
+        && data.homeActionAboutTitle is string && data.homeActionAboutTitle.size() <= 120
+        && data.homeActionContactTitle is string && data.homeActionContactTitle.size() <= 120
+        && data.homeActionMonobankTitle is string && data.homeActionMonobankTitle.size() <= 120
+        && data.homeActionInterviewsTitle is string && data.homeActionInterviewsTitle.size() <= 120
+        && (!('homeRepeaters' in data) || (
+          data.homeRepeaters is map
+          && data.homeRepeaters.keys().hasAll(['poemMode', 'poemLimit', 'proseMode', 'proseLimit', 'blogMode', 'blogLimit', 'storeMode', 'storeLimit'])
+          && data.homeRepeaters.keys().hasOnly(['poemMode', 'poemLimit', 'proseMode', 'proseLimit', 'blogMode', 'blogLimit', 'storeMode', 'storeLimit'])
+          && data.homeRepeaters.poemMode is string && (data.homeRepeaters.poemMode == 'latest' || data.homeRepeaters.poemMode == 'top_rated' || data.homeRepeaters.poemMode == 'most_liked' || data.homeRepeaters.poemMode == 'most_viewed')
+          && data.homeRepeaters.poemLimit is number && data.homeRepeaters.poemLimit >= 1 && data.homeRepeaters.poemLimit <= 12
+          && data.homeRepeaters.proseMode is string && (data.homeRepeaters.proseMode == 'latest' || data.homeRepeaters.proseMode == 'top_rated' || data.homeRepeaters.proseMode == 'free_only' || data.homeRepeaters.proseMode == 'paid_only')
+          && data.homeRepeaters.proseLimit is number && data.homeRepeaters.proseLimit >= 1 && data.homeRepeaters.proseLimit <= 12
+          && data.homeRepeaters.blogMode is string && (data.homeRepeaters.blogMode == 'latest' || data.homeRepeaters.blogMode == 'most_viewed' || data.homeRepeaters.blogMode == 'quick_read')
+          && data.homeRepeaters.blogLimit is number && data.homeRepeaters.blogLimit >= 1 && data.homeRepeaters.blogLimit <= 12
+          && data.homeRepeaters.storeMode is string && (data.homeRepeaters.storeMode == 'smart_highlights' || data.homeRepeaters.storeMode == 'discounted' || data.homeRepeaters.storeMode == 'promo_active' || data.homeRepeaters.storeMode == 'bestsellers' || data.homeRepeaters.storeMode == 'top_rated' || data.homeRepeaters.storeMode == 'latest')
+          && data.homeRepeaters.storeLimit is number && data.homeRepeaters.storeLimit >= 1 && data.homeRepeaters.storeLimit <= 12
+        ))
+        && data.proseAuthDiscountPercent is number && data.proseAuthDiscountPercent >= 0 && data.proseAuthDiscountPercent <= 90
+        && (!('proseTelegramDiscountPercent' in data) || (data.proseTelegramDiscountPercent is number && data.proseTelegramDiscountPercent >= 0 && data.proseTelegramDiscountPercent <= 90))
+        && (!('telegramChannelId' in data) || (data.telegramChannelId is string && data.telegramChannelId.size() <= 200))
+        && data.storeAuthDiscountPercent is number && data.storeAuthDiscountPercent >= 0 && data.storeAuthDiscountPercent <= 90
+        && data.proseTags is list && data.proseTags.size() <= 50
+        && (data.proseTags.size() == 0 || isValidProseTagMap(data.proseTags[0]))
+        && (!('songsSynced' in data) || data.songsSynced is bool)
+        && (!('deletedSongIds' in data) || isValidIdList(data.deletedSongIds, 200))
+        && (!('deletedSongCollectionIds' in data) || isValidIdList(data.deletedSongCollectionIds, 200))
+        && (!('deletedDonationIds' in data) || isValidIdList(data.deletedDonationIds, 200))
+        && (!('deletedSongSubmissionIds' in data) || isValidIdList(data.deletedSongSubmissionIds, 200))
+        && (!('activityResetAt' in data) || (data.activityResetAt is string && data.activityResetAt.size() <= 64))
+        && (!('chatClearedAt' in data) || (data.chatClearedAt is string && data.chatClearedAt.size() <= 64))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPoem(data, poemId) {
+      return data.keys().hasAll(['id', 'title', 'cycle', 'year', 'excerpt', 'content', 'note', 'order', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'cycle', 'year', 'excerpt', 'content', 'note', 'order', 'updatedAt',
+          'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
+          'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
+          'isCommunity', 'authorUid', 'authorName', 'authorPhotoUrl', 'submissionId', 'workStatus'
+        ])
+        && data.id is string && data.id == poemId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.cycle is string && data.cycle.size() <= 160
+        && data.year is number && data.year >= 1900 && data.year <= 2200
+        && data.excerpt is string && data.excerpt.size() <= 1000
+        && data.content is string && data.content.size() <= 50000
+        && data.note is string && data.note.size() <= 1000
+        && (!('fontSize' in data) || (data.fontSize is string && data.fontSize.size() <= 10))
+        && (!('textAlign' in data) || (data.textAlign is string && data.textAlign.size() <= 10))
+        && (!('lineSpacing' in data) || (data.lineSpacing is string && data.lineSpacing.size() <= 10))
+        && (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 32))
+        && (!('backgroundColor' in data) || (data.backgroundColor is string && data.backgroundColor.size() <= 32))
+        && (!('imageUrl' in data) || isSafeMediaUrlOrEmpty(data.imageUrl, 1000))
+        && (!('imagePalette' in data) || isValidImagePalette(data.imagePalette))
+        && (!('soundcloudTrack' in data) || isValidSoundCloudTrackMap(data.soundcloudTrack))
+        && (!('soundcloudTracks' in data) || (
+          data.soundcloudTracks is list
+          && data.soundcloudTracks.size() <= 10
+          && (data.soundcloudTracks.size() == 0 || isValidSoundCloudTrackMap(data.soundcloudTracks[0]))
+        ))
+        && (!('isCommunity' in data) || data.isCommunity is bool)
+        && (!('authorUid' in data) || (data.authorUid is string && isValidId(data.authorUid)))
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80))
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && (!('submissionId' in data) || (data.submissionId is string && isValidId(data.submissionId)))
+        && (!('workStatus' in data) || (data.workStatus is string && (data.workStatus == 'completed' || data.workStatus == 'in_progress')))
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPoemSubmission(data, submissionId) {
+      return data.keys().hasAll(['id', 'authorUid', 'authorName', 'title', 'cycle', 'year', 'content', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'authorUid', 'guestUid', 'authorName', 'authorPhotoUrl',
+          'title', 'cycle', 'year', 'content', 'note',
+          'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
+          'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
+          'status', 'workStatus', 'moderationNote', 'publishedPoemId',
+          'userNotifiedAt', 'readByAuthorUser', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == submissionId && isValidId(data.id)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.cycle is string && data.cycle.size() <= 160
+        && data.year is number && data.year >= 1900 && data.year <= 2200
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 50000
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && (!('fontSize' in data) || (data.fontSize is string && data.fontSize.size() <= 10))
+        && (!('textAlign' in data) || (data.textAlign is string && data.textAlign.size() <= 10))
+        && (!('lineSpacing' in data) || (data.lineSpacing is string && data.lineSpacing.size() <= 10))
+        && (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 32))
+        && (!('backgroundColor' in data) || (data.backgroundColor is string && data.backgroundColor.size() <= 32))
+        && (!('imageUrl' in data) || isSafeMediaUrlOrEmpty(data.imageUrl, 1000))
+        && (!('imagePalette' in data) || isValidImagePalette(data.imagePalette))
+        && (!('soundcloudTrack' in data) || isValidSoundCloudTrackMap(data.soundcloudTrack))
+        && (!('soundcloudTracks' in data) || (
+          data.soundcloudTracks is list
+          && data.soundcloudTracks.size() <= 10
+          && (data.soundcloudTracks.size() == 0 || isValidSoundCloudTrackMap(data.soundcloudTracks[0]))
+        ))
+        && data.status is string && (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected')
+        && (!('workStatus' in data) || (data.workStatus is string && (data.workStatus == 'completed' || data.workStatus == 'in_progress')))
+        && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 1000))
+        && (!('publishedPoemId' in data) || (data.publishedPoemId is string && isValidId(data.publishedPoemId)))
+        && (!('userNotifiedAt' in data) || (data.userNotifiedAt is string && data.userNotifiedAt.size() <= 64))
+        && (!('readByAuthorUser' in data) || data.readByAuthorUser is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProseWork(data, proseId) {
+      return data.keys().hasAll([
+          'id', 'title', 'genre', 'pages', 'publishedAt', 'slogan', 'excerpt',
+          'content', 'chapters', 'tagIds', 'status', 'accessMode', 'requiresAuth',
+          'isPaid', 'priceUah', 'moodboardUrls', 'order', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'genre', 'pages', 'publishedAt', 'slogan', 'excerpt',
+          'content', 'chapters', 'tagIds', 'status', 'accessMode', 'requiresAuth',
+          'isPaid', 'priceUah', 'moodboardUrls', 'order', 'updatedAt',
+          'isCommunity', 'authorUid', 'authorName', 'authorPhotoUrl', 'submissionId'
+        ])
+        && data.id is string && data.id == proseId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.genre is string && data.genre.size() <= 120
+        && data.pages is number && data.pages >= 1 && data.pages <= 50000
+        && data.publishedAt is string && data.publishedAt.size() <= 120
+        && data.slogan is string && data.slogan.size() <= 500
+        && data.excerpt is string && data.excerpt.size() <= 2000
+        && data.content is string && data.content.size() <= 400000
+        && data.chapters is list && data.chapters.size() <= 200
+        && (data.chapters.size() == 0 || isValidProseChapterMap(data.chapters[0]))
+        && data.tagIds is list && data.tagIds.size() <= 30
+        && (data.tagIds.size() == 0 || (data.tagIds[0] is string && data.tagIds[0].size() >= 1 && data.tagIds[0].size() <= 128))
+        && data.status is string && (data.status == 'completed' || data.status == 'in_progress')
+        && data.accessMode is string && (
+          (data.accessMode == 'public' && data.isPaid == false && data.requiresAuth == false) ||
+          (data.accessMode == 'authorized' && data.isPaid == false && data.requiresAuth == true && data.content.size() == 0 && data.chapters.size() == 0) ||
+          (data.accessMode == 'paid' && data.isPaid == true && data.requiresAuth == false && data.content.size() == 0 && data.chapters.size() == 0)
+        )
+        && data.requiresAuth is bool
+        && data.isPaid is bool
+        && data.priceUah is number && data.priceUah >= 0 && data.priceUah <= 1000000
+        && data.moodboardUrls is list && data.moodboardUrls.size() <= 20
+        && (data.moodboardUrls.size() == 0 || isSafeMediaUrlOrEmpty(data.moodboardUrls[0], 1000))
+        && (!('isCommunity' in data) || data.isCommunity is bool)
+        && (!('authorUid' in data) || (data.authorUid is string && isValidId(data.authorUid)))
+        && (!('authorName' in data) || (data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80))
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && (!('submissionId' in data) || (data.submissionId is string && isValidId(data.submissionId)))
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProseSubmission(data, submissionId) {
+      return data.keys().hasAll(['id', 'authorUid', 'authorName', 'title', 'genre', 'content', 'pages', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'authorUid', 'guestUid', 'authorName', 'authorPhotoUrl',
+          'title', 'genre', 'slogan', 'excerpt', 'content', 'pages', 'totalWords',
+          'moodboardUrls', 'status', 'workStatus', 'moderationNote', 'publishedProseId',
+          'userNotifiedAt', 'readByAuthorUser', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == submissionId && isValidId(data.id)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.genre is string && data.genre.size() <= 120
+        && (!('slogan' in data) || (data.slogan is string && data.slogan.size() <= 500))
+        && (!('excerpt' in data) || (data.excerpt is string && data.excerpt.size() <= 2000))
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 250000
+        && data.pages is number && data.pages >= 1 && data.pages <= 50000
+        && (!('totalWords' in data) || (data.totalWords is number && data.totalWords >= 0 && data.totalWords <= 500000))
+        && (!('moodboardUrls' in data) || (
+          data.moodboardUrls is list
+          && data.moodboardUrls.size() <= 8
+          && (data.moodboardUrls.size() == 0 || isSafeMediaUrlOrEmpty(data.moodboardUrls[0], 1000))
+        ))
+        && data.status is string && (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected')
+        && (!('workStatus' in data) || (data.workStatus is string && (data.workStatus == 'completed' || data.workStatus == 'in_progress')))
+        && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 1000))
+        && (!('publishedProseId' in data) || (data.publishedProseId is string && isValidId(data.publishedProseId)))
+        && (!('userNotifiedAt' in data) || (data.userNotifiedAt is string && data.userNotifiedAt.size() <= 64))
+        && (!('readByAuthorUser' in data) || data.readByAuthorUser is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProsePrivate(data, proseId) {
+      return data.keys().hasAll(['id', 'accessMode', 'content', 'chapters', 'pdfStorageKey', 'pdfFileName', 'pdfFileSize', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'accessMode', 'content', 'chapters', 'pdfStorageKey', 'pdfFileName', 'pdfFileSize', 'updatedAt'])
+        && data.id is string && data.id == proseId && isValidId(data.id)
+        && data.accessMode is string && (data.accessMode == 'authorized' || data.accessMode == 'paid')
+        && data.content is string && data.content.size() <= 400000
+        && data.chapters is list && data.chapters.size() <= 200
+        && (data.chapters.size() == 0 || isValidProseChapterMap(data.chapters[0]))
+        && data.pdfStorageKey is string && data.pdfStorageKey.size() <= 250
+        && data.pdfFileName is string && data.pdfFileName.size() <= 250
+        && data.pdfFileSize is number && data.pdfFileSize >= 0 && data.pdfFileSize <= 200000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBlogPost(data, postId) {
+      return data.keys().hasAll(['id', 'title', 'category', 'publishedAt', 'readingMinutes', 'coverImage', 'excerpt', 'content', 'order', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'category', 'publishedAt', 'readingMinutes', 'coverImage', 'excerpt', 'content', 'order', 'updatedAt'])
+        && data.id is string && data.id == postId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.category is string && data.category.size() <= 120
+        && data.publishedAt is string && data.publishedAt.size() <= 120
+        && data.readingMinutes is number && data.readingMinutes >= 1 && data.readingMinutes <= 500
+        && isSafeMediaUrlOrEmpty(data.coverImage, 1000)
+        && data.excerpt is string && data.excerpt.size() <= 2000
+        && data.content is string && data.content.size() <= 200000
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStoreProduct(data, productId) {
+      return data.keys().hasAll([
+          'id', 'type', 'title', 'subtitle', 'priceUah', 'discountPercent', 'promoActive',
+          'promoLabel', 'coverImage', 'description', 'sampleExcerpt', 'formats', 'pages',
+          'year', 'binding', 'dimensions', 'material', 'progressLabel', 'wordCount',
+          'lastUpdated', 'order', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'type', 'title', 'subtitle', 'priceUah', 'discountPercent', 'promoActive',
+          'promoLabel', 'coverImage', 'description', 'sampleExcerpt', 'formats', 'pages',
+          'year', 'binding', 'dimensions', 'material', 'progressLabel', 'wordCount',
+          'lastUpdated', 'order', 'updatedAt'
+        ])
+        && data.id is string && data.id == productId && isValidId(data.id)
+        && data.type is string && (data.type == 'paper_book' || data.type == 'ebook' || data.type == 'wip_gdoc' || data.type == 'poem_frame' || data.type == 'painting')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.subtitle is string && data.subtitle.size() <= 300
+        && data.priceUah is number && data.priceUah >= 0 && data.priceUah <= 1000000
+        && data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 90
+        && data.promoActive is bool
+        && data.promoLabel is string && data.promoLabel.size() <= 120
+        && isSafeMediaUrlOrEmpty(data.coverImage, 1000)
+        && data.description is string && data.description.size() <= 10000
+        && data.sampleExcerpt is string && data.sampleExcerpt.size() <= 10000
+        && data.formats is string && data.formats.size() <= 200
+        && data.pages is number && data.pages >= 0 && data.pages <= 50000
+        && data.year is number && data.year >= 0 && data.year <= 2200
+        && data.binding is string && data.binding.size() <= 200
+        && data.dimensions is string && data.dimensions.size() <= 200
+        && data.material is string && data.material.size() <= 200
+        && data.progressLabel is string && data.progressLabel.size() <= 200
+        && data.wordCount is number && data.wordCount >= 0 && data.wordCount <= 5000000
+        && data.lastUpdated is string && data.lastUpdated.size() <= 120
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductSecret(data, productId) {
+      return data.keys().hasAll(['id', 'gdocGuestUrl', 'ebookFullText', 'ebookFileName', 'ebookMimeType', 'ebookFileSize', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'gdocGuestUrl', 'ebookFullText', 'ebookFileName', 'ebookMimeType', 'ebookFileSize', 'ebookStorageKey', 'updatedAt'])
+        && data.id is string && data.id == productId && isValidId(data.id)
+        && isSafeHttpUrlOrEmpty(data.gdocGuestUrl, 1000)
+        && data.ebookFullText is string && data.ebookFullText.size() <= 400000
+        && data.ebookFileName is string && data.ebookFileName.size() <= 250
+        && data.ebookMimeType is string && data.ebookMimeType.size() <= 150
+        && data.ebookFileSize is number && data.ebookFileSize >= 0 && data.ebookFileSize <= 200000000
+        && (!('ebookStorageKey' in data) || (data.ebookStorageKey is string && data.ebookStorageKey.size() <= 250))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaAsset(data, assetId) {
+      return data.keys().hasAll(['id', 'filename', 'mimeType', 'dataBase64', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'filename', 'mimeType', 'dataBase64', 'chunkCount', 'totalSize', 'ownerUid', 'updatedAt'])
+        && data.id is string && data.id == assetId && isValidId(data.id)
+        && data.filename is string && data.filename.size() >= 1 && data.filename.size() <= 128
+        && data.mimeType is string && data.mimeType.size() >= 9 && data.mimeType.size() <= 32
+        && data.mimeType.matches('^image/(png|jpeg|webp|gif|avif)$')
+        && data.dataBase64 is string
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 25))
+        && (!('totalSize' in data) || (data.totalSize is int && data.totalSize >= 0 && data.totalSize <= 10000000))
+        && (!('ownerUid' in data) || (data.ownerUid is string && isValidId(data.ownerUid)))
+        && (
+          (('chunkCount' in data) && data.chunkCount >= 1 && data.dataBase64.size() == 0) ||
+          (!('chunkCount' in data && data.chunkCount >= 1) && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 920000)
+        )
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaAssetChunk(data, chunkId) {
+      return data.keys().hasAll(['id', 'assetId', 'partIndex', 'dataBase64', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'assetId', 'partIndex', 'dataBase64', 'ownerUid', 'updatedAt'])
+        && data.id is string && data.id == chunkId && isValidCompositeId(data.id)
+        && data.assetId is string && isValidId(data.assetId)
+        && data.partIndex is int && data.partIndex >= 0 && data.partIndex <= 24
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 750000
+        && (!('ownerUid' in data) || (data.ownerUid is string && isValidId(data.ownerUid)))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateMediaAsset(data, assetId) {
+      return data.keys().hasAll(['id', 'kind', 'storageKey', 'fileName', 'mimeType', 'fileSize', 'chunkCount', 'dataBase64', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'kind', 'storageKey', 'fileName', 'mimeType', 'fileSize', 'chunkCount', 'dataBase64', 'updatedAt'])
+        && data.id is string && data.id == assetId && isValidId(data.id)
+        && data.kind is string && (data.kind == 'ebook' || data.kind == 'prose_pdf')
+        && data.storageKey is string && data.storageKey.size() >= 1 && data.storageKey.size() <= 250
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 250
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 150
+        && data.fileSize is int && data.fileSize >= 1 && data.fileSize <= 45000000
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 100
+        && data.dataBase64 is string
+        && (
+          (data.chunkCount == 0 && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 920000) ||
+          (data.chunkCount >= 1 && data.dataBase64.size() == 0)
+        )
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateMediaChunk(data, chunkId) {
+      return data.keys().hasAll(['id', 'assetId', 'partIndex', 'dataBase64', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'assetId', 'partIndex', 'dataBase64', 'updatedAt'])
+        && data.id is string && data.id == chunkId && isValidCompositeId(data.id)
+        && data.assetId is string && isValidId(data.assetId)
+        && data.partIndex is int && data.partIndex >= 0 && data.partIndex <= 99
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 750000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMonobankJarWatermark(w) {
+      return w is map
+        && w.keys().hasAll(['jarId', 'lastAmountKopecks', 'updatedAt'])
+        && w.keys().hasOnly(['jarId', 'extJarId', 'lastAmountKopecks', 'reconciledAt', 'updatedAt'])
+        && w.jarId is string && w.jarId.size() >= 1 && w.jarId.size() <= 128
+        && (!('extJarId' in w) || (w.extJarId is string && w.extJarId.size() <= 128))
+        && w.lastAmountKopecks is number && w.lastAmountKopecks >= 0 && w.lastAmountKopecks <= 100000000000
+        && (!('reconciledAt' in w) || (w.reconciledAt is string && w.reconciledAt.size() <= 64))
+        && w.updatedAt is string && w.updatedAt.size() >= 1 && w.updatedAt.size() <= 64;
+    }
+
+    function isValidAdminSecret(data, secretId) {
+      return data.keys().hasAll(['id', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'telegramBotToken', 'monobankJarWatermark', 'processedMonobankTxIds', 'updatedAt'])
+        && data.id is string && data.id == secretId && isValidId(data.id)
+        && (!('telegramBotToken' in data) || (data.telegramBotToken is string && data.telegramBotToken.size() <= 200))
+        && (!('monobankJarWatermark' in data) || isValidMonobankJarWatermark(data.monobankJarWatermark))
+        && (!('processedMonobankTxIds' in data) || (
+          data.processedMonobankTxIds is list
+          && data.processedMonobankTxIds.size() <= 1000
+          && (data.processedMonobankTxIds.size() == 0 || (data.processedMonobankTxIds[0] is string && data.processedMonobankTxIds[0].size() >= 1 && data.processedMonobankTxIds[0].size() <= 200))
+        ))
+        && (secretId != 'telegram' || ('telegramBotToken' in data && data.telegramBotToken is string))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMonthlySelection(data, selectionId) {
+      return data.keys().hasAll(['id', 'monthKey', 'title', 'tracks', 'order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'monthKey', 'title', 'description', 'tracks', 'order', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == selectionId && isValidId(data.id)
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.tracks is list && data.tracks.size() <= 100
+        && (data.tracks.size() == 0 || isValidMonthlySelectionTrackMap(data.tracks[0]))
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPoemLike(data, likeId) {
+      return data.keys().hasAll(['id', 'poemId', 'userId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'poemId', 'userId', 'createdAt'])
+        && data.id is string && data.id == likeId && isValidCompositeId(data.id)
+        && data.poemId is string && isValidId(data.poemId)
+        && data.userId is string && isValidId(data.userId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSiteFeedback(data, feedbackId) {
+      return data.keys().hasAll(['id', 'displayName', 'message', 'readByAdmin', 'readByUser', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'authorUid', 'guestUid', 'clientId', 'displayName', 'authorPhotoUrl',
+          'contact', 'message', 'readByAdmin', 'readByUser',
+          'adminReply', 'adminReplyAt', 'adminReplyAuthorName',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == feedbackId && isValidId(data.id)
+        && (!('authorUid' in data) || (data.authorUid is string && isValidId(data.authorUid)))
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
+        && (!('clientId' in data) || (data.clientId is string && isValidId(data.clientId)))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && (!('contact' in data) || (data.contact is string && data.contact.size() <= 100))
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 2000
+        && data.readByAdmin is bool
+        && data.readByUser is bool
+        && (!('adminReply' in data) || (data.adminReply is string && data.adminReply.size() <= 2000))
+        && (!('adminReplyAt' in data) || (data.adminReplyAt is string && data.adminReplyAt.size() <= 64))
+        && (!('adminReplyAuthorName' in data) || (data.adminReplyAuthorName is string && data.adminReplyAuthorName.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWeeklyHighlight(data, highlightId) {
+      return data.keys().hasAll([
+          'id', 'targetType', 'weekKey', 'periodStart', 'periodEnd', 'periodLabel',
+          'selectedAt', 'authorName', 'title', 'content', 'ratingAverage', 'ratingCount', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'weekKey', 'periodStart', 'periodEnd', 'periodLabel', 'selectedAt',
+          'sourcePoemId', 'sourceProseId', 'sourceSubmissionId',
+          'authorUid', 'authorName', 'authorPhotoUrl',
+          'title', 'content',
+          'cycle', 'year', 'note', 'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
+          'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
+          'genre', 'pages', 'totalWords', 'slogan', 'chapters', 'moodboardUrls', 'publishedAt',
+          'ratingAverage', 'ratingCount', 'updatedAt'
+        ])
+        && data.id is string && data.id == highlightId && isValidId(data.id)
+        && data.targetType is string && (data.targetType == 'poem' || data.targetType == 'prose')
+        && data.weekKey is string && data.weekKey.size() >= 7 && data.weekKey.size() <= 10 && data.weekKey.matches('^[0-9]{4}-W[0-9]{2}$')
+        && data.periodStart is string && data.periodStart.size() == 10 && data.periodStart.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.periodEnd is string && data.periodEnd.size() == 10 && data.periodEnd.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 120
+        && data.selectedAt is string && data.selectedAt.size() >= 10 && data.selectedAt.size() <= 64
+        && (!('sourcePoemId' in data) || (data.sourcePoemId is string && isValidId(data.sourcePoemId)))
+        && (!('sourceProseId' in data) || (data.sourceProseId is string && isValidId(data.sourceProseId)))
+        && (!('sourceSubmissionId' in data) || (data.sourceSubmissionId is string && isValidId(data.sourceSubmissionId)))
+        && (!('authorUid' in data) || (data.authorUid is string && isValidId(data.authorUid)))
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.content is string && data.content.size() <= 400000
+        && (!('cycle' in data) || (data.cycle is string && data.cycle.size() <= 160))
+        && (!('year' in data) || (data.year is number && data.year >= 1900 && data.year <= 2200))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && (!('fontSize' in data) || (data.fontSize is string && data.fontSize.size() <= 10))
+        && (!('textAlign' in data) || (data.textAlign is string && data.textAlign.size() <= 10))
+        && (!('lineSpacing' in data) || (data.lineSpacing is string && data.lineSpacing.size() <= 10))
+        && (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 32))
+        && (!('backgroundColor' in data) || (data.backgroundColor is string && data.backgroundColor.size() <= 32))
+        && (!('imageUrl' in data) || isSafeMediaUrlOrEmpty(data.imageUrl, 1000))
+        && (!('imagePalette' in data) || isValidImagePalette(data.imagePalette))
+        && (!('soundcloudTrack' in data) || isValidSoundCloudTrackMap(data.soundcloudTrack))
+        && (!('soundcloudTracks' in data) || (
+          data.soundcloudTracks is list
+          && data.soundcloudTracks.size() <= 10
+          && (data.soundcloudTracks.size() == 0 || isValidSoundCloudTrackMap(data.soundcloudTracks[0]))
+        ))
+        && (!('genre' in data) || (data.genre is string && data.genre.size() <= 120))
+        && (!('pages' in data) || (data.pages is number && data.pages >= 1 && data.pages <= 50000))
+        && (!('totalWords' in data) || (data.totalWords is number && data.totalWords >= 0 && data.totalWords <= 500000))
+        && (!('slogan' in data) || (data.slogan is string && data.slogan.size() <= 500))
+        && (!('chapters' in data) || (
+          data.chapters is list
+          && data.chapters.size() <= 200
+          && (data.chapters.size() == 0 || isValidProseChapterMap(data.chapters[0]))
+        ))
+        && (!('moodboardUrls' in data) || (
+          data.moodboardUrls is list
+          && data.moodboardUrls.size() <= 20
+          && (data.moodboardUrls.size() == 0 || isSafeMediaUrlOrEmpty(data.moodboardUrls[0], 1000))
+        ))
+        && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 120))
+        && data.ratingAverage is number && data.ratingAverage >= 0 && data.ratingAverage <= 5
+        && data.ratingCount is number && data.ratingCount >= 0 && data.ratingCount <= 10000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSong(data, songId) {
+      return data.keys().hasAll(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'addedAt', 'order', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'addedAt', 'order', 'updatedAt'])
+        && data.id is string && data.id == songId && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 140
+        && isSafeHttpUrl(data.soundcloudUrl, 500)
+        && isSafeHttpUrl(data.embedTargetUrl, 600)
+        && (!('artworkUrl' in data) || isSafeMediaUrlOrEmpty(data.artworkUrl, 500))
+        && data.addedAt is string && data.addedAt.size() >= 10 && data.addedAt.size() <= 64
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSongCollection(data, collectionId) {
+      return data.keys().hasAll(['id', 'text', 'photos', 'tracks', 'createdAt', 'order', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'text', 'photos', 'tracks', 'createdAt', 'order', 'updatedAt'])
+        && data.id is string && data.id == collectionId && isValidId(data.id)
+        && (!('title' in data) || (data.title is string && data.title.size() <= 160))
+        && data.text is string && data.text.size() <= 6000
+        && data.photos is list && data.photos.size() <= 12
+        && (data.photos.size() == 0 || isSafeMediaUrlOrEmpty(data.photos[0], 1000))
+        && data.tracks is list && data.tracks.size() <= 50
+        && (data.tracks.size() == 0 || isValidSongTrackMap(data.tracks[0]))
+        && (data.text.size() > 0 || data.photos.size() > 0 || data.tracks.size() > 0)
+        && data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSongLikeList(data, songId) {
+      return data.keys().hasAll(['id', 'songId', 'likedUids', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'songId', 'likedUids', 'updatedAt'])
+        && data.id is string && data.id == songId && isValidId(data.id)
+        && data.songId is string && data.songId == songId && isValidId(data.songId)
+        && data.likedUids is list && data.likedUids.size() <= 20000
+        && (data.likedUids.size() == 0 || (data.likedUids[0] is string && isValidId(data.likedUids[0])))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSongSubmission(data, submissionId) {
+      return data.keys().hasAll(['id', 'authorUid', 'authorName', 'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'authorUid', 'guestUid', 'authorName', 'authorPhotoUrl',
+          'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'note',
+          'status', 'moderationNote', 'publishedSongId', 'userNotifiedAt', 'readByAuthorUser',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == submissionId && isValidId(data.id)
+        && data.authorUid is string && isValidId(data.authorUid)
+        && (!('guestUid' in data) || (data.guestUid is string && isValidId(data.guestUid)))
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && (!('authorPhotoUrl' in data) || isSafeMediaUrlOrEmpty(data.authorPhotoUrl, 500))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 140
+        && isSafeHttpUrl(data.soundcloudUrl, 500)
+        && isSafeHttpUrl(data.embedTargetUrl, 600)
+        && (!('artworkUrl' in data) || isSafeMediaUrlOrEmpty(data.artworkUrl, 500))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 1000))
+        && data.status is string && (data.status == 'pending' || data.status == 'approved' || data.status == 'rejected')
+        && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 1000))
+        && (!('publishedSongId' in data) || (data.publishedSongId is string && isValidId(data.publishedSongId)))
+        && (!('userNotifiedAt' in data) || (data.userNotifiedAt is string && data.userNotifiedAt.size() <= 64))
+        && (!('readByAuthorUser' in data) || data.readByAuthorUser is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /test/connection {
+      allow read, write: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && (
+          isAdmin()
+          || (
+            !('donorChatText' in incoming())
+            && (!('totalTimeSeconds' in incoming()) || incoming().totalTimeSeconds == 0)
+            && (!(request.auth.token.email is string) || incoming().email.lower() == request.auth.token.email.lower())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && 'uid' in existing() && incoming().uid == existing().uid
+        && 'createdAt' in existing() && incoming().createdAt == existing().createdAt
+        && 'updatedAt' in incoming() && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'likedPoemIds', 'likedRadioTrackIds',
+              'donorChatText', 'totalTimeSeconds', 'lastSeenAt', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'likedPoemIds', 'likedRadioTrackIds',
+              'lastSeenAt', 'updatedAt'
+            ])
+            && (
+              incoming().email == existing().email
+              || (request.auth.token.email is string && incoming().email.lower() == request.auth.token.email.lower())
+            )
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    match /publicProfiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            (!('purchasesCount' in incoming()) || incoming().purchasesCount == 0)
+            && (!('totalTimeSeconds' in incoming()) || incoming().totalTimeSeconds == 0)
+            && !('donorChatText' in incoming())
+            && !('guestUid' in incoming())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'guestUid', 'displayName', 'photoUrl', 'likedPoemIds',
+              'likedRadioTrackIds', 'totalTimeSeconds', 'purchasesCount',
+              'donorChatText', 'lastSeenAt', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoUrl', 'likedPoemIds',
+              'likedRadioTrackIds', 'lastSeenAt', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    match /poemLikes/{likeId} {
+      allow get: if isValidCompositeId(likeId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidCompositeId(likeId)
+        && isValidPoemLike(incoming(), likeId)
+        && incoming().userId == request.auth.uid
+        && likeId == (incoming().poemId + '__' + request.auth.uid)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/poems/$(incoming().poemId));
+      allow update: if isSignedIn()
+        && isValidId(messageId)
+        && isValidChatMessage(incoming(), messageId)
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && (isOwner(existing().authorUid) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'editedAt', 'reactions']);
+      allow delete: if isSignedIn() && isValidCompositeId(likeId) && (isOwner(existing().userId) || isAdmin());
+    }
+
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(reviewId)
+        && isValidReview(incoming(), reviewId)
+        && incoming().authorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          (incoming().targetType == 'poem' && exists(/databases/$(database)/documents/poems/$(incoming().targetId)))
+          || (incoming().targetType == 'prose' && exists(/databases/$(database)/documents/prose/$(incoming().targetId)))
+          || (incoming().targetType == 'product' && exists(/databases/$(database)/documents/products/$(incoming().targetId)))
+        );
+      allow update: if isSignedIn()
+        && isValidId(reviewId)
+        && isValidReview(incoming(), reviewId)
+        && incoming().id == existing().id
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().authorUid == existing().authorUid
+        && incoming().rating == existing().rating
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['comment', 'authorName', 'authorPhotoUrl'])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['comment'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(reviewId) && (isAdmin() || (resource != null && isOwner(existing().authorUid)));
+    }
+
+    match /workVotes/{voteId} {
+      allow get: if isValidCompositeId(voteId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidCompositeId(voteId)
+        && isValidWorkVote(incoming(), voteId)
+        && incoming().userId == request.auth.uid
+        && voteId == (incoming().targetType + '__' + incoming().targetId + '__' + request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().targetType == 'poem' && exists(/databases/$(database)/documents/poems/$(incoming().targetId)))
+          || (incoming().targetType == 'prose' && exists(/databases/$(database)/documents/prose/$(incoming().targetId)))
+          || (incoming().targetType == 'product' && exists(/databases/$(database)/documents/products/$(incoming().targetId)))
+        );
+      allow update: if isSignedIn()
+        && isValidCompositeId(voteId)
+        && isValidWorkVote(incoming(), voteId)
+        && isOwner(existing().userId)
+        && incoming().id == existing().id
+        && incoming().targetType == existing().targetType
+        && incoming().targetId == existing().targetId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidCompositeId(voteId) && (isOwner(existing().userId) || isAdmin());
+    }
+
+    match /chatMessages/{messageId} {
+      allow get: if isValidId(messageId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(messageId)
+        && isValidChatMessage(incoming(), messageId)
+        && incoming().authorUid == request.auth.uid
+        && (!('isAdmin' in incoming()) || incoming().isAdmin == false || isAdmin())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(messageId) && (('authorUid' in existing() && isOwner(existing().authorUid)) || isAdmin());
+    }
+
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(donationId)
+        && isValidDonation(incoming(), donationId)
+        && isAdmin()
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(donationId)
+        && isValidDonation(incoming(), donationId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'displayName', 'photoUrl', 'amountUah', 'note', 'monobankTxId', 'isAnonymous', 'donatedAt']);
+      allow delete: if isSignedIn() && isValidId(donationId) && isAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow get: if isSignedIn()
+        && isValidId(orderId)
+        && (
+          isAdmin()
+          || ('guestUid' in existing() && existing().guestUid == request.auth.uid)
+        );
+      allow list: if isSignedIn()
+        && (
+          isAdmin()
+          || ('guestUid' in resource.data && resource.data.guestUid == request.auth.uid)
+        );
+      allow create: if isSignedIn()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && isAdmin()
+        && incoming().createdAt == request.time
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isSignedIn()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && isAdmin()
+        && incoming().orderCode == existing().orderCode
+        && (!('id' in existing()) || ('id' in incoming() && incoming().id == existing().id))
+        && (!('guestUid' in existing()) || ('guestUid' in incoming() && incoming().guestUid == existing().guestUid))
+        && incoming().createdAt == existing().createdAt
+        && 'updatedAt' in incoming() && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'buyerName', 'buyerEmail', 'buyerNameMasked', 'buyerEmailMasked',
+          'buyerEmailHash', 'encryptedPii', 'integrityVerified', 'piiLocked',
+          'totalUah', 'payment', 'items', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(orderId) && isAdmin();
+    }
+
+    match /chatState/{stateId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin()
+        && stateId == 'main'
+        && request.resource.data.id == 'main'
+        && request.resource.data.chatMetaJson is string
+        && request.resource.data.chatMetaJson.size() <= 100000
+        && request.resource.data.chatReportsJson is string
+        && request.resource.data.chatReportsJson.size() <= 300000
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /siteConfig/{configId} {
+      allow get: if configId == 'main';
+      allow list: if false;
+      allow create: if isSignedIn()
+        && configId == 'main'
+        && isValidSiteConfig(incoming(), configId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && configId == 'main'
+        && isValidSiteConfig(incoming(), configId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'heroLeadText', 'authorAboutText', 'authorPhotoUrl', 'authorPhotos',
+          'socialLinks', 'monobankJarUrl', 'monobankModalTitle', 'monobankModalSubtitle',
+          'monobankCardLabel', 'monobankModalText', 'monobankEmptyText', 'contactEmail', 'interviews',
+          'homeActionAboutTitle', 'homeActionContactTitle', 'homeActionMonobankTitle',
+          'homeActionInterviewsTitle', 'homeRepeaters', 'proseAuthDiscountPercent', 'proseTelegramDiscountPercent',
+          'telegramChannelId', 'storeAuthDiscountPercent', 'proseTags', 'songsSynced',
+          'deletedSongIds', 'deletedSongCollectionIds', 'deletedDonationIds', 'deletedSongSubmissionIds',
+          'activityResetAt', 'chatClearedAt', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /poems/{poemId} {
+      allow get: if isValidId(poemId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(poemId)
+        && isValidPoem(incoming(), poemId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(poemId)
+        && isValidPoem(incoming(), poemId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'cycle', 'year', 'excerpt', 'content', 'note', 'order', 'updatedAt',
+          'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
+          'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
+          'isCommunity', 'authorUid', 'authorName', 'authorPhotoUrl', 'submissionId', 'workStatus'
+        ]);
+      allow delete: if isSignedIn() && isValidId(poemId) && isAdmin();
+    }
+
+    match /prose/{proseId} {
+      allow get: if isValidId(proseId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(proseId)
+        && isValidProseWork(incoming(), proseId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(proseId)
+        && isValidProseWork(incoming(), proseId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'genre', 'pages', 'publishedAt', 'slogan', 'excerpt',
+          'content', 'chapters', 'tagIds', 'status', 'accessMode', 'requiresAuth',
+          'isPaid', 'priceUah', 'moodboardUrls', 'order', 'updatedAt',
+          'isCommunity', 'authorUid', 'authorName', 'authorPhotoUrl', 'submissionId'
+        ]);
+      allow delete: if isSignedIn() && isValidId(proseId) && isAdmin();
+    }
+
+    match /prosePrivate/{proseId} {
+      allow get: if isSignedIn() && isValidId(proseId) && (isAdmin() || existing().accessMode == 'authorized');
+      allow list: if isSignedIn() && (isAdmin() || resource.data.accessMode == 'authorized');
+      allow create: if isSignedIn()
+        && isValidId(proseId)
+        && isValidProsePrivate(incoming(), proseId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(proseId)
+        && isValidProsePrivate(incoming(), proseId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'accessMode', 'content', 'chapters', 'pdfStorageKey', 'pdfFileName', 'pdfFileSize', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(proseId) && isAdmin();
+    }
+
+    match /blogPosts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(postId)
+        && isValidBlogPost(incoming(), postId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(postId)
+        && isValidBlogPost(incoming(), postId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'publishedAt', 'readingMinutes', 'coverImage',
+          'excerpt', 'content', 'order', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(postId) && isAdmin();
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(productId)
+        && isValidStoreProduct(incoming(), productId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(productId)
+        && isValidStoreProduct(incoming(), productId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'type', 'title', 'subtitle', 'priceUah', 'discountPercent', 'promoActive',
+          'promoLabel', 'coverImage', 'description', 'sampleExcerpt', 'formats', 'pages',
+          'year', 'binding', 'dimensions', 'material', 'progressLabel', 'wordCount',
+          'lastUpdated', 'order', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(productId) && isAdmin();
+    }
+
+    match /productSecrets/{productId} {
+      allow get: if isSignedIn() && isValidId(productId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(productId)
+        && isValidProductSecret(incoming(), productId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(productId)
+        && isValidProductSecret(incoming(), productId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'gdocGuestUrl', 'ebookFullText', 'ebookFileName', 'ebookMimeType', 'ebookFileSize', 'ebookStorageKey', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(productId) && isAdmin();
+    }
+
+    match /mediaAssets/{assetId} {
+      allow get: if isValidId(assetId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(assetId)
+        && isValidMediaAsset(incoming(), assetId)
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || ('ownerUid' in incoming() && incoming().ownerUid == request.auth.uid)
+        );
+      allow update: if isSignedIn()
+        && isValidId(assetId)
+        && isValidMediaAsset(incoming(), assetId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'filename', 'mimeType', 'dataBase64', 'chunkCount', 'totalSize', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(assetId) && isAdmin();
+    }
+
+    match /mediaAssetChunks/{chunkId} {
+      allow get: if isValidCompositeId(chunkId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidCompositeId(chunkId)
+        && isValidMediaAssetChunk(incoming(), chunkId)
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || ('ownerUid' in incoming() && incoming().ownerUid == request.auth.uid)
+        );
+      allow update: if isSignedIn()
+        && isValidCompositeId(chunkId)
+        && isValidMediaAssetChunk(incoming(), chunkId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().assetId == existing().assetId
+        && incoming().partIndex == existing().partIndex
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['dataBase64', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidCompositeId(chunkId) && isAdmin();
+    }
+
+    match /privateMediaAssets/{assetId} {
+      allow get: if isSignedIn() && isValidId(assetId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(assetId)
+        && isValidPrivateMediaAsset(incoming(), assetId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(assetId)
+        && isValidPrivateMediaAsset(incoming(), assetId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().kind == existing().kind
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'storageKey', 'fileName', 'mimeType', 'fileSize', 'chunkCount', 'dataBase64', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(assetId) && isAdmin();
+    }
+
+    match /privateMediaChunks/{chunkId} {
+      allow get: if isSignedIn() && isValidCompositeId(chunkId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidCompositeId(chunkId)
+        && isValidPrivateMediaChunk(incoming(), chunkId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidCompositeId(chunkId)
+        && isValidPrivateMediaChunk(incoming(), chunkId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().assetId == existing().assetId
+        && incoming().partIndex == existing().partIndex
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['dataBase64', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidCompositeId(chunkId) && isAdmin();
+    }
+
+    match /poemSubmissions/{submissionId} {
+      allow get: if isSignedIn()
+        && isValidId(submissionId)
+        && (isAdmin() || existing().authorUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (isAdmin() || resource.data.authorUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidPoemSubmission(incoming(), submissionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().authorUid == request.auth.uid
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedPoemId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidPoemSubmission(incoming(), submissionId)
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'authorPhotoUrl', 'title', 'cycle', 'year', 'content', 'note',
+              'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
+              'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
+              'status', 'workStatus', 'moderationNote', 'publishedPoemId',
+              'userNotifiedAt', 'readByAuthorUser', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedPoemId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'authorPhotoUrl', 'title', 'cycle', 'year', 'content', 'note',
+              'fontSize', 'textAlign', 'lineSpacing', 'textColor', 'backgroundColor',
+              'imageUrl', 'imagePalette', 'soundcloudTrack', 'soundcloudTracks',
+              'workStatus', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status != 'pending'
+            && 'userNotifiedAt' in existing()
+            && incoming().readByAuthorUser == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readByAuthorUser', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn()
+        && isValidId(submissionId)
+        && (isAdmin() || (isOwner(existing().authorUid) && existing().status == 'rejected'));
+    }
+
+    match /proseSubmissions/{submissionId} {
+      allow get: if isSignedIn()
+        && isValidId(submissionId)
+        && (isAdmin() || existing().authorUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (isAdmin() || resource.data.authorUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidProseSubmission(incoming(), submissionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().authorUid == request.auth.uid
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedProseId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidProseSubmission(incoming(), submissionId)
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'authorPhotoUrl', 'title', 'genre', 'slogan', 'excerpt',
+              'content', 'pages', 'totalWords', 'moodboardUrls', 'status', 'workStatus',
+              'moderationNote', 'publishedProseId', 'userNotifiedAt', 'readByAuthorUser', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedProseId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'authorPhotoUrl', 'title', 'genre', 'slogan', 'excerpt',
+              'content', 'pages', 'totalWords', 'moodboardUrls', 'workStatus', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status != 'pending'
+            && 'userNotifiedAt' in existing()
+            && incoming().readByAuthorUser == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readByAuthorUser', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn()
+        && isValidId(submissionId)
+        && (isAdmin() || (isOwner(existing().authorUid) && existing().status == 'rejected'));
+    }
+
+    match /adminSecrets/{secretId} {
+      allow get: if isSignedIn() && isValidId(secretId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(secretId)
+        && isValidAdminSecret(incoming(), secretId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(secretId)
+        && isValidAdminSecret(incoming(), secretId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'telegramBotToken', 'monobankJarWatermark', 'processedMonobankTxIds', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(secretId) && isAdmin();
+    }
+
+    match /monthlySelections/{selectionId} {
+      allow get: if isValidId(selectionId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(selectionId)
+        && isValidMonthlySelection(incoming(), selectionId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(selectionId)
+        && isValidMonthlySelection(incoming(), selectionId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'monthKey', 'title', 'description', 'tracks', 'order', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(selectionId) && isAdmin();
+    }
+
+    match /siteFeedback/{feedbackId} {
+      allow get: if isSignedIn()
+        && isValidId(feedbackId)
+        && (isAdmin() || ('authorUid' in existing() && existing().authorUid == request.auth.uid));
+      allow list: if isSignedIn()
+        && (isAdmin() || ('authorUid' in resource.data && resource.data.authorUid == request.auth.uid));
+      allow create: if isSignedIn()
+        && isValidId(feedbackId)
+        && isValidSiteFeedback(incoming(), feedbackId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            'authorUid' in incoming()
+            && incoming().authorUid == request.auth.uid
+            && incoming().readByAdmin == false
+            && incoming().readByUser == true
+            && !('adminReply' in incoming())
+            && !('adminReplyAt' in incoming())
+            && !('adminReplyAuthorName' in incoming())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(feedbackId)
+        && isValidSiteFeedback(incoming(), feedbackId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (!('authorUid' in existing()) && !('authorUid' in incoming()))
+          || ('authorUid' in existing() && 'authorUid' in incoming() && incoming().authorUid == existing().authorUid)
+        )
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'readByAdmin', 'readByUser', 'adminReply', 'adminReplyAt', 'adminReplyAuthorName', 'updatedAt'
+            ])
+          )
+          || (
+            'authorUid' in existing()
+            && isOwner(existing().authorUid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readByUser', 'updatedAt'])
+            && incoming().readByUser == true
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(feedbackId) && isAdmin();
+    }
+
+    match /weeklyHighlights/{highlightId} {
+      allow get: if isValidId(highlightId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(highlightId)
+        && isValidWeeklyHighlight(incoming(), highlightId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(highlightId)
+        && isValidWeeklyHighlight(incoming(), highlightId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().targetType == existing().targetType
+        && incoming().weekKey == existing().weekKey
+        && incoming().periodStart == existing().periodStart
+        && incoming().periodEnd == existing().periodEnd
+        && incoming().selectedAt == existing().selectedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'periodLabel', 'sourcePoemId', 'sourceProseId', 'sourceSubmissionId',
+          'authorUid', 'authorName', 'authorPhotoUrl', 'title', 'content',
+          'cycle', 'year', 'note', 'fontSize', 'textAlign', 'lineSpacing',
+          'textColor', 'backgroundColor', 'imageUrl', 'imagePalette',
+          'soundcloudTrack', 'soundcloudTracks', 'genre', 'pages', 'totalWords',
+          'slogan', 'chapters', 'moodboardUrls', 'publishedAt',
+          'ratingAverage', 'ratingCount', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(highlightId) && isAdmin();
+    }
+
+    match /songs/{songId} {
+      allow get: if isValidId(songId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(songId)
+        && isValidSong(incoming(), songId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(songId)
+        && isValidSong(incoming(), songId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().addedAt == existing().addedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'artist', 'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'order', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(songId) && isAdmin();
+    }
+
+    match /songCollections/{collectionId} {
+      allow get: if isValidId(collectionId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(collectionId)
+        && isValidSongCollection(incoming(), collectionId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(collectionId)
+        && isValidSongCollection(incoming(), collectionId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'text', 'photos', 'tracks', 'order', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(collectionId) && isAdmin();
+    }
+
+    match /songLikes/{songId} {
+      allow get: if isValidId(songId);
+      allow list: if true;
+      allow create: if isSignedIn()
+        && isValidId(songId)
+        && isValidSongLikeList(incoming(), songId)
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(songId)
+        && isValidSongLikeList(incoming(), songId)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().songId == existing().songId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['likedUids', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(songId) && isAdmin();
+    }
+
+    match /songSubmissions/{submissionId} {
+      allow get: if isSignedIn()
+        && isValidId(submissionId)
+        && (isAdmin() || existing().authorUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (isAdmin() || resource.data.authorUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidSongSubmission(incoming(), submissionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().authorUid == request.auth.uid
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedSongId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(submissionId)
+        && isValidSongSubmission(incoming(), submissionId)
+        && incoming().id == existing().id
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'authorPhotoUrl', 'title', 'artist',
+              'soundcloudUrl', 'embedTargetUrl', 'artworkUrl', 'note',
+              'status', 'moderationNote', 'publishedSongId', 'userNotifiedAt', 'readByAuthorUser', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status == 'pending'
+            && incoming().status == 'pending'
+            && !('moderationNote' in incoming())
+            && !('publishedSongId' in incoming())
+            && !('userNotifiedAt' in incoming())
+            && !('readByAuthorUser' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorName', 'authorPhotoUrl', 'title', 'artist', 'note', 'updatedAt'
+            ])
+          )
+          || (
+            isOwner(existing().authorUid)
+            && existing().status != 'pending'
+            && 'userNotifiedAt' in existing()
+            && incoming().readByAuthorUser == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['readByAuthorUser', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn()
+        && isValidId(submissionId)
+        && (isAdmin() || (isOwner(existing().authorUid) && (existing().status == 'rejected' || existing().status == 'pending')));
+    }
+
+    match /guestAccounts/{accountId} {
+      allow read, write: if false;
+    }
+
+    match /paymentIntents/{intentId} {
+      allow read, write: if false;
+    }
+  }
+}
