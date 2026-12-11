@@ -21,6 +21,7 @@ import {
   type SiteDatabase,
 } from './seedData.ts';
 import {
+  normalizeHomeMarqueeConfig,
   normalizeHomeRepeatersConfig,
   type AdminNotificationItem,
   type AdminNotificationsResponse,
@@ -51,6 +52,7 @@ import {
 import { applyCloudTelegramBotToken } from '../src/api/telegramBot.ts';
 import { buildVisitStatisticsReport } from '../src/api/visitAnalytics.ts';
 import { getWeekPeriodForDate } from './weeklyHighlights.ts';
+import { broadcastChatEvent } from './chat.ts';
 import {
   backupReferencedLocalMediaToFirestore,
   cloudSyncState,
@@ -689,6 +691,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       contactEmail: db.contactEmail,
       interviews: db.interviews,
       homeRepeaters: normalizeHomeRepeatersConfig(db.homeRepeaters),
+      homeMarquee: normalizeHomeMarqueeConfig(db.homeMarquee),
       contactMessages: db.contactMessages,
       poems: db.poems,
       poemSubmissions: sortedSubmissions,
@@ -3462,6 +3465,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       homeActionMonobankTitle,
       homeActionInterviewsTitle,
       homeRepeaters,
+      homeMarquee,
       proseAuthDiscountPercent,
       proseTelegramDiscountPercent,
       showVisitorCounter,
@@ -3484,6 +3488,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       homeActionMonobankTitle?: string;
       homeActionInterviewsTitle?: string;
       homeRepeaters?: unknown;
+      homeMarquee?: unknown;
       proseAuthDiscountPercent?: number;
       proseTelegramDiscountPercent?: number;
       showVisitorCounter?: boolean;
@@ -3563,6 +3568,12 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     if (homeRepeaters !== undefined) {
       db.homeRepeaters = normalizeHomeRepeatersConfig(homeRepeaters);
+    }
+
+    let marqueeUpdated = false;
+    if (homeMarquee !== undefined) {
+      db.homeMarquee = normalizeHomeMarqueeConfig(homeMarquee);
+      marqueeUpdated = true;
     }
 
     if (heroLeadText !== undefined) {
@@ -3796,6 +3807,10 @@ export function registerAuthorRoutes(app: express.Express): void {
     }
 
     saveDatabase(db, { slices: ['meta'] });
+    const normalizedMarquee = normalizeHomeMarqueeConfig(db.homeMarquee);
+    if (marqueeUpdated) {
+      broadcastChatEvent({ type: 'site:marquee', homeMarquee: normalizedMarquee });
+    }
     res.json({
       heroLeadText: db.heroLeadText,
       authorAboutText: db.authorAboutText,
@@ -3825,6 +3840,7 @@ export function registerAuthorRoutes(app: express.Express): void {
           : 'Підтримати',
       homeActionInterviewsTitle: db.homeActionInterviewsTitle || 'Розмови',
       homeRepeaters: normalizeHomeRepeatersConfig(db.homeRepeaters),
+      homeMarquee: normalizedMarquee,
       proseAuthDiscountPercent: db.proseAuthDiscountPercent,
       proseTelegramDiscountPercent: db.proseTelegramDiscountPercent ?? 50,
       storeAuthDiscountPercent: 0,

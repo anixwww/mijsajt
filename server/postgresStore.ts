@@ -65,6 +65,7 @@ export function buildSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown
         homeActionMonobankTitle: dbObj.homeActionMonobankTitle,
         homeActionInterviewsTitle: dbObj.homeActionInterviewsTitle,
         homeRepeaters: dbObj.homeRepeaters,
+        homeMarquee: dbObj.homeMarquee,
         telegramChannelId: dbObj.telegramChannelId,
         storeAuthDiscountPercent: dbObj.storeAuthDiscountPercent,
         proseAuthDiscountPercent: dbObj.proseAuthDiscountPercent,

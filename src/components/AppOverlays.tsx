@@ -9,6 +9,7 @@ import { useUiStore } from '../store/useUiStore.ts';
 import type {
   ChatMessageAttachment,
   GuestUser,
+  HomeMarqueeConfig,
   HomePayload,
   HomeRepeatersConfig,
   InterviewLinkItem,
@@ -100,6 +101,7 @@ export interface AppOverlaysProps {
   handleHomeActionMonobankUpdated: (title: string) => void;
   handleHomeActionInterviewsUpdated: (title: string) => void;
   handleHomeRepeatersUpdated: (nextRepeaters: HomeRepeatersConfig) => void;
+  handleHomeMarqueeUpdated?: (nextMarquee: HomeMarqueeConfig) => void;
   handleShowVisitorCounterUpdated?: (show: boolean) => void;
   activePlayingSongId?: string | null;
   activePlayingSongUrl?: string | null;
@@ -145,6 +147,7 @@ export const AppOverlays = memo(function AppOverlays({
   handleHomeActionMonobankUpdated,
   handleHomeActionInterviewsUpdated,
   handleHomeRepeatersUpdated,
+  handleHomeMarqueeUpdated,
   handleShowVisitorCounterUpdated,
   activePlayingSongId = null,
   activePlayingSongUrl = null,
@@ -503,6 +506,7 @@ export const AppOverlays = memo(function AppOverlays({
             onHomeActionMonobankUpdated={handleHomeActionMonobankUpdated}
             onHomeActionInterviewsUpdated={handleHomeActionInterviewsUpdated}
             onHomeRepeatersUpdated={handleHomeRepeatersUpdated}
+            onHomeMarqueeUpdated={handleHomeMarqueeUpdated}
             onShowVisitorCounterUpdated={handleShowVisitorCounterUpdated}
           />
         </Suspense>

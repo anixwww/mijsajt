@@ -580,6 +580,146 @@ export function normalizeHomeRepeatersConfig(raw: unknown): HomeRepeatersConfig 
   };
 }
 
+export type MarqueeDirection = 'left' | 'right';
+
+export interface HomeMarqueeConfig {
+  enabled: boolean;
+  speed: number;
+  direction: MarqueeDirection;
+  pauseOnHover: boolean;
+  fontSizePx: number;
+  gapPx: number;
+  backgroundColor: string;
+  showActivity: boolean;
+  activityLimit: number;
+  activityTitle: string;
+  activityHeaderColor: string;
+  activityIconColor: string;
+  showDonations: boolean;
+  donationsLimit: number;
+  donationsTitle: string;
+  donationsHeaderColor: string;
+  donationsIconColor: string;
+  showIcons: boolean;
+  showRank: boolean;
+  rankColor: string;
+  nameColor: string;
+  nameBold: boolean;
+  amountColor: string;
+}
+
+export const DEFAULT_HOME_MARQUEE: HomeMarqueeConfig = {
+  enabled: true,
+  speed: 52,
+  direction: 'left',
+  pauseOnHover: true,
+  fontSizePx: 12,
+  gapPx: 12,
+  backgroundColor: '',
+  showActivity: true,
+  activityLimit: 3,
+  activityTitle: 'Активність:',
+  activityHeaderColor: '',
+  activityIconColor: '',
+  showDonations: true,
+  donationsLimit: 20,
+  donationsTitle: 'Донати:',
+  donationsHeaderColor: '',
+  donationsIconColor: '',
+  showIcons: true,
+  showRank: true,
+  rankColor: '',
+  nameColor: '',
+  nameBold: true,
+  amountColor: '',
+};
+
+function sanitizeMarqueeHexColor(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  return '';
+}
+
+function clampMarqueeNumber(raw: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function sanitizeMarqueeTitle(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim().slice(0, 40);
+  return trimmed || fallback;
+}
+
+export function normalizeHomeMarqueeConfig(raw: unknown): HomeMarqueeConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_HOME_MARQUEE };
+  }
+  const obj = raw as Record<string, unknown>;
+  const direction: MarqueeDirection =
+    obj.direction === 'right' ? 'right' : DEFAULT_HOME_MARQUEE.direction;
+
+  return {
+    enabled:
+      typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_HOME_MARQUEE.enabled,
+    speed: clampMarqueeNumber(obj.speed, 15, 200, DEFAULT_HOME_MARQUEE.speed),
+    direction,
+    pauseOnHover:
+      typeof obj.pauseOnHover === 'boolean'
+        ? obj.pauseOnHover
+        : DEFAULT_HOME_MARQUEE.pauseOnHover,
+    fontSizePx: clampMarqueeNumber(obj.fontSizePx, 10, 20, DEFAULT_HOME_MARQUEE.fontSizePx),
+    gapPx: clampMarqueeNumber(obj.gapPx, 6, 40, DEFAULT_HOME_MARQUEE.gapPx),
+    backgroundColor: sanitizeMarqueeHexColor(obj.backgroundColor),
+    showActivity:
+      typeof obj.showActivity === 'boolean'
+        ? obj.showActivity
+        : DEFAULT_HOME_MARQUEE.showActivity,
+    activityLimit: clampMarqueeNumber(
+      obj.activityLimit,
+      1,
+      10,
+      DEFAULT_HOME_MARQUEE.activityLimit
+    ),
+    activityTitle: sanitizeMarqueeTitle(
+      obj.activityTitle,
+      DEFAULT_HOME_MARQUEE.activityTitle
+    ),
+    activityHeaderColor: sanitizeMarqueeHexColor(obj.activityHeaderColor),
+    activityIconColor: sanitizeMarqueeHexColor(obj.activityIconColor),
+    showDonations:
+      typeof obj.showDonations === 'boolean'
+        ? obj.showDonations
+        : DEFAULT_HOME_MARQUEE.showDonations,
+    donationsLimit: clampMarqueeNumber(
+      obj.donationsLimit,
+      1,
+      20,
+      DEFAULT_HOME_MARQUEE.donationsLimit
+    ),
+    donationsTitle: sanitizeMarqueeTitle(
+      obj.donationsTitle,
+      DEFAULT_HOME_MARQUEE.donationsTitle
+    ),
+    donationsHeaderColor: sanitizeMarqueeHexColor(obj.donationsHeaderColor),
+    donationsIconColor: sanitizeMarqueeHexColor(obj.donationsIconColor),
+    showIcons:
+      typeof obj.showIcons === 'boolean' ? obj.showIcons : DEFAULT_HOME_MARQUEE.showIcons,
+    showRank:
+      typeof obj.showRank === 'boolean' ? obj.showRank : DEFAULT_HOME_MARQUEE.showRank,
+    rankColor: sanitizeMarqueeHexColor(obj.rankColor),
+    nameColor: sanitizeMarqueeHexColor(obj.nameColor),
+    nameBold:
+      typeof obj.nameBold === 'boolean' ? obj.nameBold : DEFAULT_HOME_MARQUEE.nameBold,
+    amountColor: sanitizeMarqueeHexColor(obj.amountColor),
+  };
+}
+
 export interface HomePayload {
   heroLeadText: string;
   authorAboutText?: string;
@@ -600,6 +740,7 @@ export interface HomePayload {
   homeActionMonobankTitle?: string;
   homeActionInterviewsTitle?: string;
   homeRepeaters?: HomeRepeatersConfig;
+  homeMarquee?: HomeMarqueeConfig;
   proseAuthDiscountPercent?: number;
   proseTelegramDiscountPercent?: number;
   storeAuthDiscountPercent?: number;

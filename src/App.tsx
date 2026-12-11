@@ -47,6 +47,7 @@ import { useUiStore } from './store/useUiStore.ts';
 import type {
   BlogPost,
   GuestUser,
+  HomeMarqueeConfig,
   HomeRepeatersConfig,
   InterviewLinkItem,
   Poem,
@@ -1076,6 +1077,10 @@ export default function App() {
     (nextRepeaters: HomeRepeatersConfig) => updateHomeFields({ homeRepeaters: nextRepeaters }),
     [updateHomeFields]
   );
+  const handleHomeMarqueeUpdated = useCallback(
+    (nextMarquee: HomeMarqueeConfig) => updateHomeFields({ homeMarquee: nextMarquee }),
+    [updateHomeFields]
+  );
   const handleShowVisitorCounterUpdated = useCallback(
     (show: boolean) => updateHomeFields({ showVisitorCounter: show }),
     [updateHomeFields]
@@ -1447,6 +1452,7 @@ export default function App() {
                     }`}
                   >
                     <HeadphonesMiniPlayer
+                      fullWidth
                       activeSong={activeSong}
                       songPlaylist={songPlaylist}
                       isPlaying={songIsPlaying}

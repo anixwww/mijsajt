@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Check, Loader2, MessageSquare, Pencil, Send, Star, Trash2, User, X } from 'lucide-react';
+import { Check, Loader2, MessageSquare, Pencil, Star, Trash2, User, X } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { List, useDynamicRowHeight, type RowComponentProps } from 'react-window';
 import type { GuestUser, Poem, ProseWork, ReviewItem, StoreProduct } from '../types.ts';
@@ -14,6 +14,7 @@ import {
   fetchJsonWithRetry,
   parseJsonResponseSafe,
 } from '../utils/safeFetchJson.ts';
+import { SocialPlatformIcon } from './SocialIcons.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
 
 interface ReviewsBlockProps {
@@ -915,26 +916,17 @@ export const ReviewsBlock = memo(function ReviewsBlock({
               type="submit"
               disabled={!canSubmit}
               aria-label={submitLabel}
-              aria-hidden={isTransparent && !canSubmit && !submitting}
-              tabIndex={isTransparent && !canSubmit && !submitting ? -1 : undefined}
               title={submitLabel}
               style={isTransparent && textColor ? { color: textColor } : undefined}
-              className={
-                isTransparent
-                  ? `inline-flex items-center justify-center w-9 h-9 rounded-xl bg-transparent transition-all duration-150 shrink-0 ${
-                      canSubmit || submitting
-                        ? 'opacity-100 scale-100 hover:opacity-80 active:scale-[0.95] cursor-pointer'
-                        : 'opacity-0 scale-90 pointer-events-none'
-                    } ${textColor ? '' : 'text-pine dark:text-silver'}`
-                  : 'inline-flex items-center justify-center w-10 h-9 rounded-xl bg-pine text-paper dark:bg-silver dark:text-night hover:opacity-95 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0'
-              }
+              className={`inline-flex items-center justify-center gap-1 h-10 px-2 sm:px-2.5 bg-transparent border-0 hover:opacity-80 active:scale-[0.95] transition-all shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none text-xs font-medium tabular-nums whitespace-nowrap ${
+                isTransparent && textColor ? '' : 'text-ink dark:text-paper'
+              }`}
             >
+              <span>Відправити</span>
               {submitting ? (
-                <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.9} />
-              ) : hasSelectedRating && !hasComment ? (
-                <Check className="w-4 h-4" strokeWidth={2.2} />
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.9} />
               ) : (
-                <Send className="w-4 h-4" strokeWidth={1.9} />
+                <SocialPlatformIcon platform="telegram" className="w-3.5 h-3.5 shrink-0" />
               )}
             </button>
           </div>

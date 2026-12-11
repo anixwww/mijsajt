@@ -20,14 +20,17 @@ import {
   X,
 } from 'lucide-react';
 import {
+  normalizeHomeMarqueeConfig,
   type ChatMessageAttachment,
   type ChatMetaState,
   type GlobalChatMessage,
   type GuestUser,
+  type HomeMarqueeConfig,
   type Song,
   type UserLeaderboardResponse,
 } from '../types.ts';
 import { useAuthStore } from '../store/useAuthStore.ts';
+import { useCatalogStore } from '../store/useCatalogStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import {
   CHAT_CACHE_UPDATED_EVENT,
@@ -141,9 +144,18 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const unreadChatMentionsCount = useAuthStore((s) => s.unreadChatMentionsCount);
   const hasChatUnread = !chatModalOpen && (hasUnreadReply || unreadChatMentionsCount > 0);
 
+  const rawHomeMarquee = useCatalogStore(
+    (s) => s.catalog?.homeMarquee ?? s.homeShell?.homeMarquee
+  );
+  const marqueeConfig = useMemo(
+    () => normalizeHomeMarqueeConfig(rawHomeMarquee),
+    [rawHomeMarquee]
+  );
+
   const [topDonors, setTopDonors] = useState<UserLeaderboardResponse['donors']>([]);
   const [topActivity, setTopActivity] = useState<UserLeaderboardResponse['activity']>([]);
   const [shouldScrollMarquee, setShouldScrollMarquee] = useState(false);
+  const [marqueeTrackWidth, setMarqueeTrackWidth] = useState(0);
 
   const marqueeContainerRef = useRef<HTMLDivElement | null>(null);
   const marqueeTrackRef = useRef<HTMLDivElement | null>(null);
@@ -486,6 +498,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             hasMore?: boolean;
             message?: GlobalChatMessage;
             chatMeta?: ChatMetaState;
+            homeMarquee?: HomeMarqueeConfig;
             clientMessageId?: string;
             id?: string;
             reactions?: Record<string, string[]>;
@@ -493,6 +506,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             authenticated?: boolean;
             error?: string;
           };
+
+          if (payload.type === 'site:marquee' && payload.homeMarquee) {
+            useCatalogStore.getState().updateHomeFields({
+              homeMarquee: normalizeHomeMarqueeConfig(payload.homeMarquee),
+            });
+            return;
+          }
 
           if (payload.type === 'chat:init' || payload.type === 'chat:refresh') {
             if (Array.isArray(payload.messages)) {
@@ -508,6 +528,11 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             if (payload.chatMeta) {
               chatMetaRef.current = payload.chatMeta;
               setChatMeta(payload.chatMeta);
+            }
+            if (payload.homeMarquee) {
+              useCatalogStore.getState().updateHomeFields({
+                homeMarquee: normalizeHomeMarqueeConfig(payload.homeMarquee),
+              });
             }
             return;
           }
@@ -1077,7 +1102,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     return () => window.cancelAnimationFrame(raf);
   }, [showNews, newsOpen, scrollChatToBottom]);
 
-  // Combine Top 3 Activity and Top 20 Donors for the marquee items (section label once, followed by list)
+  // Combine Activity and Donors for the marquee items using admin marquee settings
   const marqueeItems = useMemo(() => {
     const list: Array<{
       key: string;
@@ -1088,64 +1113,80 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
       icon?: 'activity' | 'donation';
       isHeader?: boolean;
     }> = [];
-    const activityList = topActivity.slice(0, 3);
-    if (activityList.length > 0) {
-      list.push({
-        key: 'act-header',
-        text: 'Активність:',
-        icon: 'activity',
-        isHeader: true,
-      });
-      for (const act of activityList) {
-        const suffix = `· ${formatPointsLabel(act.points)}`;
+    if (marqueeConfig.showActivity) {
+      const activityList = topActivity.slice(0, marqueeConfig.activityLimit);
+      if (activityList.length > 0) {
         list.push({
-          key: `act-${act.uid}`,
-          text: `#${act.rank} ${act.displayName} ${suffix}`,
-          rankPrefix: `#${act.rank}`,
-          displayName: act.displayName,
-          valueSuffix: suffix,
+          key: 'act-header',
+          text: marqueeConfig.activityTitle,
           icon: 'activity',
+          isHeader: true,
         });
+        for (const act of activityList) {
+          const suffix = `· ${formatPointsLabel(act.points)}`;
+          list.push({
+            key: `act-${act.uid}`,
+            text: `#${act.rank} ${act.displayName} ${suffix}`,
+            rankPrefix: `#${act.rank}`,
+            displayName: act.displayName,
+            valueSuffix: suffix,
+            icon: 'activity',
+          });
+        }
       }
     }
-    const donorsList = topDonors.slice(0, 20);
-    if (donorsList.length > 0) {
-      list.push({
-        key: 'don-header',
-        text: 'Донати:',
-        icon: 'donation',
-        isHeader: true,
-      });
-      for (const don of donorsList) {
-        const suffix = `· ${don.totalAmountUah.toLocaleString('uk-UA')} ₴`;
+    if (marqueeConfig.showDonations) {
+      const donorsList = topDonors.slice(0, marqueeConfig.donationsLimit);
+      if (donorsList.length > 0) {
         list.push({
-          key: `don-${don.id}`,
-          text: `#${don.rank} ${don.displayName} ${suffix}`,
-          rankPrefix: `#${don.rank}`,
-          displayName: don.displayName,
-          valueSuffix: suffix,
+          key: 'don-header',
+          text: marqueeConfig.donationsTitle,
           icon: 'donation',
+          isHeader: true,
         });
+        for (const don of donorsList) {
+          const suffix = `· ${don.totalAmountUah.toLocaleString('uk-UA')} ₴`;
+          list.push({
+            key: `don-${don.id}`,
+            text: `#${don.rank} ${don.displayName} ${suffix}`,
+            rankPrefix: `#${don.rank}`,
+            displayName: don.displayName,
+            valueSuffix: suffix,
+            icon: 'donation',
+          });
+        }
       }
     }
     return list;
-  }, [topActivity, topDonors]);
+  }, [
+    topActivity,
+    topDonors,
+    marqueeConfig.showActivity,
+    marqueeConfig.activityLimit,
+    marqueeConfig.activityTitle,
+    marqueeConfig.showDonations,
+    marqueeConfig.donationsLimit,
+    marqueeConfig.donationsTitle,
+  ]);
 
   useEffect(() => {
-    if (!heroMarqueeVisible || marqueeItems.length === 0) {
+    if (!marqueeConfig.enabled || !heroMarqueeVisible || marqueeItems.length === 0) {
       setShouldScrollMarquee(false);
+      setMarqueeTrackWidth(0);
       return;
     }
     const containerEl = marqueeContainerRef.current;
     const trackEl = marqueeTrackRef.current;
     if (!containerEl || !trackEl) {
       setShouldScrollMarquee(false);
+      setMarqueeTrackWidth(0);
       return;
     }
 
     const updateScrollState = () => {
       const containerWidth = containerEl.clientWidth;
       const trackWidth = trackEl.scrollWidth;
+      setMarqueeTrackWidth(trackWidth);
       setShouldScrollMarquee(containerWidth > 0 && trackWidth > containerWidth + 2);
     };
 
@@ -1160,50 +1201,119 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     observer.observe(containerEl);
     observer.observe(trackEl);
     return () => observer.disconnect();
-  }, [heroMarqueeVisible, marqueeItems]);
+  }, [
+    marqueeConfig.enabled,
+    marqueeConfig.fontSizePx,
+    marqueeConfig.gapPx,
+    marqueeConfig.showIcons,
+    marqueeConfig.showRank,
+    marqueeConfig.nameBold,
+    heroMarqueeVisible,
+    marqueeItems,
+  ]);
 
-  const marqueeDurationSec = Math.max(14, Math.round(marqueeItems.length * 2.8));
+  const effectiveSpeedPx = Math.max(15, Math.min(200, marqueeConfig.speed));
+  const marqueeDurationSec =
+    marqueeTrackWidth > 0
+      ? Math.max(3, Number((marqueeTrackWidth / effectiveSpeedPx).toFixed(2)))
+      : Math.max(8, Math.round((marqueeItems.length * 140) / effectiveSpeedPx));
 
-  const renderMarqueeItemContent = (item: (typeof marqueeItems)[number]) => (
-    <>
-      {item.isHeader && item.icon === 'donation' && (
-        <Coffee
-          className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0"
-          aria-hidden="true"
-        />
-      )}
-      {item.isHeader && item.icon === 'activity' && (
-        <Flame className="w-3.5 h-3.5 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
-      )}
-      {item.displayName ? (
-        <span className="inline-flex items-baseline gap-1.5">
-          <span className="text-[10px] font-semibold tabular-nums text-ink-muted/80 dark:text-zinc-400">
-            {item.rankPrefix}
+  const marqueeMetaFontSize = Math.max(9, Math.round(marqueeConfig.fontSizePx * 0.85));
+  const marqueeIconSize = Math.max(11, Math.round(marqueeConfig.fontSizePx * 1.15));
+
+  const renderMarqueeItemContent = (item: (typeof marqueeItems)[number]) => {
+    const headerColor =
+      item.icon === 'donation'
+        ? marqueeConfig.donationsHeaderColor || undefined
+        : marqueeConfig.activityHeaderColor || undefined;
+    const iconColor =
+      item.icon === 'donation'
+        ? marqueeConfig.donationsIconColor || marqueeConfig.donationsHeaderColor || undefined
+        : marqueeConfig.activityIconColor || marqueeConfig.activityHeaderColor || undefined;
+
+    return (
+      <>
+        {marqueeConfig.showIcons && item.isHeader && item.icon === 'donation' && (
+          <Coffee
+            style={{
+              width: `${marqueeIconSize}px`,
+              height: `${marqueeIconSize}px`,
+              ...(iconColor ? { color: iconColor } : {}),
+            }}
+            className={`${iconColor ? '' : 'text-amber-600 dark:text-amber-300'} shrink-0`}
+            aria-hidden="true"
+          />
+        )}
+        {marqueeConfig.showIcons && item.isHeader && item.icon === 'activity' && (
+          <Flame
+            style={{
+              width: `${marqueeIconSize}px`,
+              height: `${marqueeIconSize}px`,
+              ...(iconColor ? { color: iconColor } : {}),
+            }}
+            className={`${iconColor ? '' : 'text-amber-500 dark:text-amber-300'} shrink-0`}
+            aria-hidden="true"
+          />
+        )}
+        {item.displayName ? (
+          <span className="inline-flex items-baseline gap-1.5">
+            {marqueeConfig.showRank && (
+              <span
+                style={{
+                  fontSize: `${marqueeMetaFontSize}px`,
+                  ...(marqueeConfig.rankColor ? { color: marqueeConfig.rankColor } : {}),
+                }}
+                className={`font-semibold tabular-nums ${
+                  marqueeConfig.rankColor ? '' : 'text-ink-muted/80 dark:text-zinc-400'
+                }`}
+              >
+                {item.rankPrefix}
+              </span>
+            )}
+            <span
+              style={marqueeConfig.nameColor ? { color: marqueeConfig.nameColor } : undefined}
+              className={`${marqueeConfig.nameBold ? 'font-semibold' : 'font-medium'} ${
+                marqueeConfig.nameColor ? '' : 'text-ink dark:text-white'
+              }`}
+            >
+              {item.displayName}
+            </span>
+            <span
+              style={{
+                fontSize: `${marqueeMetaFontSize}px`,
+                ...(marqueeConfig.amountColor ? { color: marqueeConfig.amountColor } : {}),
+              }}
+              className={`font-medium tabular-nums ${
+                marqueeConfig.amountColor ? '' : 'text-ink-muted/80 dark:text-zinc-400'
+              }`}
+            >
+              {item.valueSuffix}
+            </span>
           </span>
-          <span className="font-semibold text-ink dark:text-white">
-            {item.displayName}
+        ) : (
+          <span
+            style={{
+              fontSize: `${marqueeMetaFontSize}px`,
+              ...(headerColor ? { color: headerColor } : {}),
+            }}
+            className={
+              item.isHeader
+                ? `font-bold uppercase tracking-[0.11em] ${
+                    headerColor
+                      ? ''
+                      : item.icon === 'donation' || item.icon === 'activity'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-ink-muted dark:text-zinc-400'
+                  }`
+                : 'font-medium text-ink-muted dark:text-zinc-400'
+            }
+          >
+            {item.text}
           </span>
-          <span className="text-[10px] font-medium tabular-nums text-ink-muted/80 dark:text-zinc-400">
-            {item.valueSuffix}
-          </span>
-        </span>
-      ) : (
-        <span
-          className={
-            item.isHeader
-              ? `text-[10px] font-bold uppercase tracking-[0.11em] ${
-                  item.icon === 'donation' || item.icon === 'activity'
-                    ? 'text-amber-700 dark:text-amber-300'
-                    : 'text-ink-muted dark:text-zinc-400'
-                }`
-              : 'font-medium text-ink-muted dark:text-zinc-400'
-          }
-        >
-          {item.text}
-        </span>
-      )}
-    </>
-  );
+        )}
+      </>
+    );
+  };
 
   const marqueeElement =
     marqueeItems.length > 0 ? (
@@ -1212,7 +1322,14 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         onClick={onOpenLeaderboard}
         aria-label="Рейтинг активності та донатів — відкрити повний список"
         title="Топ активності та донатів"
-        className="group/donors relative block w-full min-w-0 overflow-hidden bg-transparent py-0 text-left transition-opacity duration-200 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 cursor-pointer"
+        style={
+          marqueeConfig.backgroundColor
+            ? { backgroundColor: marqueeConfig.backgroundColor }
+            : undefined
+        }
+        className={`group/donors relative block w-full min-w-0 overflow-hidden text-left transition-opacity duration-200 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600/50 cursor-pointer ${
+          marqueeConfig.backgroundColor ? 'rounded-xl px-2.5 py-1' : 'bg-transparent py-0'
+        }`}
       >
         <div
           ref={marqueeContainerRef}
@@ -1224,22 +1341,30 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         >
           <div
             style={
-              shouldScrollMarquee
-                ? ({
-                    '--donor-marquee-duration': `${marqueeDurationSec}s`,
-                    animationDuration: `${marqueeDurationSec}s`,
-                  } as React.CSSProperties)
-                : undefined
+              {
+                fontSize: `${marqueeConfig.fontSizePx}px`,
+                ...(shouldScrollMarquee
+                  ? {
+                      '--donor-marquee-duration': `${marqueeDurationSec}s`,
+                      animationDuration: `${marqueeDurationSec}s`,
+                      gap: `${marqueeConfig.gapPx}px`,
+                      paddingRight: `${marqueeConfig.gapPx}px`,
+                    }
+                  : {}),
+              } as React.CSSProperties
             }
             className={`${
               shouldScrollMarquee
-                ? 'hero-donor-marquee gap-3 pr-3 hover:[animation-play-state:paused]'
+                ? `hero-donor-marquee ${
+                    marqueeConfig.direction === 'right' ? 'hero-donor-marquee-right' : ''
+                  } ${marqueeConfig.pauseOnHover ? 'hover:[animation-play-state:paused]' : ''}`
                 : 'flex'
-            } flex-nowrap w-max items-center text-xs text-ink-muted dark:text-parchment/75 whitespace-nowrap`}
+            } flex-nowrap w-max items-center text-ink-muted dark:text-parchment/75 whitespace-nowrap`}
           >
             <div
               ref={marqueeTrackRef}
-              className="flex w-max shrink-0 items-center gap-1.5 whitespace-nowrap sm:gap-2"
+              style={{ gap: `${marqueeConfig.gapPx}px` }}
+              className="flex w-max shrink-0 items-center whitespace-nowrap"
             >
               {marqueeItems.map((item) => (
                 <span key={`a-${item.key}`} className="inline-flex shrink-0 items-center gap-1.5 py-0.5">
@@ -1250,7 +1375,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             {shouldScrollMarquee && (
               <div
                 aria-hidden="true"
-                className="hero-donor-marquee-dup flex w-max shrink-0 items-center gap-1.5 whitespace-nowrap sm:gap-2"
+                style={{ gap: `${marqueeConfig.gapPx}px` }}
+                className="hero-donor-marquee-dup flex w-max shrink-0 items-center whitespace-nowrap"
               >
                 {marqueeItems.map((item) => (
                   <span key={`b-${item.key}`} className="inline-flex shrink-0 items-center gap-1.5 py-0.5">
@@ -1264,7 +1390,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
       </button>
     ) : null;
 
-  const visibleMarqueeElement = showMarquee && heroMarqueeVisible ? marqueeElement : null;
+  const visibleMarqueeElement =
+    marqueeConfig.enabled && showMarquee && heroMarqueeVisible ? marqueeElement : null;
 
   return (
     <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-3 sm:pt-4 pb-6 sm:pb-8">
@@ -1398,7 +1525,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           {isSystemMsg ? (
                             <SystemNewsIcon
                               kind={pinnedSystemKind}
-                              className={`w-3.5 h-3.5 ${pinnedSystemKind === 'literary_news' ? 'text-red-600 dark:text-red-400' : 'text-ink-muted dark:text-parchment/80'}`}
+                              className={`w-3.5 h-3.5 ${
+                                pinnedSystemKind === 'literary_news'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : pinnedSystemKind === 'donation'
+                                    ? 'text-ink dark:text-white'
+                                    : 'text-ink-muted dark:text-parchment/80'
+                              }`}
                             />
                           ) : (
                             <ChatAvatar
@@ -1529,7 +1662,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                       handleAttachmentClick(pinnedAttachment);
                                     }}
                                     title="Перейти до пісні"
-                                    className={`flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${pinnedSystemKind === 'literary_news' ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40' : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'} hover:underline underline-offset-2`}
+                                    className={`flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${
+                                      pinnedSystemKind === 'literary_news'
+                                        ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
+                                        : pinnedSystemKind === 'donation'
+                                          ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
+                                          : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
+                                    } hover:underline underline-offset-2`}
                                   >
                                     {renderHighlightedText(
                                       pinnedMsg.text,
@@ -1554,7 +1693,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                       onOpenLeaderboard();
                                     }
                                   }}
-                                  className={`block w-full flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${pinnedSystemKind === 'literary_news' ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40' : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'} hover:underline underline-offset-2`}
+                                  className={`block w-full flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${
+                                    pinnedSystemKind === 'literary_news'
+                                      ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
+                                      : pinnedSystemKind === 'donation'
+                                        ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
+                                        : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
+                                  } hover:underline underline-offset-2`}
                                 >
                                   {renderHighlightedText(pinnedMsg.text, '', guestUser.displayName)}
                                 </button>
@@ -1562,7 +1707,15 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                             }
                           } else {
                             bodyNode = (
-                              <p className={`flex-1 min-w-0 text-[13px] sm:text-sm leading-snug ${pinnedSystemKind === 'literary_news' ? 'text-red-600 dark:text-red-400' : 'text-ink-muted dark:text-parchment/75'} break-words whitespace-pre-wrap`}>
+                              <p
+                                className={`flex-1 min-w-0 text-[13px] sm:text-sm leading-snug ${
+                                  pinnedSystemKind === 'literary_news'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : pinnedSystemKind === 'donation'
+                                      ? 'font-medium text-ink dark:text-white'
+                                      : 'text-ink-muted dark:text-parchment/75'
+                                } break-words whitespace-pre-wrap`}
+                              >
                                 {renderHighlightedText(pinnedMsg.text, '', guestUser.displayName)}
                               </p>
                             );
@@ -1712,7 +1865,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           {isSystemMsg ? (
                             <SystemNewsIcon
                               kind={msgSystemKind}
-                              className={`w-3.5 h-3.5 ${msgSystemKind === 'literary_news' ? 'text-red-600 dark:text-red-400' : 'text-ink-muted dark:text-parchment/80'}`}
+                              className={`w-3.5 h-3.5 ${
+                                msgSystemKind === 'literary_news'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : msgSystemKind === 'donation'
+                                    ? 'text-ink dark:text-white'
+                                    : 'text-ink-muted dark:text-parchment/80'
+                              }`}
                             />
                           ) : (
                             <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
@@ -1823,7 +1982,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                     onClick={() => handleAttachmentClick(effectiveAttachment)}
                                     data-chat-news-content="true"
                                     title="Перейти до пісні"
-                                    className={`flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${msgSystemKind === 'literary_news' ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40' : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'} hover:underline underline-offset-2`}
+                                    className={`flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${
+                                      msgSystemKind === 'literary_news'
+                                        ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
+                                        : msgSystemKind === 'donation'
+                                          ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
+                                          : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
+                                    } hover:underline underline-offset-2`}
                                   >
                                     {renderHighlightedText(msg.text, '', guestUser.displayName)}
                                   </button>
@@ -1844,7 +2009,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                     }
                                   }}
                                   data-chat-news-content="true"
-                                  className={`block w-full flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${msgSystemKind === 'literary_news' ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40' : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'} hover:underline underline-offset-2`}
+                                  className={`block w-full flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${
+                                    msgSystemKind === 'literary_news'
+                                      ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
+                                      : msgSystemKind === 'donation'
+                                        ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
+                                        : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
+                                  } hover:underline underline-offset-2`}
                                 >
                                   {renderHighlightedText(msg.text, '', guestUser.displayName)}
                                 </button>
@@ -1852,7 +2023,15 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                             }
                           } else {
                             bodyNode = (
-                              <p className={`flex-1 min-w-0 text-[13px] sm:text-sm leading-snug ${msgSystemKind === 'literary_news' ? 'text-red-600 dark:text-red-400' : 'text-ink-muted dark:text-parchment/75'} break-words whitespace-pre-wrap`}>
+                              <p
+                                className={`flex-1 min-w-0 text-[13px] sm:text-sm leading-snug ${
+                                  msgSystemKind === 'literary_news'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : msgSystemKind === 'donation'
+                                      ? 'font-medium text-ink dark:text-white'
+                                      : 'text-ink-muted dark:text-parchment/75'
+                                } break-words whitespace-pre-wrap`}
+                              >
                                 {renderHighlightedText(msg.text, '', guestUser.displayName)}
                               </p>
                             );

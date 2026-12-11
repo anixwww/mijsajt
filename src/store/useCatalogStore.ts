@@ -43,6 +43,7 @@ export function writeCachedHomeShell(payload: HomePayload): void {
       homeActionMonobankTitle: payload.homeActionMonobankTitle,
       homeActionInterviewsTitle: payload.homeActionInterviewsTitle,
       homeRepeaters: payload.homeRepeaters,
+      homeMarquee: payload.homeMarquee,
       proseAuthDiscountPercent: payload.proseAuthDiscountPercent,
       storeAuthDiscountPercent: payload.storeAuthDiscountPercent,
       uniqueVisitors: payload.uniqueVisitors,

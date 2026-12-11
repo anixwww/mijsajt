@@ -1386,6 +1386,12 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         onOpenAuthModal();
         return;
       }
+      const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
+      const isOwnMsg =
+        !isSystemMsg &&
+        (msg.authorUid === guestUser.uid ||
+          (Boolean(guestUser.firebaseUid) && msg.authorUid === guestUser.firebaseUid));
+      if (isOwnMsg) return;
       setReplyingTo(msg);
       window.requestAnimationFrame(() => inputRef.current?.focus());
     },
@@ -2661,7 +2667,11 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                                 uiState.setLeaderboardOpen(true);
                               }
                             }}
-                            className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words transition-colors cursor-pointer text-cream/95 hover:text-paper hover:underline decoration-white/35 underline-offset-2 ${
+                            className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words transition-colors cursor-pointer ${
+                              pinnedMsg.systemKind === 'donation'
+                                ? 'font-medium text-white hover:text-white'
+                                : 'text-cream/95 hover:text-paper'
+                            } hover:underline decoration-white/35 underline-offset-2 ${
                               pinnedExpanded || liveMsg
                                 ? 'whitespace-pre-wrap'
                                 : 'line-clamp-3 whitespace-pre-wrap'
@@ -2929,14 +2939,14 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                       !draft.trim() ||
                       (slowModeCooldownSec > 0 && !isAdmin)
                     }
-                    aria-label="Надіслати повідомлення"
+                    aria-label="Відправити повідомлення"
                     className="inline-flex items-center justify-center gap-1 h-10 px-2 sm:px-2.5 bg-transparent border-0 text-ink dark:text-paper hover:opacity-80 active:scale-[0.95] transition-all shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none text-xs font-medium tabular-nums whitespace-nowrap"
                   >
                     {slowModeCooldownSec > 0 && !isAdmin ? (
                       <span>{slowModeCooldownSec} с</span>
                     ) : (
                       <>
-                        <span>Надіслати</span>
+                        <span>Відправити</span>
                         <SocialPlatformIcon platform="telegram" className="w-3.5 h-3.5 shrink-0" />
                       </>
                     )}

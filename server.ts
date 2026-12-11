@@ -195,7 +195,7 @@ async function startServer() {
           getCachedAdminToken()?.token || '';
         if (!isFirestorePersistenceActive() || !token || isFirestoreQuotaBlocked()) {
           res.status(503);
-          sendJson({ error: 'Зміну не збережено у Firebase. Спробуйте ще раз.' });
+          sendJson({ error: 'Спробуйте пізніше' });
           return;
         }
 
@@ -207,8 +207,9 @@ async function startServer() {
           error: err instanceof Error ? err.message : String(err),
         }));
         if (!sync.ok) {
+          console.error('[persistence] Firebase write-through sync failed:', sync.error);
           res.status(503);
-          sendJson({ error: 'Firebase не підтвердив збереження зміни.', details: sync.error });
+          sendJson({ error: 'Спробуйте пізніше' });
           return;
         }
 
@@ -232,7 +233,7 @@ async function startServer() {
         }
         if (db.pendingFirestoreSync) {
           res.status(503);
-          sendJson({ error: 'Є зміни, які Firebase ще не підтвердив.' });
+          sendJson({ error: 'Спробуйте пізніше' });
           return;
         }
         sendJson(body);
@@ -240,7 +241,7 @@ async function startServer() {
         console.error('[persistence] Firebase write-through failed:', err);
         if (!res.headersSent) {
           res.status(503);
-          sendJson({ error: 'Не вдалося підтвердити зміну у Firebase.' });
+          sendJson({ error: 'Спробуйте пізніше' });
         }
       });
       return res;

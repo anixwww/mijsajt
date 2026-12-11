@@ -707,6 +707,15 @@ html.dark .prose-quote-marker:hover {
   }
 }
 
+@keyframes heroDonorMarqueeRight {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .hero-donor-marquee {
   display: flex;
   flex-wrap: nowrap;
@@ -714,6 +723,10 @@ html.dark .prose-quote-marker:hover {
   animation: heroDonorMarquee var(--donor-marquee-duration, 26s) linear infinite;
   will-change: transform;
   transform: translate3d(0, 0, 0);
+}
+
+.hero-donor-marquee-right {
+  animation-name: heroDonorMarqueeRight;
 }
 
 .hero-donor-marquee-dup {
@@ -735,7 +748,8 @@ html.dark .prose-quote-marker:hover {
   .heart-bloom-petal,
   .counter-pop-bump,
   .vitrine-poem-scroll,
-  .hero-donor-marquee {
+  .hero-donor-marquee,
+  .hero-donor-marquee-right {
     animation: none;
     transform: none;
   }

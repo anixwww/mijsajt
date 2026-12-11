@@ -2270,6 +2270,94 @@ test('Activity leaderboard awards +1 point per published community poem and pros
   }
 });
 
+test('Activity leaderboard excludes pre-reset community works after activityResetAt and counts new post-reset works', () => {
+  const prevAdminEmails = process.env.ADMIN_EMAILS;
+  process.env.ADMIN_EMAILS = 'admin-reset-works-lb@example.com';
+
+  try {
+    const preResetMs = Date.parse('2026-12-09T08:27:06.164Z');
+    const resetIso = '2026-12-10T14:30:16.427Z';
+    const postResetMs = Date.parse('2026-12-11T10:00:00.000Z');
+
+    const db = structuredClone(INITIAL_DATABASE);
+    db.activityResetAt = resetIso;
+    db.reviews = [];
+    db.orders = [];
+    db.poems = [
+      {
+        id: `poem-comm-${preResetMs.toString(36)}-a1b2`,
+        title: 'Старий вірш',
+        cycle: 'Вірші читачів',
+        year: 2026,
+        excerpt: '...',
+        content: 'Текст',
+        isCommunity: true,
+        authorUid: 'reader_old_1',
+        authorName: 'Intro',
+      },
+      {
+        id: `poem-comm-${postResetMs.toString(36)}-c3d4`,
+        title: 'Новий вірш',
+        cycle: 'Вірші читачів',
+        year: 2026,
+        excerpt: '...',
+        content: 'Текст 2',
+        isCommunity: true,
+        authorUid: 'reader_new_1',
+        authorName: 'Новачок',
+      },
+    ];
+    db.prose = [
+      {
+        id: `prose-comm-${preResetMs.toString(36)}-e5f6`,
+        title: 'Стара проза',
+        genre: 'Оповідання',
+        pages: 1,
+        publishedAt: '9 грудня 2026 р.',
+        slogan: '',
+        excerpt: '...',
+        content: 'Текст',
+        isCommunity: true,
+        authorUid: 'reader_old_1',
+        authorName: 'Intro',
+      },
+    ];
+    db.guestAccounts = [
+      {
+        uid: 'reader_old_1',
+        displayName: 'Intro',
+        email: 'intro@example.com',
+        likedPoemIds: [],
+        purchasesCount: 0,
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        uid: 'reader_new_1',
+        displayName: 'Новачок',
+        email: 'new@example.com',
+        likedPoemIds: [],
+        purchasesCount: 0,
+        createdAt: '2026-12-11T09:00:00.000Z',
+      },
+    ];
+
+    const { activityRanked, lookup } = computeLeaderboardRankings(db);
+    assert.strictEqual(activityRanked.some((e) => e.uid === 'reader_old_1'), false);
+    assert.strictEqual(lookup.get('reader_old_1', 'Intro')?.activityRank, undefined);
+    const newEntry = activityRanked.find((e) => e.uid === 'reader_new_1');
+    assert.ok(newEntry);
+    assert.strictEqual(newEntry.publishedWorksCount, 1);
+    assert.strictEqual(newEntry.points, 1);
+    assert.strictEqual(newEntry.rank, 1);
+  } finally {
+    if (prevAdminEmails === undefined) {
+      delete process.env.ADMIN_EMAILS;
+    } else {
+      process.env.ADMIN_EMAILS = prevAdminEmails;
+    }
+  }
+});
+
 test('GET /api/users/:uid/works returns published community poems and prose with full readable text', async () => {
   const prevAdminEmails = process.env.ADMIN_EMAILS;
   process.env.ADMIN_EMAILS = 'admin-works-route@example.com';

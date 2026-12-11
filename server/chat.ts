@@ -5,6 +5,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { type GuestAccountRecord, type SiteDatabase } from './seedData.ts';
 import {
   CHAT_REACTION_EMOJIS,
+  normalizeHomeMarqueeConfig,
   type ChatAttachmentType,
   type ChatMessageAttachment,
   type ChatMetaState,
@@ -121,7 +122,7 @@ const chatClients = new Map<WebSocket, ChatClientMeta>();
 const lastChatSentAtByUid = new Map<string, number>();
 const recentSystemNewsByKey = new Map<string, number>();
 
-function broadcastChatEvent(payload: unknown): void {
+export function broadcastChatEvent(payload: unknown): void {
   const encoded = JSON.stringify(payload);
   for (const [client] of chatClients.entries()) {
     if (client.readyState === WebSocket.OPEN) {
@@ -1892,6 +1893,7 @@ export function attachChatWebSocket(httpServer: http.Server): void {
           totalCount: page.totalCount,
           onlineCount: chatClients.size,
           chatMeta: getPublicChatMeta(targetDb),
+          homeMarquee: normalizeHomeMarqueeConfig(targetDb.homeMarquee),
           ...(chatClearedAt ? { chatClearedAt } : {}),
         })
       );

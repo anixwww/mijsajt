@@ -21,6 +21,7 @@ import {
   type SiteDatabase,
 } from './seedData.ts';
 import {
+  normalizeHomeMarqueeConfig,
   normalizeHomeRepeatersConfig,
   isPhysicalProduct,
   type AnalyticsClickCategory,
@@ -219,6 +220,31 @@ export function computePoemLikesCount(poemId: string, db: SiteDatabase): number 
   return likerKeys.size;
 }
 
+function parseCommunityWorkPublishTimeMs(
+  work: { id?: string; submissionId?: string; updatedAt?: string; publishedAt?: string },
+  submissionsById?: Map<string, { createdAt?: string; updatedAt?: string }>
+): number {
+  const idMatch =
+    typeof work.id === 'string'
+      ? work.id.match(/^(?:poem|prose)-comm-([0-9a-z]+)-/i)
+      : null;
+  if (idMatch?.[1]) {
+    const parsed = Number.parseInt(idMatch[1], 36);
+    if (Number.isFinite(parsed) && parsed >= 1_500_000_000_000 && parsed <= 4_100_000_000_000) {
+      return parsed;
+    }
+  }
+  if (work.submissionId && submissionsById) {
+    const sub = submissionsById.get(work.submissionId);
+    const subTime = Date.parse(sub?.updatedAt || sub?.createdAt || '') || 0;
+    if (subTime > 0) return subTime;
+  }
+  const isoUpdated = typeof work.updatedAt === 'string' ? Date.parse(work.updatedAt) || 0 : 0;
+  if (isoUpdated > 0) return isoUpdated;
+  const isoPublished = typeof work.publishedAt === 'string' ? Date.parse(work.publishedAt) || 0 : 0;
+  return isoPublished > 0 ? isoPublished : 0;
+}
+
 export function computeLeaderboardRankings(db: SiteDatabase) {
   const existingPoemIds = new Set(db.poems.map((p) => p.id));
   const resetTime = db.activityResetAt ? Date.parse(db.activityResetAt) || 0 : 0;
@@ -231,15 +257,19 @@ export function computeLeaderboardRankings(db: SiteDatabase) {
     }
   }
 
+  const poemSubsById = new Map((db.poemSubmissions || []).map((s) => [s.id, s]));
+  const proseSubsById = new Map((db.proseSubmissions || []).map((s) => [s.id, s]));
   const publishedWorksCountByUid = new Map<string, number>();
   for (const poem of db.poems) {
     if (!poem.isCommunity || typeof poem.authorUid !== 'string') continue;
+    if (resetTime && parseCommunityWorkPublishTimeMs(poem, poemSubsById) <= resetTime) continue;
     const key = poem.authorUid.trim();
     if (!key) continue;
     publishedWorksCountByUid.set(key, (publishedWorksCountByUid.get(key) || 0) + 1);
   }
   for (const work of db.prose) {
     if (!work.isCommunity || typeof work.authorUid !== 'string') continue;
+    if (resetTime && parseCommunityWorkPublishTimeMs(work, proseSubsById) <= resetTime) continue;
     const key = work.authorUid.trim();
     if (!key) continue;
     publishedWorksCountByUid.set(key, (publishedWorksCountByUid.get(key) || 0) + 1);
@@ -2238,6 +2268,7 @@ function getSerializedHomeResponse(db: SiteDatabase): SerializedHomeCacheEntry {
     homeActionMonobankTitle: resolveHomeActionMonobankTitle(db.homeActionMonobankTitle),
     homeActionInterviewsTitle: db.homeActionInterviewsTitle || 'Розмови',
     homeRepeaters: normalizeHomeRepeatersConfig(db.homeRepeaters),
+    homeMarquee: normalizeHomeMarqueeConfig(db.homeMarquee),
     proseAuthDiscountPercent: db.proseAuthDiscountPercent ?? 0,
     proseTelegramDiscountPercent: db.proseTelegramDiscountPercent ?? 50,
     storeAuthDiscountPercent: 0,
@@ -2321,6 +2352,7 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     homeActionMonobankTitle: resolveHomeActionMonobankTitle(db.homeActionMonobankTitle),
     homeActionInterviewsTitle: db.homeActionInterviewsTitle || 'Розмови',
     homeRepeaters: normalizeHomeRepeatersConfig(db.homeRepeaters),
+    homeMarquee: normalizeHomeMarqueeConfig(db.homeMarquee),
     proseAuthDiscountPercent: db.proseAuthDiscountPercent ?? 0,
     proseTelegramDiscountPercent: db.proseTelegramDiscountPercent ?? 50,
     storeAuthDiscountPercent: 0,

@@ -24,6 +24,7 @@ import type {
   BlogPost,
   ContactMessageRecord,
   FeedbackRecord,
+  HomeMarqueeConfig,
   HomeRepeatersConfig,
   InterviewLinkItem,
   OrderRecord,
@@ -187,6 +188,8 @@ interface AuthorStudioModalProps {
   onHomeActionInterviewsUpdated: (title: string) => void;
   homeRepeaters?: HomeRepeatersConfig;
   onHomeRepeatersUpdated?: (next: HomeRepeatersConfig) => void;
+  homeMarquee?: HomeMarqueeConfig;
+  onHomeMarqueeUpdated?: (next: HomeMarqueeConfig) => void;
   showVisitorCounter?: boolean;
   onShowVisitorCounterUpdated?: (show: boolean) => void;
   uniqueVisitors: number;
@@ -257,6 +260,8 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
   onHomeActionInterviewsUpdated,
   homeRepeaters,
   onHomeRepeatersUpdated,
+  homeMarquee,
+  onHomeMarqueeUpdated,
   showVisitorCounter,
   onShowVisitorCounterUpdated,
   uniqueVisitors,
@@ -364,6 +369,9 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
       }
       if (typeof data.uniqueVisitors === 'number') {
         setStudioVisitors(data.uniqueVisitors);
+      }
+      if (data.homeMarquee && typeof data.homeMarquee === 'object') {
+        onHomeMarqueeUpdated?.(data.homeMarquee as HomeMarqueeConfig);
       }
       void loadFirestoreStatus();
     } catch {
@@ -1219,6 +1227,8 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   homeActionInterviewsTitle={homeActionInterviewsTitle}
                   homeRepeaters={homeRepeaters}
                   onHomeRepeatersUpdated={onHomeRepeatersUpdated}
+                  homeMarquee={homeMarquee}
+                  onHomeMarqueeUpdated={onHomeMarqueeUpdated}
                   showVisitorCounter={showVisitorCounter}
                   onShowVisitorCounterUpdated={onShowVisitorCounterUpdated}
                   onHeroLeadUpdated={onHeroLeadUpdated}
@@ -1238,7 +1248,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   setFeedback={setFeedback}
                   requestedSubTab={requestedHomeSubTab}
                   onSubTabHandled={() => setRequestedHomeSubTab(null)}
-                  visibleSections={['texts', 'repeaters', 'profile', 'contacts', 'socials', 'messages']}
+                  visibleSections={['texts', 'marquee', 'repeaters', 'profile', 'contacts', 'socials', 'messages']}
                 />
               )}
 

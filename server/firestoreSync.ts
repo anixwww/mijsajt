@@ -1304,6 +1304,7 @@ function siteConfigToFsObj(db: SiteDatabase): Record<string, any> {
     homeActionMonobankTitle: String(db.homeActionMonobankTitle || 'Підтримати').slice(0, 120),
     homeActionInterviewsTitle: String(db.homeActionInterviewsTitle || 'Розмови').slice(0, 120),
     ...(db.homeRepeaters ? { homeRepeaters: db.homeRepeaters } : {}),
+    ...(db.homeMarquee ? { homeMarquee: db.homeMarquee } : {}),
     proseAuthDiscountPercent: Math.max(0, Math.min(90, Number(db.proseAuthDiscountPercent) || 0)),
     proseTelegramDiscountPercent: Math.max(0, Math.min(90, Number(db.proseTelegramDiscountPercent) || 0)),
     telegramChannelId: String(db.telegramChannelId || '').slice(0, 200),
@@ -1390,6 +1391,7 @@ function applySiteConfigFromFsData(db: SiteDatabase, data: Record<string, any>):
   if (typeof data.homeActionMonobankTitle === 'string') db.homeActionMonobankTitle = data.homeActionMonobankTitle;
   if (typeof data.homeActionInterviewsTitle === 'string') db.homeActionInterviewsTitle = data.homeActionInterviewsTitle;
   if (data.homeRepeaters && typeof data.homeRepeaters === 'object') db.homeRepeaters = data.homeRepeaters;
+  if (data.homeMarquee && typeof data.homeMarquee === 'object') db.homeMarquee = data.homeMarquee;
   if (typeof data.proseAuthDiscountPercent === 'number') db.proseAuthDiscountPercent = data.proseAuthDiscountPercent;
   if (typeof data.proseTelegramDiscountPercent === 'number') {
     db.proseTelegramDiscountPercent = data.proseTelegramDiscountPercent;
@@ -1666,6 +1668,7 @@ export async function hydrateAdditiveMissingStateFromFirestore(
         homeActionMonobankTitle: db.homeActionMonobankTitle,
         homeActionInterviewsTitle: db.homeActionInterviewsTitle,
         homeRepeaters: db.homeRepeaters,
+        homeMarquee: db.homeMarquee,
         proseAuthDiscountPercent: db.proseAuthDiscountPercent,
         proseTelegramDiscountPercent: db.proseTelegramDiscountPercent,
         telegramChannelId: db.telegramChannelId,
@@ -1702,6 +1705,7 @@ export async function hydrateAdditiveMissingStateFromFirestore(
         homeActionMonobankTitle: db.homeActionMonobankTitle,
         homeActionInterviewsTitle: db.homeActionInterviewsTitle,
         homeRepeaters: db.homeRepeaters,
+        homeMarquee: db.homeMarquee,
         proseAuthDiscountPercent: db.proseAuthDiscountPercent,
         proseTelegramDiscountPercent: db.proseTelegramDiscountPercent,
         telegramChannelId: db.telegramChannelId,

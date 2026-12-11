@@ -340,14 +340,8 @@ export const HeroSection = memo(function HeroSection({
       className="hero-pine-bg w-full relative flex-1 flex flex-col justify-between overflow-hidden text-pine-night dark:text-cream transition-colors duration-200"
     >
       {/* Top Utility Strip with Auth Button or Minimized Logo (left) and Settings Burger Menu (right) */}
-      <header className="relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 flex flex-col items-end gap-2">
-        <div
-          className={`w-full flex items-start sm:items-center ${
-            !guestUser || homeCommunityHubEnabled || Boolean(activeSong)
-              ? 'justify-between'
-              : 'justify-end'
-          } gap-2 sm:gap-3 min-w-0`}
-        >
+      <header className="relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 flex flex-col items-stretch gap-2">
+        <div className="w-full flex items-start sm:items-center justify-between gap-2 sm:gap-3 min-w-0">
           {!guestUser ? (
             authSessionChecked ? (
               <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-2.5">
@@ -367,43 +361,11 @@ export const HeroSection = memo(function HeroSection({
                     <span>Увійти</span>
                   </button>
                 </div>
-
-                {activeSong && (
-                  <HeadphonesMiniPlayer
-                    activeSong={activeSong}
-                    songPlaylist={songPlaylist}
-                    isPlaying={isPlaying}
-                    isLoopingSong={isLoopingSong}
-                    songsAriaExpanded={!homeSongsMinimized}
-                    onOpenSongs={handleExpandMinimizedSongs}
-                    onPlaySong={onPlaySong}
-                    onPause={onPause}
-                    onStopSong={onStopSong}
-                    onToggleLoopSong={onToggleLoopSong}
-                    onToggleSongLike={onToggleSongLike}
-                  />
-                )}
-              </div>
-            ) : activeSong ? (
-              <div className="min-w-0 flex-1 flex items-center">
-                <HeadphonesMiniPlayer
-                  activeSong={activeSong}
-                  songPlaylist={songPlaylist}
-                  isPlaying={isPlaying}
-                  isLoopingSong={isLoopingSong}
-                  songsAriaExpanded={!homeSongsMinimized}
-                  onOpenSongs={handleExpandMinimizedSongs}
-                  onPlaySong={onPlaySong}
-                  onPause={onPause}
-                  onStopSong={onStopSong}
-                  onToggleLoopSong={onToggleLoopSong}
-                  onToggleSongLike={onToggleSongLike}
-                />
               </div>
             ) : (
               <div aria-hidden="true" />
             )
-          ) : guestUser ? (
+          ) : (
             <div className="min-w-0 flex-1 flex flex-col items-start gap-1">
               {homeCommunityHubEnabled && (
                 <m.h1
@@ -424,38 +386,23 @@ export const HeroSection = memo(function HeroSection({
                 </m.h1>
               )}
 
-              <HeadphonesMiniPlayer
-                activeSong={activeSong}
-                songPlaylist={songPlaylist}
-                isPlaying={isPlaying}
-                isLoopingSong={isLoopingSong}
-                songsAriaExpanded={!homeSongsMinimized}
-                wideOnMobile
-                onOpenSongs={handleExpandMinimizedSongs}
-                onPlaySong={onPlaySong}
-                onPause={onPause}
-                onStopSong={onStopSong}
-                onToggleLoopSong={onToggleLoopSong}
-                onToggleSongLike={onToggleSongLike}
-              />
+              {!activeSong && (
+                <HeadphonesMiniPlayer
+                  activeSong={null}
+                  songPlaylist={songPlaylist}
+                  isPlaying={isPlaying}
+                  isLoopingSong={isLoopingSong}
+                  songsAriaExpanded={!homeSongsMinimized}
+                  onOpenSongs={handleExpandMinimizedSongs}
+                  onPlaySong={onPlaySong}
+                  onPause={onPause}
+                  onStopSong={onStopSong}
+                  onToggleLoopSong={onToggleLoopSong}
+                  onToggleSongLike={onToggleSongLike}
+                />
+              )}
             </div>
-          ) : activeSong ? (
-            <div className="min-w-0 flex-1 flex items-center">
-              <HeadphonesMiniPlayer
-                activeSong={activeSong}
-                songPlaylist={songPlaylist}
-                isPlaying={isPlaying}
-                isLoopingSong={isLoopingSong}
-                songsAriaExpanded={!homeSongsMinimized}
-                onOpenSongs={handleExpandMinimizedSongs}
-                onPlaySong={onPlaySong}
-                onPause={onPause}
-                onStopSong={onStopSong}
-                onToggleLoopSong={onToggleLoopSong}
-                onToggleSongLike={onToggleSongLike}
-              />
-            </div>
-          ) : null}
+          )}
 
           <Suspense fallback={utilityDropdownFallback}>
             <TopUtilityDropdown
@@ -475,6 +422,25 @@ export const HeroSection = memo(function HeroSection({
             />
           </Suspense>
         </div>
+
+        {activeSong && (
+          <div className="w-full min-w-0">
+            <HeadphonesMiniPlayer
+              fullWidth
+              activeSong={activeSong}
+              songPlaylist={songPlaylist}
+              isPlaying={isPlaying}
+              isLoopingSong={isLoopingSong}
+              songsAriaExpanded={!homeSongsMinimized}
+              onOpenSongs={handleExpandMinimizedSongs}
+              onPlaySong={onPlaySong}
+              onPause={onPause}
+              onStopSong={onStopSong}
+              onToggleLoopSong={onToggleLoopSong}
+              onToggleSongLike={onToggleSongLike}
+            />
+          </div>
+        )}
       </header>
 
       {guestUser ? (

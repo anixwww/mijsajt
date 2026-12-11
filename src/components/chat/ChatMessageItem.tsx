@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
 } from 'react';
@@ -238,16 +239,59 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     );
   const canDelete = isOwn || isAdmin;
   const createdMs = Date.parse(msg.createdAt);
-  const canEdit =
-    !isSystemMsg &&
-    isOwn &&
-    (isAdmin || (Number.isFinite(createdMs) && Date.now() - createdMs <= EDIT_WINDOW_MS));
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const isConfirmingDelete = confirmDeleteId === msg.id;
   const isEditing = editingMessageId === msg.id;
   const showActionMenu = activeActionMenuId === msg.id;
   const showReactionPicker = activeReactionPickerId === msg.id;
   const showMuteMenu = activeMuteMenuId === msg.id;
   const anyTrayOpen = showActionMenu || showReactionPicker || showMuteMenu || isConfirmingDelete;
+
+  useEffect(() => {
+    if (
+      !showActionMenu ||
+      isEditing ||
+      isSystemMsg ||
+      !isOwn ||
+      !Number.isFinite(createdMs)
+    ) {
+      return;
+    }
+    const now = Date.now();
+    setNowMs(now);
+    if (now - createdMs >= EDIT_WINDOW_MS) {
+      return;
+    }
+    const intervalId = window.setInterval(() => {
+      const tickNow = Date.now();
+      setNowMs(tickNow);
+      if (tickNow - createdMs >= EDIT_WINDOW_MS) {
+        window.clearInterval(intervalId);
+      }
+    }, 500);
+    return () => window.clearInterval(intervalId);
+  }, [showActionMenu, isEditing, isSystemMsg, isOwn, createdMs]);
+
+  const effectiveNowMs = Math.max(nowMs, Date.now());
+  const remainingEditMs = Number.isFinite(createdMs)
+    ? EDIT_WINDOW_MS - (effectiveNowMs - createdMs)
+    : -1;
+  const canEdit =
+    !isSystemMsg &&
+    isOwn &&
+    (isAdmin || (Number.isFinite(createdMs) && remainingEditMs > 0));
+  const editCountdownLabel =
+    canEdit && Number.isFinite(createdMs) && remainingEditMs > 0
+      ? (() => {
+          const totalSeconds = Math.min(
+            Math.ceil(EDIT_WINDOW_MS / 1000),
+            Math.max(1, Math.ceil(remainingEditMs / 1000))
+          );
+          const minutes = Math.floor(totalSeconds / 60);
+          const seconds = totalSeconds % 60;
+          return `${minutes}:${String(seconds).padStart(2, '0')}`;
+        })()
+      : null;
 
   const isAdminMsg = Boolean(msg.isAdmin) && !isSystemMsg;
   const donorRank = !isAdminMsg && !isSystemMsg ? msg.authorBadges?.donorRank : undefined;
@@ -432,33 +476,31 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           </div>
         )}
 
-        {/* Quick floating action bar (hover/focus on desktop, clean icon trigger on mobile) */}
-        {!isEditing && (
+        {/* Quick floating action trigger (clean icon without box/background) */}
+        {!isEditing && hasSecondaryActions && (
           <div
             className={`absolute ${
               isGrouped ? 'top-0.5' : 'top-1.5'
-            } right-2 z-10 flex items-center gap-0.5 px-1 py-0.5 rounded-lg bg-night-elevated/95 border border-white/10 shadow-md transition-opacity ${
+            } right-2 z-10 flex items-center transition-opacity ${
               anyTrayOpen
                 ? 'opacity-100 pointer-events-auto'
                 : 'opacity-85 md:opacity-0 md:pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:group-focus-within:opacity-100 md:group-focus-within:pointer-events-auto'
             }`}
           >
-            {hasSecondaryActions && (
-              <button
-                type="button"
-                onClick={() => onToggleActionMenu(msg.id)}
-                title="Ще дії"
-                aria-label="Додаткові дії для повідомлення"
-                aria-expanded={showActionMenu}
-                className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                  showActionMenu || showMuteMenu || isConfirmingDelete
-                    ? 'bg-white/15 text-paper'
-                    : 'text-parchment hover:text-paper hover:bg-white/10'
-                }`}
-              >
-                <MoreHorizontal className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onToggleActionMenu(msg.id)}
+              title="Ще дії"
+              aria-label="Додаткові дії для повідомлення"
+              aria-expanded={showActionMenu}
+              className={`w-7 h-7 flex items-center justify-center bg-transparent border-0 transition-colors cursor-pointer ${
+                showActionMenu || showMuteMenu || isConfirmingDelete
+                  ? 'text-paper'
+                  : 'text-parchment/75 hover:text-paper'
+              }`}
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
           </div>
         )}
 
@@ -596,7 +638,11 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                     uiState.setLeaderboardOpen(true);
                   }
                 }}
-                className="block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap pr-10 md:pr-4 transition-colors cursor-pointer text-cream/95 hover:text-paper hover:underline decoration-white/35 underline-offset-2"
+                className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap pr-10 md:pr-4 transition-colors cursor-pointer ${
+                  resolveSystemNewsKind(msg) === 'donation'
+                    ? 'font-medium text-white hover:text-white'
+                    : 'text-cream/95 hover:text-paper'
+                } hover:underline decoration-white/35 underline-offset-2`}
               >
                 {renderHighlightedText(msg.text, searchQuery, guestUserDisplayName)}
                 {isGrouped && msg.editedAt && (
@@ -677,17 +723,19 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           <div className="pt-1.5 flex flex-wrap items-center gap-1.5">
             {showActionMenu && !isConfirmingDelete && !showMuteMenu && (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onReply(msg);
-                    onToggleActionMenu(msg.id);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-xs font-medium text-paper transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <CornerUpLeft className="w-3.5 h-3.5" />
-                  <span>Відповісти</span>
-                </button>
+                {!isOwn && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onReply(msg);
+                      onToggleActionMenu(msg.id);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-xs font-medium text-paper transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <CornerUpLeft className="w-3.5 h-3.5" />
+                    <span>Відповісти</span>
+                  </button>
+                )}
                 {canEdit && (
                   <button
                     type="button"
@@ -696,6 +744,11 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                   >
                     <Pencil className="w-3.5 h-3.5" />
                     <span>Редагувати</span>
+                    {editCountdownLabel && (
+                      <span className="tabular-nums text-parchment/80">
+                        {editCountdownLabel}
+                      </span>
+                    )}
                   </button>
                 )}
                 {isSignedIn && !isOwn && !isSystemMsg && (

@@ -1,9 +1,11 @@
 import {
+  DEFAULT_HOME_MARQUEE,
   DEFAULT_HOME_REPEATERS,
   type ChatMetaState,
   type ChatReportRecord,
   type ContactMessageRecord,
   type GlobalChatMessage,
+  type HomeMarqueeConfig,
   type HomeRepeatersConfig,
   type InterviewLinkItem,
   type OrderRecord,
@@ -376,6 +378,7 @@ export interface SiteDatabase {
   homeActionMonobankTitle: string;
   homeActionInterviewsTitle: string;
   homeRepeaters: HomeRepeatersConfig;
+  homeMarquee: HomeMarqueeConfig;
   contactMessages: ContactMessageRecord[];
   poems: RawPoem[];
   poemSubmissions: PoemSubmissionRecord[];
@@ -494,6 +497,7 @@ export const INITIAL_DATABASE: SiteDatabase = {
   homeActionMonobankTitle: DEFAULT_HOME_ACTION_MONOBANK,
   homeActionInterviewsTitle: DEFAULT_HOME_ACTION_INTERVIEWS,
   homeRepeaters: { ...DEFAULT_HOME_REPEATERS },
+  homeMarquee: { ...DEFAULT_HOME_MARQUEE },
   contactMessages: [],
   poems: [],
   poemSubmissions: [],
