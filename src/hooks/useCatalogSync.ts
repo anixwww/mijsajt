@@ -49,6 +49,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
   const catalogPromiseRef = useRef<Promise<void> | null>(null);
   const catalogMePromiseRef = useRef<Promise<void> | null>(null);
   const catalogMutationVersionRef = useRef(0);
+  const lastFetchedMutationVersionRef = useRef(0);
   const lastCatalogFetchAtRef = useRef(0);
   const lastMediaWarmAtRef = useRef(0);
   const homeShellRef = useRef<HomePayload | null>(homeShell);
@@ -77,18 +78,23 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
     }
   }, []);
 
-  const fetchCatalog = useCallback(async () => {
+  const fetchCatalog = useCallback(async (forceFresh?: unknown) => {
     if (catalogPromiseRef.current) {
       return catalogPromiseRef.current;
     }
     const task = (async () => {
       try {
         const startMutationVersion = catalogMutationVersionRef.current;
-        const response = await fetch('/api/catalog', { cache: 'no-cache' });
+        const shouldBypassCache =
+          forceFresh === true || startMutationVersion > lastFetchedMutationVersionRef.current;
+        const response = await fetch('/api/catalog', {
+          cache: shouldBypassCache ? 'no-cache' : 'default',
+        });
         if (!response.ok) {
           throw new Error('Помилка завантаження даних');
         }
         const data: CatalogResponse = await response.json();
+        lastFetchedMutationVersionRef.current = startMutationVersion;
         lastCatalogFetchAtRef.current = Date.now();
         const mutatedDuringFetch = catalogMutationVersionRef.current !== startMutationVersion;
         setCatalog((prev) => {
@@ -473,7 +479,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
       });
 
       if (!useCatalogStore.getState().homeShell) {
-        fetch('/api/home', { cache: 'no-cache' })
+        fetch('/api/home', { cache: 'default' })
           .then((res) => (res.ok ? (res.json() as Promise<HomePayload>) : Promise.reject()))
           .then((data) => {
             if (cancelled) return;
