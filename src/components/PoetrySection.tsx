@@ -22,7 +22,7 @@ import type {
 } from '../types.ts';
 import { setActiveMoment, trackClick } from '../utils/analytics.ts';
 import { triggerLikeHapticFeedback } from '../utils/haptics.ts';
-import { isHexColorDark, usePoemImagePalette } from '../utils/imagePalette.ts';
+import { isHexColorDark, prewarmImageAndPalette, usePoemImagePalette } from '../utils/imagePalette.ts';
 import {
   extractSafeApiError,
   fetchJsonWithRetry,
@@ -491,7 +491,7 @@ export const PoetrySection = memo(function PoetrySection({
     [onPoemUpdated]
   );
 
-  // Lazy-load full text of truncated poems on display and prefetch immediate neighbors
+  // Lazy-load full text of truncated poems on display and prefetch immediate neighbors (text + palette/image)
   useEffect(() => {
     if (!currentPoem) return;
     if (currentPoem.contentTruncated) {
@@ -506,8 +506,16 @@ export const PoetrySection = memo(function PoetrySection({
       if (prevPoem && prevPoem.id !== nextPoem?.id && prevPoem.contentTruncated) {
         void hydratePoemContent(prevPoem, false);
       }
+      if (!isHomeSurfaceTab) {
+        if (nextPoem?.imageUrl) {
+          prewarmImageAndPalette(nextPoem.imageUrl, nextPoem.imagePalette);
+        }
+        if (prevPoem && prevPoem.id !== nextPoem?.id && prevPoem.imageUrl) {
+          prewarmImageAndPalette(prevPoem.imageUrl, prevPoem.imagePalette);
+        }
+      }
     }
-  }, [currentPoem, safeIndex, sortedPoems, hydratePoemContent]);
+  }, [currentPoem, safeIndex, sortedPoems, hydratePoemContent, isHomeSurfaceTab]);
 
   const goToIndex = useCallback(
     (nextIdx: number, dir: number) => {

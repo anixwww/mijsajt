@@ -75,6 +75,10 @@ export default defineConfig(() => {
             '**/assets/PoemSoundCloudPlayer-*.js',
             '**/assets/ReviewsBlock-*.js',
             '**/assets/ProseLightboxModal-*.js',
+            '**/assets/ChatSearchBar-*.js',
+            '**/assets/ChatModerationPanel-*.js',
+            '**/assets/SongProposeTab-*.js',
+            '**/assets/SongCollectionEditor-*.js',
           ],
           importScripts: ['/sw-notifications.js'],
           navigateFallback: '/index.html',
@@ -90,7 +94,7 @@ export default defineConfig(() => {
           skipWaiting: false,
           runtimeCaching: [
             {
-              urlPattern: /\/assets\/(?:PoetrySection|ProseSection|BlogSection|StoreSection|SongsWindow|AppOverlays|PoetrySpaceBackdrop|GlobalChatModal|CartLibraryDrawer|GuestAuthModal|TelegramVerifyModal|UserLeaderboardModal|UserPublishedWorksModal|SubmitPoemModal|SubmitProseModal|PoemSoundCloudPlayer|ReviewsBlock|ProseLightboxModal)-[^/]+\.js$/i,
+              urlPattern: /\/assets\/(?:PoetrySection|ProseSection|BlogSection|StoreSection|SongsWindow|AppOverlays|PoetrySpaceBackdrop|GlobalChatModal|CartLibraryDrawer|GuestAuthModal|TelegramVerifyModal|UserLeaderboardModal|UserPublishedWorksModal|SubmitPoemModal|SubmitProseModal|PoemSoundCloudPlayer|ReviewsBlock|ProseLightboxModal|ChatSearchBar|ChatModerationPanel|SongProposeTab|SongCollectionEditor)-[^/]+\.js$/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'lazy-section-assets',

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ChevronDown,
@@ -55,10 +55,15 @@ import {
   SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
 import { ChatMessageRow, type ChatMessageRowData } from './chat/ChatMessageItem.tsx';
-import { ChatSearchBar } from './chat/ChatSearchBar.tsx';
-import { ChatModerationPanel } from './chat/ChatModerationPanel.tsx';
 import { SocialPlatformIcon } from './SocialIcons.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
+
+const ChatSearchBar = lazy(() =>
+  import('./chat/ChatSearchBar.tsx').then((m) => ({ default: m.ChatSearchBar }))
+);
+const ChatModerationPanel = lazy(() =>
+  import('./chat/ChatModerationPanel.tsx').then((m) => ({ default: m.ChatModerationPanel }))
+);
 
 interface GlobalChatModalProps {
   isOpen: boolean;
@@ -2265,44 +2270,48 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
         {/* Search Bar */}
         {searchOpen && (
-          <ChatSearchBar
-            searchQuery={searchQuery}
-            onChangeSearchQuery={setSearchQuery}
-            searchMatchCount={searchMatchIds.length}
-            searchMatchCursor={searchMatchCursor}
-            onJumpToMatch={jumpToSearchMatch}
-            hasMoreHistory={hasMoreHistory}
-            loadingOlderHistory={loadingOlderHistory}
-            onLoadOlderMessages={() => void handleLoadOlderMessages()}
-            onClose={() => {
-              setSearchOpen(false);
-              setSearchQuery('');
-            }}
-          />
+          <Suspense fallback={null}>
+            <ChatSearchBar
+              searchQuery={searchQuery}
+              onChangeSearchQuery={setSearchQuery}
+              searchMatchCount={searchMatchIds.length}
+              searchMatchCursor={searchMatchCursor}
+              onJumpToMatch={jumpToSearchMatch}
+              hasMoreHistory={hasMoreHistory}
+              loadingOlderHistory={loadingOlderHistory}
+              onLoadOlderMessages={() => void handleLoadOlderMessages()}
+              onClose={() => {
+                setSearchOpen(false);
+                setSearchQuery('');
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Admin Moderation Panel */}
         {isAdmin && moderationPanelOpen && (
-          <ChatModerationPanel
-            slowModeSec={slowModeSec}
-            adminOnly={adminOnlyMode}
-            clearingChat={clearingChat}
-            confirmClearChat={confirmClearChat}
-            activeMutedList={activeMutedList}
-            reports={reports}
-            unresolvedReportsCount={unresolvedReportsCount}
-            loadingReports={loadingReports}
-            resolveModerationToken={resolveModerationToken}
-            onSetSendMode={handleSetSendMode}
-            onRequestClearChat={handlePanelRequestClearChat}
-            onCancelClearChat={handlePanelCancelClearChat}
-            onConfirmClearChat={handlePanelConfirmClearChat}
-            onUnmuteUser={handlePanelUnmuteUser}
-            onResolveReport={handleResolveReport}
-            onJumpToMessage={handleJumpToMessage}
-            onMuteUser={handlePanelMuteUser}
-            onClose={handleCloseModerationPanel}
-          />
+          <Suspense fallback={null}>
+            <ChatModerationPanel
+              slowModeSec={slowModeSec}
+              adminOnly={adminOnlyMode}
+              clearingChat={clearingChat}
+              confirmClearChat={confirmClearChat}
+              activeMutedList={activeMutedList}
+              reports={reports}
+              unresolvedReportsCount={unresolvedReportsCount}
+              loadingReports={loadingReports}
+              resolveModerationToken={resolveModerationToken}
+              onSetSendMode={handleSetSendMode}
+              onRequestClearChat={handlePanelRequestClearChat}
+              onCancelClearChat={handlePanelCancelClearChat}
+              onConfirmClearChat={handlePanelConfirmClearChat}
+              onUnmuteUser={handlePanelUnmuteUser}
+              onResolveReport={handleResolveReport}
+              onJumpToMessage={handleJumpToMessage}
+              onMuteUser={handlePanelMuteUser}
+              onClose={handleCloseModerationPanel}
+            />
+          </Suspense>
         )}
 
 

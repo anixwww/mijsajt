@@ -78,13 +78,34 @@ export const MAX_LIKES_PER_SONG = 20_000;
 
 let songsResponseVersion = 1;
 
+interface CachedSerializedSongsEntry {
+  etag: string;
+  dbRef: SiteDatabase;
+  songsRef: unknown;
+  songsLen: number;
+  collectionsRef: unknown;
+  collectionsLen: number;
+  songLikesRef: unknown;
+  json: string;
+}
+
+let cachedPublicCollectionsResponse: CachedSerializedSongsEntry | null = null;
+const cachedPublicSongsListResponses = new Map<string, CachedSerializedSongsEntry>();
+
+export function clearPublicSongsSerializedCache(): void {
+  cachedPublicCollectionsResponse = null;
+  cachedPublicSongsListResponses.clear();
+}
+
 export function bumpSongsResponseVersion(): number {
   songsResponseVersion += 1;
+  clearPublicSongsSerializedCache();
   return songsResponseVersion;
 }
 
 export function resetSongsResponseCache(): void {
   songsResponseVersion += 1;
+  clearPublicSongsSerializedCache();
 }
 
 async function persistSongsMutationToFirestore(
@@ -1223,9 +1244,39 @@ export function registerSongsRoutes(app: express.Express): void {
       return;
     }
 
+    if (
+      !viewerUid &&
+      cachedPublicCollectionsResponse &&
+      cachedPublicCollectionsResponse.etag === etag &&
+      cachedPublicCollectionsResponse.dbRef === db &&
+      cachedPublicCollectionsResponse.songsRef === db.songs &&
+      cachedPublicCollectionsResponse.songsLen === (db.songs?.length ?? 0) &&
+      cachedPublicCollectionsResponse.collectionsRef === db.songCollections &&
+      cachedPublicCollectionsResponse.collectionsLen === (db.songCollections?.length ?? 0) &&
+      cachedPublicCollectionsResponse.songLikesRef === db.songLikes
+    ) {
+      res.type('application/json').send(cachedPublicCollectionsResponse.json);
+      return;
+    }
+
     const payload: SongCollectionsListResponse = {
       collections: getAllEnrichedCollections(db, viewerUid),
     };
+    if (!viewerUid) {
+      const serialized = JSON.stringify(payload);
+      cachedPublicCollectionsResponse = {
+        etag,
+        dbRef: db,
+        songsRef: db.songs,
+        songsLen: db.songs?.length ?? 0,
+        collectionsRef: db.songCollections,
+        collectionsLen: db.songCollections?.length ?? 0,
+        songLikesRef: db.songLikes,
+        json: serialized,
+      };
+      res.type('application/json').send(serialized);
+      return;
+    }
     res.json(payload);
   });
 
@@ -1357,6 +1408,22 @@ export function registerSongsRoutes(app: express.Express): void {
       return;
     }
 
+    if (!viewerUid) {
+      const cached = cachedPublicSongsListResponses.get(etag);
+      if (
+        cached &&
+        cached.dbRef === db &&
+        cached.songsRef === db.songs &&
+        cached.songsLen === (db.songs?.length ?? 0) &&
+        cached.collectionsRef === db.songCollections &&
+        cached.collectionsLen === (db.songCollections?.length ?? 0) &&
+        cached.songLikesRef === db.songLikes
+      ) {
+        res.type('application/json').send(cached.json);
+        return;
+      }
+    }
+
     const rawSongs = Array.isArray(db.songs) ? db.songs : [];
     const enriched = rawSongs
       .filter((item): item is RawSong => Boolean(item && item.id && item.soundcloudUrl))
@@ -1382,6 +1449,24 @@ export function registerSongsRoutes(app: express.Express): void {
       totalCount,
       sort,
     };
+    if (!viewerUid) {
+      const serialized = JSON.stringify(payload);
+      if (cachedPublicSongsListResponses.size >= 16) {
+        cachedPublicSongsListResponses.clear();
+      }
+      cachedPublicSongsListResponses.set(etag, {
+        etag,
+        dbRef: db,
+        songsRef: db.songs,
+        songsLen: db.songs?.length ?? 0,
+        collectionsRef: db.songCollections,
+        collectionsLen: db.songCollections?.length ?? 0,
+        songLikesRef: db.songLikes,
+        json: serialized,
+      });
+      res.type('application/json').send(serialized);
+      return;
+    }
     res.json(payload);
   });
 
