@@ -39,11 +39,15 @@ import {
   UserLeaderboardModal,
   UserPublishedWorksModal,
 } from './ConnectedSections.tsx';
-import { CozySnowfallOverlay } from './CozySnowfallOverlay.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import { OfflineIndicator } from './OfflineIndicator.tsx';
 import { SiteBottomNav } from './SiteBottomNav.tsx';
 
+const CozySnowfallOverlay = lazy(() =>
+  import('./CozySnowfallOverlay.tsx').then((mod) => ({
+    default: mod.CozySnowfallOverlay,
+  }))
+);
 const WarmReadingLightOverlay = lazy(() =>
   import('./WarmReadingLightOverlay.tsx').then((mod) => ({
     default: mod.WarmReadingLightOverlay,
@@ -235,6 +239,15 @@ export const AppOverlays = memo(function AppOverlays({
 
   const snowfallEnabled = useUiStore((s) => s.snowfallEnabled);
   const setSnowfallEnabled = useUiStore((s) => s.setSnowfallEnabled);
+  const [snowfallLoadedOnce, setSnowfallLoadedOnce] = useState(
+    () => !isDoorVisible && snowfallEnabled && !isPoetryImmersed
+  );
+
+  useEffect(() => {
+    if (!isDoorVisible && snowfallEnabled && !isPoetryImmersed) {
+      setSnowfallLoadedOnce(true);
+    }
+  }, [isDoorVisible, snowfallEnabled, isPoetryImmersed]);
 
   useEffect(() => {
     const handleEvent = (e: Event) => {
@@ -453,7 +466,11 @@ export const AppOverlays = memo(function AppOverlays({
 
   return (
     <>
-      {!isDoorVisible && <CozySnowfallOverlay active={snowfallEnabled && !isPoetryImmersed} />}
+      {!isDoorVisible && snowfallLoadedOnce && (
+        <Suspense fallback={null}>
+          <CozySnowfallOverlay active={snowfallEnabled && !isPoetryImmersed} />
+        </Suspense>
+      )}
       {!isDoorVisible && warmLightLoadedOnce && (
         <Suspense fallback={null}>
           <WarmReadingLightOverlay active={warmReadingLightEnabled} />

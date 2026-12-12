@@ -88,6 +88,43 @@ function formatPointsLabel(points: number): string {
   return `${abs} балів`;
 }
 
+const MARQUEE_LEADERBOARD_CACHE_KEY = 'dankiv_marquee_leaderboard_cache_v1';
+
+interface CachedMarqueeLeaderboard {
+  donors: UserLeaderboardResponse['donors'];
+  activity: UserLeaderboardResponse['activity'];
+}
+
+function readCachedMarqueeLeaderboard(): CachedMarqueeLeaderboard {
+  if (typeof window === 'undefined') return { donors: [], activity: [] };
+  try {
+    const raw = localStorage.getItem(MARQUEE_LEADERBOARD_CACHE_KEY);
+    if (!raw) return { donors: [], activity: [] };
+    const parsed = JSON.parse(raw) as Partial<CachedMarqueeLeaderboard>;
+    return {
+      donors: Array.isArray(parsed.donors) ? parsed.donors.slice(0, 20) : [],
+      activity: Array.isArray(parsed.activity) ? parsed.activity.slice(0, 3) : [],
+    };
+  } catch {
+    return { donors: [], activity: [] };
+  }
+}
+
+function writeCachedMarqueeLeaderboard(
+  donors: UserLeaderboardResponse['donors'],
+  activity: UserLeaderboardResponse['activity']
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(
+      MARQUEE_LEADERBOARD_CACHE_KEY,
+      JSON.stringify({ donors: donors.slice(0, 20), activity: activity.slice(0, 3) })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export const HeroCommunityHub = memo(function HeroCommunityHub({
   guestUser,
   isAdmin,
@@ -152,8 +189,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     [rawHomeMarquee]
   );
 
-  const [topDonors, setTopDonors] = useState<UserLeaderboardResponse['donors']>([]);
-  const [topActivity, setTopActivity] = useState<UserLeaderboardResponse['activity']>([]);
+  const initialMarqueeCache = useMemo(() => readCachedMarqueeLeaderboard(), []);
+  const [topDonors, setTopDonors] = useState<UserLeaderboardResponse['donors']>(
+    initialMarqueeCache.donors
+  );
+  const [topActivity, setTopActivity] = useState<UserLeaderboardResponse['activity']>(
+    initialMarqueeCache.activity
+  );
   const [shouldScrollMarquee, setShouldScrollMarquee] = useState(false);
   const [marqueeTrackWidth, setMarqueeTrackWidth] = useState(0);
 
@@ -612,8 +654,9 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   }, [showNews, chatModalOpen, resolveToken, scrollChatToBottom]);
 
   // Fetch Top Donors and Top Activity for the semi-transparent marquee above news
+  const isMarqueeActive = Boolean(marqueeConfig.enabled && showMarquee && heroMarqueeVisible);
   const fetchMarqueeData = useCallback(async () => {
-    if (!heroMarqueeVisible) return;
+    if (!isMarqueeActive) return;
     try {
       const token = await resolveToken();
       const headers: Record<string, string> = {};
@@ -625,20 +668,23 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         retries: 1,
       });
       if (result.ok && result.data) {
-        if (Array.isArray(result.data.donors)) {
-          setTopDonors(result.data.donors.slice(0, 20));
-        }
-        if (Array.isArray(result.data.activity)) {
-          setTopActivity(result.data.activity.slice(0, 3));
-        }
+        const nextDonors = Array.isArray(result.data.donors)
+          ? result.data.donors.slice(0, 20)
+          : [];
+        const nextActivity = Array.isArray(result.data.activity)
+          ? result.data.activity.slice(0, 3)
+          : [];
+        setTopDonors(nextDonors);
+        setTopActivity(nextActivity);
+        writeCachedMarqueeLeaderboard(nextDonors, nextActivity);
       }
     } catch {
       // Ignore transient leaderboard fetch failures for optional marquee
     }
-  }, [heroMarqueeVisible, resolveToken]);
+  }, [isMarqueeActive, resolveToken]);
 
   useEffect(() => {
-    if (!heroMarqueeVisible) return;
+    if (!isMarqueeActive) return;
     void fetchMarqueeData();
     const onRefresh = () => {
       void fetchMarqueeData();
@@ -653,7 +699,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
       window.removeEventListener(LEADERBOARD_REFRESH_EVENT, onRefresh);
       window.clearInterval(interval);
     };
-  }, [fetchMarqueeData, heroMarqueeVisible]);
+  }, [fetchMarqueeData, isMarqueeActive]);
 
   const handleTogglePin = useCallback(
     async (msg?: GlobalChatMessage | null) => {

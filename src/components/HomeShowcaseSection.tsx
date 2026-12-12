@@ -34,7 +34,11 @@ import {
 } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
 import { extractBlogFilmMeta, stripBlogMediaTokens } from '../utils/blogMedia.ts';
-import { buildRepeaterCardTheme, usePoemImagePalette } from '../utils/imagePalette.ts';
+import {
+  buildRepeaterCardTheme,
+  prewarmImageAndPalette,
+  usePoemImagePalette,
+} from '../utils/imagePalette.ts';
 import { getProseTagPreset } from '../utils/proseTagColors.ts';
 import { preserveFormattedText } from '../utils/textFormatting.ts';
 import { EditorialImage } from './EditorialImage.tsx';
@@ -248,6 +252,61 @@ function WorkGlassVitrine({
     return () => window.clearInterval(timer);
   }, [activeThumbnailList.length, photoIntervalMs, vitrineActivity.isActive]);
 
+  useEffect(() => {
+    if (!vitrineActivity.isActive) return;
+    const nextPhotoInSlide =
+      activeThumbnailList.length > 1
+        ? activeThumbnailList[(activeThumbStep + 1) % activeThumbnailList.length]
+        : undefined;
+    const nextSlide = total > 1 ? slides[(safeIndex + 1) % total] : null;
+    const nextSlideUrls = nextSlide
+      ? nextSlide.thumbnailUrls && nextSlide.thumbnailUrls.length > 0
+        ? nextSlide.thumbnailUrls
+        : nextSlide.thumbnailUrl
+          ? [nextSlide.thumbnailUrl]
+          : []
+      : [];
+    const nextSlideStep = total > 1 ? Math.floor((slideIndex + 1) / total) : 0;
+    const nextSlideThumb =
+      nextSlideUrls.length > 0 ? nextSlideUrls[nextSlideStep % nextSlideUrls.length] : undefined;
+    const isNextSlidePrimary = Boolean(nextSlideThumb) && nextSlideThumb === nextSlideUrls[0];
+
+    const runPrewarm = () => {
+      if (nextPhotoInSlide && nextPhotoInSlide !== activeThumbnailUrl) {
+        prewarmImageAndPalette(nextPhotoInSlide, undefined);
+      }
+      if (nextSlideThumb && nextSlideThumb !== activeThumbnailUrl) {
+        prewarmImageAndPalette(
+          nextSlideThumb,
+          isNextSlidePrimary ? nextSlide?.storedPalette : undefined
+        );
+      }
+    };
+
+    const w =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+    if (w?.requestIdleCallback) {
+      const idleId = w.requestIdleCallback(runPrewarm, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+    const timerId = window.setTimeout(runPrewarm, 250);
+    return () => window.clearTimeout(timerId);
+  }, [
+    activeThumbnailList,
+    activeThumbStep,
+    activeThumbnailUrl,
+    safeIndex,
+    slideIndex,
+    slides,
+    total,
+    vitrineActivity.isActive,
+  ]);
+
   const headerNode = (
     <div className="relative grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 pt-0.5 pb-2 sm:pb-2.5">
       <span aria-hidden="true" className="min-w-0" />
@@ -358,11 +417,6 @@ function WorkGlassVitrine({
         className={`flex flex-col rounded-none p-4 sm:p-5 h-[196px] sm:h-[212px] overflow-hidden ${NEUTRAL_REPEATER_STYLE.cardSurface}`}
       >
         {headerNode}
-        <div className="pt-2.5 pb-1 space-y-2.5 flex-1">
-          <div className="h-5 w-4/5 rounded bg-ink/10 dark:bg-white/12" />
-          <div className="h-3.5 w-2/5 rounded bg-ink/8 dark:bg-white/[0.08]" />
-          <div className="h-9 w-full rounded bg-ink/6 dark:bg-white/[0.06]" />
-        </div>
       </div>
     );
   }
@@ -447,7 +501,7 @@ function WorkGlassVitrine({
                       <div className="flex items-center gap-2 min-w-0">
                         <h3
                           style={cardTheme ? { color: cardTheme.textColor } : undefined}
-                          className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 min-w-0 text-base sm:text-[17px] font-semibold transition-all duration-150 ${
+                          className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 min-w-0 text-base sm:text-[17px] font-semibold transition-colors duration-150 ${
                             cardTheme
                               ? 'group-hover/item:opacity-85'
                               : 'text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white'
@@ -460,7 +514,7 @@ function WorkGlassVitrine({
                     ) : (
                       <h3
                         style={cardTheme ? { color: cardTheme.textColor } : undefined}
-                        className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 transition-all duration-150 ${
+                        className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 transition-colors duration-150 ${
                           !activeSlide.body && !renderedMeta
                             ? `text-[15px] sm:text-base font-normal italic ${
                                 cardTheme

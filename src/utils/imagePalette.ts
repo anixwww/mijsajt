@@ -438,6 +438,52 @@ export async function extractImagePalette(
   return null;
 }
 
+export function prewarmImageAndPalette(
+  imageUrl?: string,
+  storedPalette?: PoemImagePalette
+): void {
+  if (typeof window === 'undefined') return;
+  const cleanUrl = imageUrl?.trim() || '';
+  if (!cleanUrl) return;
+
+  const conn = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  }).connection;
+  if (
+    conn?.saveData ||
+    conn?.effectiveType === 'slow-2g' ||
+    conn?.effectiveType === '2g'
+  ) {
+    return;
+  }
+
+  if (storedPalette?.background) {
+    paletteMemoryCache.set(cleanUrl, storedPalette);
+    const img = new Image();
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.src = cleanUrl;
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => {});
+    }
+    return;
+  }
+
+  if (!paletteMemoryCache.has(cleanUrl)) {
+    const authState = useAuthStore.getState();
+    const shouldUseProxy = !isSameOriginOrInlineUrl(cleanUrl) && Boolean(authState.guestUser);
+    const proxyOptions = shouldUseProxy
+      ? {
+          proxyUrl: `/api/poems/image-proxy?url=${encodeURIComponent(cleanUrl)}`,
+          proxyHeaders: authState.guestSessionToken
+            ? { Authorization: `Bearer ${authState.guestSessionToken}` }
+            : undefined,
+        }
+      : undefined;
+    void extractImagePalette(cleanUrl, proxyOptions);
+  }
+}
+
 export function usePoemImagePalette(
   imageUrl?: string,
   storedPalette?: PoemImagePalette

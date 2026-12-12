@@ -249,7 +249,7 @@ export const HeroGalleryCarousel = memo(function HeroGalleryCarousel({
                     }}
                     aria-label={`Показати фото ${idx + 1} з ${total}`}
                     aria-current={active ? 'true' : undefined}
-                    className={`h-1 rounded-full transition-all duration-300 cursor-pointer ${
+                    className={`h-1 rounded-full transition-[width,background-color] duration-300 cursor-pointer ${
                       active
                         ? 'w-5 bg-white shadow-xs'
                         : isEdge

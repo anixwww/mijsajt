@@ -80,7 +80,6 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
         });
         setHomeShell(data);
         writeCachedHomeShell(data);
-        void saveOfflineCatalog(data);
         const startWarmCache = () => {
           void warmOfflineMediaCache(collectCatalogMediaUrls(data));
         };
@@ -316,7 +315,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
     })();
     catalogMePromiseRef.current = task;
     return task;
-  }, [fetchCatalog, getGuestToken, setCatalogMe]);
+  }, [getGuestToken, setCatalogMe]);
 
   useEffect(() => {
     let active = true;
@@ -355,7 +354,24 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
 
   useEffect(() => {
     if (!catalog) return;
-    void saveOfflineCatalog(catalog);
+    const runSave = () => {
+      void saveOfflineCatalog(catalog);
+    };
+    const w =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+    if (w?.requestIdleCallback) {
+      const idleId = w.requestIdleCallback(runSave, { timeout: 2000 });
+      return () => {
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timerId = window.setTimeout(runSave, 1200);
+    return () => window.clearTimeout(timerId);
   }, [catalog]);
 
   useEffect(() => {
@@ -450,8 +466,10 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
           setLoading(false);
         })
         .catch(() => {
-          // The full catalog is loaded when the home showcase approaches the viewport.
+          // The full catalog request below still populates the home showcase.
         });
+
+      void fetchCatalog();
 
       return () => {
         cancelled = true;

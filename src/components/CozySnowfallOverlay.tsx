@@ -66,6 +66,40 @@ function createSnowflake(width: number, height: number, scatterY: boolean): Snow
   };
 }
 
+function createFlakeSprite(
+  radius: number,
+  layer: 0 | 1 | 2,
+  warmTint: boolean
+): HTMLCanvasElement {
+  const rgb = warmTint ? '253, 240, 208' : '244, 241, 234';
+  const outerR = layer === 0 ? radius : radius * (layer === 2 ? 2.15 : 1.55);
+  const pad = 2;
+  const size = Math.max(4, Math.ceil((outerR + pad) * 2));
+  const sprite = document.createElement('canvas');
+  sprite.width = size;
+  sprite.height = size;
+  const sctx = sprite.getContext('2d');
+  if (!sctx) return sprite;
+
+  const center = size / 2;
+  if (layer === 0) {
+    sctx.fillStyle = `rgb(${rgb})`;
+    sctx.beginPath();
+    sctx.arc(center, center, radius, 0, Math.PI * 2);
+    sctx.fill();
+  } else {
+    const grad = sctx.createRadialGradient(center, center, 0, center, center, outerR);
+    grad.addColorStop(0, `rgba(${rgb}, 1)`);
+    grad.addColorStop(0.5, `rgba(${rgb}, 0.55)`);
+    grad.addColorStop(1, `rgba(${rgb}, 0)`);
+    sctx.fillStyle = grad;
+    sctx.beginPath();
+    sctx.arc(center, center, outerR, 0, Math.PI * 2);
+    sctx.fill();
+  }
+  return sprite;
+}
+
 export function CozySnowfallOverlay({ active }: { active: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeRef = useRef(active);
@@ -88,6 +122,15 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
 
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
+
+    const spriteCache: Record<string, HTMLCanvasElement> = {
+      '0-0': createFlakeSprite(1.5, 0, false),
+      '0-1': createFlakeSprite(1.5, 0, true),
+      '1-0': createFlakeSprite(2.6, 1, false),
+      '1-1': createFlakeSprite(2.6, 1, true),
+      '2-0': createFlakeSprite(4.3, 2, false),
+      '2-1': createFlakeSprite(4.3, 2, true),
+    };
 
     const initialSize = getViewportSize();
     let width = initialSize.width;
@@ -162,6 +205,7 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
       }
 
       const masterAlpha = masterAlphaRef.current;
+      ctx.globalAlpha = 1;
       ctx.clearRect(0, 0, width, height);
 
       if (masterAlpha > 0.005 && width > 0 && height > 0) {
@@ -185,26 +229,14 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
             f.x = -24;
           }
 
-          const alpha = f.opacity * masterAlpha;
-          const rgb = f.warmTint ? '253, 240, 208' : '244, 241, 234';
-
-          if (f.layer === 0) {
-            ctx.fillStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
-            ctx.beginPath();
-            ctx.arc(drawX, f.y, f.radius, 0, Math.PI * 2);
-            ctx.fill();
-          } else {
-            const outerR = f.radius * (f.layer === 2 ? 2.15 : 1.55);
-            const grad = ctx.createRadialGradient(drawX, f.y, 0, drawX, f.y, outerR);
-            grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
-            grad.addColorStop(0.5, `rgba(${rgb}, ${(alpha * 0.55).toFixed(3)})`);
-            grad.addColorStop(1, `rgba(${rgb}, 0)`);
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(drawX, f.y, outerR, 0, Math.PI * 2);
-            ctx.fill();
-          }
+          const sprite = spriteCache[`${f.layer}-${f.warmTint ? 1 : 0}`];
+          if (!sprite) continue;
+          const baseRadius = f.layer === 0 ? 1.5 : f.layer === 1 ? 2.6 : 4.3;
+          const drawSize = sprite.width * (f.radius / baseRadius);
+          ctx.globalAlpha = f.opacity * masterAlpha;
+          ctx.drawImage(sprite, drawX - drawSize * 0.5, f.y - drawSize * 0.5, drawSize, drawSize);
         }
+        ctx.globalAlpha = 1;
       }
 
       if (isNowActive || masterAlpha > 0.005) {
