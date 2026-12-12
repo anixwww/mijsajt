@@ -36,10 +36,8 @@ import {
   CHAT_CACHE_UPDATED_EVENT,
   clearCachedGlobalChatState,
   getCachedGlobalChatState,
-  prewarmChatFirestore,
   resolveSystemNewsKind,
   saveCachedGlobalChatState,
-  subscribeGlobalChatMessages,
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
 import {
@@ -169,7 +167,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const shouldAutoScrollRef = useRef(true);
   const pendingIdsRef = useRef<Set<string>>(new Set());
   const deletedIdsRef = useRef<Set<string>>(new Set());
-  const firestoreKnownIdsRef = useRef<Set<string>>(new Set());
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const longPressTriggeredRef = useRef(false);
@@ -205,7 +202,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const mergeIncomingMessages = useCallback(
     (
       incoming: GlobalChatMessage[],
-      mode: 'merge' | 'server-latest' | 'server-full' | 'firestore' = 'merge'
+      mode: 'merge' | 'server-latest' | 'server-full' = 'merge'
     ) => {
       setMessages((prev) => {
         const byId = new Map<string, GlobalChatMessage>();
@@ -255,55 +252,24 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
           }
         }
 
-        if (mode === 'firestore') {
-          const isWindowTruncated = incoming.length >= 60;
-          for (const existing of prev) {
-            if (!existing?.id || deletedIdsRef.current.has(existing.id)) continue;
+        for (const existing of prev) {
+          if (!existing?.id || deletedIdsRef.current.has(existing.id)) continue;
+          if (mode === 'server-full' && !incomingIds.has(existing.id)) {
+            if (!pendingIdsRef.current.has(existing.id)) continue;
+          } else if (mode === 'server-latest' && !incomingIds.has(existing.id)) {
             const existingMs = Date.parse(existing.createdAt) || 0;
-            const isPending = pendingIdsRef.current.has(existing.id);
-            const inWindow = incomingIds.has(existing.id);
-            const olderThanWindow = isWindowTruncated && existingMs < oldestIncomingMs;
-            const notOwnedByFirestoreSnapshot = !firestoreKnownIdsRef.current.has(existing.id);
-            if (isPending || inWindow || olderThanWindow || notOwnedByFirestoreSnapshot) {
-              captureAuthorMeta(existing);
-              byId.set(existing.id, enrichWithMeta(existing));
+            if (!pendingIdsRef.current.has(existing.id) && existingMs >= oldestIncomingMs) {
+              continue;
             }
           }
-          for (const knownId of Array.from(firestoreKnownIdsRef.current)) {
-            if (incomingIds.has(knownId)) continue;
-            const prevEntry = prev.find((p) => p.id === knownId);
-            const prevMs = prevEntry ? Date.parse(prevEntry.createdAt) || 0 : 0;
-            if (!isWindowTruncated || prevMs >= oldestIncomingMs) {
-              firestoreKnownIdsRef.current.delete(knownId);
-            }
-          }
-          for (const id of incomingIds) {
-            firestoreKnownIdsRef.current.add(id);
-          }
-        } else {
-          for (const existing of prev) {
-            if (!existing?.id || deletedIdsRef.current.has(existing.id)) continue;
-            if (mode === 'server-full' && !incomingIds.has(existing.id)) {
-              if (!pendingIdsRef.current.has(existing.id)) continue;
-            } else if (mode === 'server-latest' && !incomingIds.has(existing.id)) {
-              const existingMs = Date.parse(existing.createdAt) || 0;
-              if (!pendingIdsRef.current.has(existing.id) && existingMs >= oldestIncomingMs) {
-                continue;
-              }
-            }
-            captureAuthorMeta(existing);
-            byId.set(existing.id, enrichWithMeta(existing));
-          }
+          captureAuthorMeta(existing);
+          byId.set(existing.id, enrichWithMeta(existing));
         }
 
         for (const rawMsg of incoming) {
           if (!rawMsg?.id || deletedIdsRef.current.has(rawMsg.id)) continue;
           const prevEntry = byId.get(rawMsg.id);
-          const preserveExtras = mode === 'firestore' && Boolean(prevEntry);
-          const mergedText =
-            preserveExtras && prevEntry?.editedAt && !rawMsg.editedAt
-              ? prevEntry.text
-              : rawMsg.text;
+          const mergedText = rawMsg.text;
           const resolvedAttachment = rawMsg.attachment ?? prevEntry?.attachment;
           const resolvedIsSystem = Boolean(
             rawMsg.isSystem || prevEntry?.isSystem || rawMsg.authorUid === 'system_news'
@@ -320,12 +286,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             ...(resolvedIsSystem ? { isSystem: true } : {}),
             ...(resolvedKind ? { systemKind: resolvedKind } : {}),
             text: mergedText,
-            ...(rawMsg.editedAt ?? (preserveExtras ? prevEntry?.editedAt : undefined)
-              ? { editedAt: rawMsg.editedAt ?? prevEntry?.editedAt }
-              : {}),
-            ...((rawMsg.reactions ?? (preserveExtras ? prevEntry?.reactions : undefined))
-              ? { reactions: rawMsg.reactions ?? prevEntry?.reactions }
-              : {}),
+            ...(rawMsg.editedAt ? { editedAt: rawMsg.editedAt } : {}),
+            ...(rawMsg.reactions ? { reactions: rawMsg.reactions } : {}),
             ...(resolvedAttachment ? { attachment: resolvedAttachment } : {}),
             ...(rawMsg.authorPhotoUrl || prevEntry?.authorPhotoUrl
               ? { authorPhotoUrl: rawMsg.authorPhotoUrl || prevEntry?.authorPhotoUrl }
@@ -395,30 +357,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
     let unmounted = false;
     let attempt = 0;
-    let unsubscribeFirestore: () => void = () => {};
-    prewarmChatFirestore();
-
-    void subscribeGlobalChatMessages({
-      limitCount: 60,
-      onConnected: () => {
-        if (!unmounted) setLoadingChat(false);
-      },
-      onMessages: (fsMessages) => {
-        if (unmounted) return;
-        setLoadingChat(false);
-        mergeIncomingRef.current(fsMessages, 'firestore');
-        if (shouldAutoScrollRef.current) {
-          window.requestAnimationFrame(scrollChatToBottom);
-        }
-      },
-      onError: () => {},
-    }).then((unsub) => {
-      if (unmounted) {
-        unsub();
-      } else {
-        unsubscribeFirestore = unsub;
-      }
-    });
 
     const fetchSnapshot = async () => {
       try {
@@ -613,7 +551,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
           if (payload.type === 'chat:deleted' && payload.id) {
             deletedIdsRef.current.add(payload.id);
             pendingIdsRef.current.delete(payload.id);
-            firestoreKnownIdsRef.current.delete(payload.id);
             if (chatMetaRef.current?.pinnedMessage?.id === payload.id) {
               const nextMeta: ChatMetaState = { ...chatMetaRef.current, pinnedMessage: null };
               chatMetaRef.current = nextMeta;
@@ -659,7 +596,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
     return () => {
       unmounted = true;
-      unsubscribeFirestore();
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;

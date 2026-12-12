@@ -44,12 +44,30 @@ import {
   useFestiveLightsSettings,
   type FestiveLightsSettings,
 } from '../utils/festiveLights.ts';
-import { FestiveLightsSettingsPanel } from './FestiveLightsSettingsPanel.tsx';
-import { MarqueeSettingsPanel } from './MarqueeSettingsPanel.tsx';
-import { PinPad } from './PinPad.tsx';
-import { PWAInstallGuideModal } from './PWAInstallButton.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
-import { GuestAvatarPickerPanel } from './guest/GuestAvatarPickerPanel.tsx';
+const FestiveLightsSettingsPanel = lazy(() =>
+  import('./FestiveLightsSettingsPanel.tsx').then((m) => ({
+    default: m.FestiveLightsSettingsPanel,
+  }))
+);
+const MarqueeSettingsPanel = lazy(() =>
+  import('./MarqueeSettingsPanel.tsx').then((m) => ({
+    default: m.MarqueeSettingsPanel,
+  }))
+);
+const PinPad = lazy(() =>
+  import('./PinPad.tsx').then((m) => ({ default: m.PinPad }))
+);
+const PWAInstallGuideModal = lazy(() =>
+  import('./PWAInstallButton.tsx').then((m) => ({
+    default: m.PWAInstallGuideModal,
+  }))
+);
+const GuestAvatarPickerPanel = lazy(() =>
+  import('./guest/GuestAvatarPickerPanel.tsx').then((m) => ({
+    default: m.GuestAvatarPickerPanel,
+  }))
+);
 const SiteFeedbackModal = lazy(() =>
   import('./SiteFeedbackModal.tsx').then((m) => ({ default: m.SiteFeedbackModal }))
 );
@@ -1310,14 +1328,16 @@ export function TopUtilityDropdown({
                               : 'Повторіть новий ПІН-код'}
                         </p>
 
-                        <PinPad
-                          value={pinSetupInput}
-                          onChange={setPinSetupInput}
-                          onComplete={handlePinSetupDigitComplete}
-                          loading={pinSetupSaving}
-                          errorTrigger={pinSetupErrorTick}
-                          keyboardActive={menuOpen && Boolean(pinSetupStep)}
-                        />
+                        <Suspense fallback={null}>
+                          <PinPad
+                            value={pinSetupInput}
+                            onChange={setPinSetupInput}
+                            onComplete={handlePinSetupDigitComplete}
+                            loading={pinSetupSaving}
+                            errorTrigger={pinSetupErrorTick}
+                            keyboardActive={menuOpen && Boolean(pinSetupStep)}
+                          />
+                        </Suspense>
                       </div>
                     )}
 
@@ -1334,16 +1354,18 @@ export function TopUtilityDropdown({
 
                     {avatarPickerOpen && (
                       <div className="pt-1">
-                        <GuestAvatarPickerPanel
-                          currentPhotoUrl={guestUser.photoUrl}
-                          avatarPhotos={avatarPhotos}
-                          loadingAvatarPhotos={loadingAvatarPhotos}
-                          avatarUploading={avatarUploading}
-                          avatarSavingUrl={avatarSavingUrl}
-                          avatarFileInputRef={avatarFileInputRef}
-                          onAvatarFileChange={handleAvatarFileChange}
-                          onSelectAvatarPhoto={(url) => void handleSelectAvatarPhoto(url)}
-                        />
+                        <Suspense fallback={null}>
+                          <GuestAvatarPickerPanel
+                            currentPhotoUrl={guestUser.photoUrl}
+                            avatarPhotos={avatarPhotos}
+                            loadingAvatarPhotos={loadingAvatarPhotos}
+                            avatarUploading={avatarUploading}
+                            avatarSavingUrl={avatarSavingUrl}
+                            avatarFileInputRef={avatarFileInputRef}
+                            onAvatarFileChange={handleAvatarFileChange}
+                            onSelectAvatarPhoto={(url) => void handleSelectAvatarPhoto(url)}
+                          />
+                        </Suspense>
                       </div>
                     )}
                   </div>
@@ -1488,10 +1510,12 @@ export function TopUtilityDropdown({
                   </div>
 
                   {festiveLights.enabled && festiveLightsExpanded && (
-                    <FestiveLightsSettingsPanel
-                      settings={festiveLights}
-                      onUpdate={handleUpdateFestiveLights}
-                    />
+                    <Suspense fallback={null}>
+                      <FestiveLightsSettingsPanel
+                        settings={festiveLights}
+                        onUpdate={handleUpdateFestiveLights}
+                      />
+                    </Suspense>
                   )}
                 </div>
 
@@ -1615,14 +1639,16 @@ export function TopUtilityDropdown({
                       </div>
 
                       {isAdmin && marqueeSettingsExpanded && (
-                        <MarqueeSettingsPanel
-                          config={homeMarquee}
-                          getAdminToken={getAdminToken}
-                          getFallbackToken={fetchValidToken}
-                          onSaved={(next) => {
-                            useCatalogStore.getState().updateHomeFields({ homeMarquee: next });
-                          }}
-                        />
+                        <Suspense fallback={null}>
+                          <MarqueeSettingsPanel
+                            config={homeMarquee}
+                            getAdminToken={getAdminToken}
+                            getFallbackToken={fetchValidToken}
+                            onSaved={(next) => {
+                              useCatalogStore.getState().updateHomeFields({ homeMarquee: next });
+                            }}
+                          />
+                        </Suspense>
                       )}
                     </div>
                   </>
@@ -1820,14 +1846,18 @@ export function TopUtilityDropdown({
         </div>
       </div>
 
-      <PWAInstallGuideModal
-        open={installGuideOpen}
-        onClose={() => setInstallGuideOpen(false)}
-        isIOS={isIOS}
-        isAndroid={isAndroid}
-        isMacSafari={isMacSafari}
-        isInIframe={isPWAInIframe}
-      />
+      {installGuideOpen && (
+        <Suspense fallback={null}>
+          <PWAInstallGuideModal
+            open={installGuideOpen}
+            onClose={() => setInstallGuideOpen(false)}
+            isIOS={isIOS}
+            isAndroid={isAndroid}
+            isMacSafari={isMacSafari}
+            isInIframe={isPWAInIframe}
+          />
+        </Suspense>
+      )}
 
       {feedbackOpen && (
         <Suspense fallback={null}>

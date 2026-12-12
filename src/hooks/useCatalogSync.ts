@@ -81,7 +81,20 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
         setHomeShell(data);
         writeCachedHomeShell(data);
         void saveOfflineCatalog(data);
-        void warmOfflineMediaCache(collectCatalogMediaUrls(data));
+        const startWarmCache = () => {
+          void warmOfflineMediaCache(collectCatalogMediaUrls(data));
+        };
+        const w =
+          typeof window !== 'undefined'
+            ? (window as unknown as {
+                requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+              })
+            : null;
+        if (w?.requestIdleCallback) {
+          w.requestIdleCallback(startWarmCache, { timeout: 3000 });
+        } else if (typeof window !== 'undefined') {
+          window.setTimeout(startWarmCache, 2500);
+        }
         if (!useCatalogStore.getState().hasLiveVisitorCounts) {
           if (typeof data.uniqueVisitors === 'number') {
             setUniqueVisitors(data.uniqueVisitors);

@@ -17,7 +17,7 @@ import type {
   SongSubmission,
 } from '../../types.ts';
 import { triggerHapticFeedback } from '../../utils/haptics.ts';
-import { invalidateSongsCache } from '../SongsWindow.tsx';
+import { invalidateSongsCache } from '../../utils/songsCache.ts';
 
 interface StudioSongsTabProps {
   getAdminToken: () => Promise<string | null>;

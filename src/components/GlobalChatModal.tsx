@@ -43,10 +43,8 @@ import {
   fetchOlderGlobalChatMessagesFromFirestore,
   generateChatMessageId,
   getCachedGlobalChatState,
-  prewarmChatFirestore,
   resolveSystemNewsKind,
   saveCachedGlobalChatState,
-  subscribeGlobalChatMessages,
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
 import {
@@ -129,7 +127,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const loadAdminModerationRef = useRef<() => Promise<void>>(async () => {});
 
   const [wsStatus, setWsStatus] = useState<WsStatus>('connecting');
-  const [firestoreConnected, setFirestoreConnected] = useState<boolean>(false);
   const [loadingInitial, setLoadingInitial] = useState<boolean>(
     () => (initialCacheRef.current?.messages.length || 0) === 0
   );
@@ -180,9 +177,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const pendingSendTimersRef = useRef<Map<string, number>>(new Map());
   const pendingIdsRef = useRef<Set<string>>(new Set());
   const deletedIdsRef = useRef<Set<string>>(new Set());
-  const firestoreKnownIdsRef = useRef<Set<string>>(new Set());
   const serverHasMoreRef = useRef(false);
-  const firestoreHasMoreRef = useRef(false);
   const pendingHistoryAnchorIdRef = useRef<string | null>(null);
   const chatMetaRef = useRef<ChatMetaState>(chatMeta);
   chatMetaRef.current = chatMeta;
@@ -273,12 +268,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     chatClearedAtMsRef.current = parsedMs;
     setMessages((prev) => {
       const next = prev.filter((m) => (Date.parse(m.createdAt) || 0) > parsedMs);
-      if (next.length !== prev.length) {
-        const keptIds = new Set(next.map((m) => m.id));
-        for (const knownId of Array.from(firestoreKnownIdsRef.current)) {
-          if (!keptIds.has(knownId)) firestoreKnownIdsRef.current.delete(knownId);
-        }
-      }
       saveCachedGlobalChatState(next, authorMetaByUidRef.current, chatMetaRef.current, parsedMs);
       return next;
     });
@@ -290,7 +279,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const mergeIncomingMessages = useCallback(
     (
       incomingList: GlobalChatMessage[],
-      mode: 'merge' | 'authoritative' | 'firestore' | 'server-latest' | 'server-full' = 'merge'
+      mode: 'merge' | 'authoritative' | 'server-latest' | 'server-full' = 'merge'
     ) => {
       const clearCutoffMs = chatClearedAtMsRef.current;
       const metaMap = authorMetaByUidRef.current;
@@ -367,46 +356,9 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             if (clearCutoffMs > 0 && (Date.parse(existing.createdAt) || 0) <= clearCutoffMs) continue;
             if (
               pendingIdsRef.current.has(existing.id) ||
-              firestoreKnownIdsRef.current.has(existing.id) ||
               incomingIds.has(existing.id)
             ) {
               byId.set(existing.id, enrichWithMeta(existing));
-            }
-          }
-        } else if (mode === 'firestore') {
-          const incomingIds = new Set(incomingList.map((m) => m.id));
-          const isWindowTruncated = incomingList.length >= 100;
-          const oldestIncomingMs =
-            isWindowTruncated && incomingList.length > 0
-              ? Date.parse(incomingList[0].createdAt) || 0
-              : Infinity;
-
-          for (const existing of prev) {
-            if (deletedIdsRef.current.has(existing.id)) continue;
-            const existingMs = Date.parse(existing.createdAt) || 0;
-            if (clearCutoffMs > 0 && existingMs <= clearCutoffMs) continue;
-            const isPending = pendingIdsRef.current.has(existing.id);
-            const inWindow = incomingIds.has(existing.id);
-            const olderThanWindow = isWindowTruncated && existingMs < oldestIncomingMs;
-            // Preserve non-Firestore messages (e.g. PIN guest / SQLite history) alongside Firestore updates
-            const notOwnedByFirestoreSnapshot = !firestoreKnownIdsRef.current.has(existing.id);
-            if (isPending || inWindow || olderThanWindow || notOwnedByFirestoreSnapshot) {
-              byId.set(existing.id, enrichWithMeta(existing));
-            }
-          }
-
-          for (const knownId of Array.from(firestoreKnownIdsRef.current)) {
-            if (incomingIds.has(knownId)) continue;
-            const prevEntry = prev.find((p) => p.id === knownId);
-            const prevMs = prevEntry ? Date.parse(prevEntry.createdAt) || 0 : 0;
-            if (!isWindowTruncated || prevMs >= oldestIncomingMs) {
-              firestoreKnownIdsRef.current.delete(knownId);
-            }
-          }
-          for (const id of incomingIds) {
-            const matched = incomingList.find((m) => m.id === id);
-            if (!matched || clearCutoffMs <= 0 || (Date.parse(matched.createdAt) || 0) > clearCutoffMs) {
-              firestoreKnownIdsRef.current.add(id);
             }
           }
         } else {
@@ -424,15 +376,9 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           if (!rawMsg?.id || deletedIdsRef.current.has(rawMsg.id)) continue;
           if (clearCutoffMs > 0 && (Date.parse(rawMsg.createdAt) || 0) <= clearCutoffMs) continue;
           const prevEntry = prev.find((p) => p.id === rawMsg.id) || byId.get(rawMsg.id);
-          const preserveFirestoreExtras = mode === 'firestore' && prevEntry;
-          const mergedText =
-            preserveFirestoreExtras && prevEntry.editedAt && !rawMsg.editedAt
-              ? prevEntry.text
-              : rawMsg.text;
-          const mergedEditedAt =
-            rawMsg.editedAt ?? (preserveFirestoreExtras ? prevEntry.editedAt : undefined);
-          const mergedReactions =
-            rawMsg.reactions ?? (preserveFirestoreExtras ? prevEntry.reactions : undefined);
+          const mergedText = rawMsg.text;
+          const mergedEditedAt = rawMsg.editedAt;
+          const mergedReactions = rawMsg.reactions;
           const mergedAttachment =
             rawMsg.attachment ?? prevEntry?.attachment;
           const resolvedIsSystem = Boolean(
@@ -493,10 +439,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const mergeIncomingMessagesRef = useRef(mergeIncomingMessages);
   mergeIncomingMessagesRef.current = mergeIncomingMessages;
 
-  useEffect(() => {
-    prewarmChatFirestore();
-  }, []);
-
   // Expire typing indicators automatically
   useEffect(() => {
     if (!isOpen) return;
@@ -540,7 +482,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       setModerationPanelOpen(false);
       setConfirmClearChat(false);
       setTypingUsers({});
-      setFirestoreConnected(false);
       for (const timer of pendingSendTimersRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -554,44 +495,11 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
     let unmounted = false;
     let attempt = 0;
-    let unsubscribeFirestore: () => void = () => {};
     shouldAutoScrollRef.current = true;
     setIsScrolledUp(false);
     setIsNearTop(false);
     setUnreadWhileScrolled(0);
     setError(null);
-    prewarmChatFirestore();
-
-    void subscribeGlobalChatMessages({
-      limitCount: 100,
-      onConnected: () => {
-        if (!unmounted) {
-          setFirestoreConnected(true);
-          setLoadingInitial(false);
-        }
-      },
-      onMessages: (fsMessages) => {
-        if (unmounted) return;
-        setLoadingInitial(false);
-        firestoreHasMoreRef.current = fsMessages.length >= 100;
-        setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
-        mergeIncomingMessagesRef.current(fsMessages, 'firestore');
-        if (shouldAutoScrollRef.current) {
-          window.requestAnimationFrame(() => scrollToBottomRef.current(false));
-        }
-      },
-      onError: () => {
-        if (!unmounted) {
-          setFirestoreConnected(false);
-        }
-      },
-    }).then((unsub) => {
-      if (unmounted) {
-        unsub();
-      } else {
-        unsubscribeFirestore = unsub;
-      }
-    });
 
     const fetchSnapshot = async () => {
       try {
@@ -616,7 +524,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           applyChatClearedCutoffRef.current(json.chatClearedAt);
         }
         serverHasMoreRef.current = Boolean(json.hasMore);
-        setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
+        setHasMoreHistory(serverHasMoreRef.current);
         if (Array.isArray(json.messages)) {
           mergeIncomingMessagesRef.current(
             json.messages,
@@ -643,7 +551,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           setUnresolvedReportsCount(json.unresolvedReportsCount);
         }
       } catch {
-        // Firestore onSnapshot and WebSocket hydrate state
+        // WebSocket and fallback polling hydrate state
       } finally {
         if (!unmounted) {
           setLoadingInitial(false);
@@ -715,7 +623,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               applyChatClearedCutoffRef.current(payload.chatClearedAt);
             }
             serverHasMoreRef.current = Boolean(payload.hasMore);
-            setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
+            setHasMoreHistory(serverHasMoreRef.current);
             if (Array.isArray(payload.messages)) {
               mergeIncomingMessagesRef.current(
                 payload.messages,
@@ -736,7 +644,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               applyChatClearedCutoffRef.current(payload.chatClearedAt);
             }
             serverHasMoreRef.current = Boolean(payload.hasMore);
-            setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
+            setHasMoreHistory(serverHasMoreRef.current);
             mergeIncomingMessagesRef.current(
               payload.messages,
               payload.hasMore ? 'server-latest' : 'server-full'
@@ -755,14 +663,12 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                 : Date.now();
             chatClearedAtMsRef.current = Math.max(chatClearedAtMsRef.current, parsedClearedMs);
             deletedIdsRef.current.clear();
-            firestoreKnownIdsRef.current.clear();
             pendingIdsRef.current.clear();
             for (const timer of pendingSendTimersRef.current.values()) {
               window.clearTimeout(timer);
             }
             pendingSendTimersRef.current.clear();
             serverHasMoreRef.current = false;
-            firestoreHasMoreRef.current = false;
             setHasMoreHistory(false);
             setMessages([]);
             setIsScrolledUp(false);
@@ -966,7 +872,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
     return () => {
       unmounted = true;
-      unsubscribeFirestore();
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -1056,9 +961,9 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     el.style.overflowY = el.scrollHeight > 128 ? 'auto' : 'hidden';
   }, [draft, isOpen]);
 
-  // Fallback HTTP poll ONLY when BOTH WebSocket and Firestore real-time listener are disconnected
+  // Fallback HTTP poll ONLY when WebSocket is disconnected
   useEffect(() => {
-    if (!isOpen || wsStatus === 'connected' || firestoreConnected) return;
+    if (!isOpen || wsStatus === 'connected') return;
     const poll = async () => {
       try {
         const headers: Record<string, string> = {};
@@ -1092,7 +997,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       void poll();
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [isOpen, wsStatus, firestoreConnected]);
+  }, [isOpen, wsStatus]);
 
   // Sync local donor badge/text when guestUser changes
   useEffect(() => {
@@ -1179,35 +1084,30 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const [serverRes, fsResult] = await Promise.all([
-        fetch(
-          `/api/chat/messages?before=${encodeURIComponent(oldestMsg.createdAt)}&limit=80`,
-          { headers }
-        )
-          .then(async (r) => {
-            if (!r.ok) return null;
-            return (await r.json()) as {
-              messages?: GlobalChatMessage[];
-              hasMore?: boolean;
-            };
-          })
-          .catch(() => null),
-        fetchOlderGlobalChatMessagesFromFirestore({
-          beforeCreatedAt: oldestMsg.createdAt,
-          limitCount: 80,
-        }).catch(() => ({ messages: [] as GlobalChatMessage[], hasMore: false })),
-      ]);
+      const serverRes = await fetch(
+        `/api/chat/messages?before=${encodeURIComponent(oldestMsg.createdAt)}&limit=80`,
+        { headers }
+      )
+        .then(async (r) => {
+          if (!r.ok) return null;
+          return (await r.json()) as {
+            messages?: GlobalChatMessage[];
+            hasMore?: boolean;
+          };
+        })
+        .catch(() => null);
+
+      const fsResult = serverRes?.hasMore
+        ? { messages: [] as GlobalChatMessage[], hasMore: false }
+        : await fetchOlderGlobalChatMessagesFromFirestore({
+            beforeCreatedAt: oldestMsg.createdAt,
+            limitCount: 80,
+          }).catch(() => ({ messages: [] as GlobalChatMessage[], hasMore: false }));
 
       const combinedOlder: GlobalChatMessage[] = [
         ...(Array.isArray(serverRes?.messages) ? serverRes.messages : []),
         ...(Array.isArray(fsResult?.messages) ? fsResult.messages : []),
       ];
-
-      if (fsResult?.messages?.length) {
-        for (const m of fsResult.messages) {
-          firestoreKnownIdsRef.current.add(m.id);
-        }
-      }
 
       if (combinedOlder.length > 0) {
         mergeIncomingMessagesRef.current(combinedOlder, 'merge');
@@ -1216,8 +1116,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       }
 
       serverHasMoreRef.current = Boolean(serverRes?.hasMore);
-      firestoreHasMoreRef.current = Boolean(fsResult?.hasMore);
-      setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
+      setHasMoreHistory(Boolean(serverRes?.hasMore || fsResult?.hasMore));
     } catch {
       pendingHistoryAnchorIdRef.current = null;
     } finally {
@@ -1786,7 +1685,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         slowModeSeconds: chatMetaRef.current.slowModeSeconds || 0,
       };
       deletedIdsRef.current.clear();
-      firestoreKnownIdsRef.current.clear();
       pendingIdsRef.current.clear();
       for (const timer of pendingSendTimersRef.current.values()) {
         window.clearTimeout(timer);
@@ -1794,7 +1692,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       pendingSendTimersRef.current.clear();
 
       serverHasMoreRef.current = false;
-      firestoreHasMoreRef.current = false;
       setHasMoreHistory(false);
       setMessages([]);
       setIsScrolledUp(false);

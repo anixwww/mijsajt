@@ -5,6 +5,7 @@ import {
   FALLBACK_AUTHOR_ABOUT_TEXT,
   FALLBACK_AUTHOR_PHOTO_URL,
   loadBlogSection,
+  loadGlobalChatModal,
   loadPoetrySection,
   loadProseSection,
   loadSongsSection,
@@ -17,13 +18,18 @@ import {
 import { CosmicDoorButton, type DoorEnterOutcome } from './components/CosmicDoorButton.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { HeadphonesMiniPlayer } from './components/HeadphonesMiniPlayer.tsx';
-import { HeroSection } from './components/HeroSection.tsx';
+import {
+  HeroSection,
+  loadHeroCommunityHub,
+  loadTopUtilityDropdown,
+} from './components/HeroSection.tsx';
 import { HomeShowcaseSection } from './components/HomeShowcaseSection.tsx';
 import { SectionSkeleton } from './components/SectionSkeleton.tsx';
 import { FALLBACK_SOCIAL_LINKS } from './components/SocialIcons.tsx';
 
+const loadAppOverlays = () => import('./components/AppOverlays.tsx');
 const AppOverlays = lazy(() =>
-  import('./components/AppOverlays.tsx').then((mod) => ({ default: mod.AppOverlays }))
+  loadAppOverlays().then((mod) => ({ default: mod.AppOverlays }))
 );
 const PoetrySpaceBackdrop = lazy(() =>
   import('./components/PoetrySpaceBackdrop.tsx').then((mod) => ({
@@ -96,6 +102,21 @@ import {
 import { signInWithGoogleDirect } from './utils/googleAuthFlow.ts';
 
 const loadMotionFeatures = () => import('motion/react').then((mod) => mod.domMax);
+
+const ignorePreloadError = () => {
+  // Ignore transient chunk preload failures
+};
+
+function preloadHomeChunks(options: { includeCommunity: boolean; includeChat: boolean }): void {
+  void loadAppOverlays().catch(ignorePreloadError);
+  void loadTopUtilityDropdown().catch(ignorePreloadError);
+  if (options.includeCommunity) {
+    void loadHeroCommunityHub().catch(ignorePreloadError);
+  }
+  if (options.includeChat) {
+    void loadGlobalChatModal().catch(ignorePreloadError);
+  }
+}
 
 const SECTION_TRANSITION_VARIANTS = {
   initial: {
@@ -1205,6 +1226,10 @@ export default function App() {
   const handleEnterDoor = useCallback(
     async (waitForAnimation: () => Promise<void>): Promise<DoorEnterOutcome> => {
       try {
+        preloadHomeChunks({
+          includeCommunity: true,
+          includeChat: useUiStore.getState().chatOpen,
+        });
         const authState = useAuthStore.getState();
 
         // Authorized user -> straight to Home after door animation
@@ -1284,8 +1309,38 @@ export default function App() {
   useEffect(() => {
     if (isDoorVisible) {
       void preloadGoogleAuthBundle().catch(() => {});
+      const hasRememberedGuest = Boolean(useAuthStore.getState().rememberedGuest);
+      const shouldIncludeChat = hasRememberedGuest && useUiStore.getState().chatOpen;
+      const runWarmup = () => {
+        preloadHomeChunks({
+          includeCommunity: hasRememberedGuest,
+          includeChat: shouldIncludeChat,
+        });
+      };
+      const w =
+        typeof window !== 'undefined'
+          ? (window as unknown as {
+              requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+              cancelIdleCallback?: (id: number) => void;
+            })
+          : null;
+      if (w?.requestIdleCallback) {
+        const idleId = w.requestIdleCallback(runWarmup, { timeout: 1500 });
+        return () => {
+          w.cancelIdleCallback?.(idleId);
+        };
+      }
+      const timerId = window.setTimeout(runWarmup, 250);
+      return () => window.clearTimeout(timerId);
     }
-  }, [isDoorVisible]);
+    if (activeSection === 'home') {
+      preloadHomeChunks({
+        includeCommunity: Boolean(guestUser),
+        includeChat: Boolean(guestUser && chatOpen),
+      });
+    }
+    return undefined;
+  }, [activeSection, chatOpen, guestUser, isDoorVisible]);
 
   return (
     <LazyMotion features={loadMotionFeatures}>

@@ -29,10 +29,16 @@ import { ErrorBoundary } from './ErrorBoundary.tsx';
 import type { HeroModalKind } from './HeroActionModals.tsx';
 import { HeadphonesMiniPlayer } from './HeadphonesMiniPlayer.tsx';
 import { SignatureLogo } from './SignatureLogo.tsx';
-import { SongsWindow } from './SongsWindow.tsx';
+
+const SongsWindow = lazy(() =>
+  import('./SongsWindow.tsx').then((mod) => ({ default: mod.SongsWindow }))
+);
+
+export const loadTopUtilityDropdown = () => import('./TopUtilityDropdown.tsx');
+export const loadHeroCommunityHub = () => import('./HeroCommunityHub.tsx');
 
 const TopUtilityDropdown = lazy(() =>
-  import('./TopUtilityDropdown.tsx').then((mod) => ({ default: mod.TopUtilityDropdown }))
+  loadTopUtilityDropdown().then((mod) => ({ default: mod.TopUtilityDropdown }))
 );
 const HeroGalleryCarousel = lazy(() =>
   import('./HeroGalleryCarousel.tsx').then((mod) => ({ default: mod.HeroGalleryCarousel }))
@@ -41,7 +47,7 @@ const HeroActionModals = lazy(() =>
   import('./HeroActionModals.tsx').then((mod) => ({ default: mod.HeroActionModals }))
 );
 const HeroCommunityHub = lazy(() =>
-  import('./HeroCommunityHub.tsx').then((mod) => ({ default: mod.HeroCommunityHub }))
+  loadHeroCommunityHub().then((mod) => ({ default: mod.HeroCommunityHub }))
 );
 
 interface HeroSectionProps {
@@ -452,9 +458,10 @@ export const HeroSection = memo(function HeroSection({
         >
           <Suspense
             fallback={
-              <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 py-10 text-xs text-ink-muted dark:text-parchment/60">
-                Завантаження новин і топ-10...
-              </div>
+              <div
+                className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 min-h-[160px]"
+                aria-hidden="true"
+              />
             }
           >
             <HeroCommunityHub
@@ -482,19 +489,21 @@ export const HeroSection = memo(function HeroSection({
           message="Розділ пісень тимчасово недоступний."
           resetKeys={[guestUser.uid]}
         >
-          <SongsWindow
-            onOpenAuthModal={onOpenAuthModal}
-            onExpand={onExpandSongsTab}
-            isAdmin={isAdmin}
-            getAdminToken={getAdminToken}
-            getGuestToken={getGuestToken}
-            activePlayingSongId={activePlayingSongId}
-            isPlaying={isPlaying}
-            isLooping={isLoopingSong}
-            onPlaySong={onPlaySong}
-            onPause={onPause}
-            onToggleLoop={onToggleLoopSong}
-          />
+          <Suspense fallback={null}>
+            <SongsWindow
+              onOpenAuthModal={onOpenAuthModal}
+              onExpand={onExpandSongsTab}
+              isAdmin={isAdmin}
+              getAdminToken={getAdminToken}
+              getGuestToken={getGuestToken}
+              activePlayingSongId={activePlayingSongId}
+              isPlaying={isPlaying}
+              isLooping={isLoopingSong}
+              onPlaySong={onPlaySong}
+              onPause={onPause}
+              onToggleLoop={onToggleLoopSong}
+            />
+          </Suspense>
         </ErrorBoundary>
       )}
 

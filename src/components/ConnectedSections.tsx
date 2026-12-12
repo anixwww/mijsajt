@@ -44,8 +44,9 @@ export const StoreSection = lazy(() =>
 export const TelegramVerifyModal = lazy(() =>
   import('./TelegramVerifyModal.tsx').then((mod) => ({ default: mod.TelegramVerifyModal }))
 );
+export const loadGlobalChatModal = () => import('./GlobalChatModal.tsx');
 export const GlobalChatModal = lazy(() =>
-  import('./GlobalChatModal.tsx').then((mod) => ({ default: mod.GlobalChatModal }))
+  loadGlobalChatModal().then((mod) => ({ default: mod.GlobalChatModal }))
 );
 export const UserLeaderboardModal = lazy(() =>
   import('./UserLeaderboardModal.tsx').then((mod) => ({ default: mod.UserLeaderboardModal }))

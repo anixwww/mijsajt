@@ -6,6 +6,10 @@ import type {
   GlobalChatMessage,
 } from '../types.ts';
 import { countUserMentionsInText } from '../utils/chatMentions.ts';
+import {
+  CHAT_CACHE_UPDATED_EVENT,
+  getCachedGlobalChatState,
+} from '../utils/chatFirestore.ts';
 
 function mergeSiteFeedbackLists(
   primary: FeedbackRecord[],
@@ -77,6 +81,7 @@ export function useUserRealtimeSync({
   const setUnreadChatMentionsCount = useAuthStore((s) => s.setUnreadChatMentionsCount);
   const setMySiteFeedback = useAuthStore((s) => s.setMySiteFeedback);
 
+  const activeSection = useUiStore((s) => s.activeSection);
   const chatOpen = useUiStore((s) => s.chatOpen);
   const setChatOpen = useUiStore((s) => s.setChatOpen);
   const ghostDismissTimerRef = useRef<number | null>(null);
@@ -191,6 +196,14 @@ export function useUserRealtimeSync({
         }
       };
 
+      const checkCachedMessages = () => {
+        if (!active) return;
+        const cached = getCachedGlobalChatState();
+        if (cached.messages.length > 0) {
+          evaluateMessages(cached.messages);
+        }
+      };
+
       const checkApiMessages = async () => {
         try {
           const token =
@@ -209,29 +222,42 @@ export function useUserRealtimeSync({
         }
       };
 
+      checkCachedMessages();
+
+      if (activeSection === 'home') {
+        // HeroCommunityHub already maintains /ws/chat and writes CHAT_CACHE_UPDATED_EVENT
+        window.addEventListener(CHAT_CACHE_UPDATED_EVENT, checkCachedMessages);
+        return () => {
+          window.removeEventListener(CHAT_CACHE_UPDATED_EVENT, checkCachedMessages);
+        };
+      }
+
       void checkApiMessages();
       pollTimer = window.setInterval(() => {
         if (document.visibilityState === 'visible') {
           void checkApiMessages();
         }
       }, 15000);
+      return undefined;
     };
 
+    let cleanupChatListener: (() => void) | undefined;
     if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
       idleHandle = (window as any).requestIdleCallback(
         () => {
-          if (active) runChatSub();
+          if (active) cleanupChatListener = runChatSub();
         },
         { timeout: 4000 }
       );
     } else {
       idleHandle = window.setTimeout(() => {
-        if (active) runChatSub();
+        if (active) cleanupChatListener = runChatSub();
       }, 1500) as any;
     }
 
     return () => {
       active = false;
+      cleanupChatListener?.();
       if (
         typeof window !== 'undefined' &&
         typeof (window as any).cancelIdleCallback === 'function' &&
@@ -250,6 +276,7 @@ export function useUserRealtimeSync({
       }
     };
   }, [
+    activeSection,
     guestUser?.uid,
     guestUser?.firebaseUid,
     guestUser?.displayName,
@@ -297,7 +324,29 @@ export function useUserRealtimeSync({
       }
     };
 
-    void syncFromApi();
+    let feedbackIdleId: number | null = null;
+    let feedbackTimerId: number | null = null;
+    const w =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+    if (w?.requestIdleCallback) {
+      feedbackIdleId = w.requestIdleCallback(
+        () => {
+          feedbackIdleId = null;
+          if (active) void syncFromApi();
+        },
+        { timeout: 2500 }
+      );
+    } else {
+      feedbackTimerId = window.setTimeout(() => {
+        feedbackTimerId = null;
+        if (active) void syncFromApi();
+      }, 2000);
+    }
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -314,6 +363,12 @@ export function useUserRealtimeSync({
 
     return () => {
       active = false;
+      if (feedbackTimerId !== null) {
+        window.clearTimeout(feedbackTimerId);
+      }
+      if (feedbackIdleId !== null) {
+        w?.cancelIdleCallback?.(feedbackIdleId);
+      }
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(interval);
     };

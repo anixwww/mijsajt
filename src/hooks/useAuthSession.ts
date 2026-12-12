@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { getCachedAuthUser, getFirebaseAuth, preloadGoogleAuthBundle } from '../firebase.ts';
+import { getCachedAuthUser, getFirebaseAuth } from '../firebase.ts';
 import {
   TELEGRAM_SUB_STORAGE_KEY,
   useAuthStore,
@@ -11,6 +11,30 @@ import { readLocalUserLikedPoemIds, writeLocalUserLikedPoemIds } from '../utils/
 import { getSectionUrl } from '../utils/urlRouting.ts';
 
 const LEGACY_GUEST_STORAGE_KEY = 'dankiv_guest_user_v1';
+
+function hasPotentialGoogleRedirectOrSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (useAuthStore.getState().rememberedGuest) {
+      return true;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('code') && params.has('state')) {
+      return true;
+    }
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const key = window.sessionStorage.key(i);
+      if (key && key.startsWith('firebase:')) return true;
+    }
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith('firebase:')) return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
 
 export function useAuthSession() {
   const guestSessionToken = useAuthStore((s) => s.guestSessionToken);
@@ -374,43 +398,27 @@ export function useAuthSession() {
     let retryTimer: number | null = null;
 
     let cookieDone = false;
+    let cookieAuthenticated = false;
     let firebaseDone = false;
+    const expectsFirebaseSession = hasPotentialGoogleRedirectOrSession();
+    let deferredObserverTimer: number | null = null;
+    let deferredObserverIdleId: number | null = null;
+
     const markCheckStageDone = () => {
-      if (active && cookieDone && firebaseDone) {
+      if (!active || !cookieDone) return;
+      if (cookieAuthenticated || !expectsFirebaseSession || firebaseDone) {
         setAuthSessionChecked(true);
       }
     };
 
-    const cookieRestorePromise = (async () => {
-      try {
-        const cookieRes = await restoreCookieSession();
-        if (
-          active &&
-          !cookieRes.authenticated &&
-          cookieRes.transientError &&
-          !useAuthStore.getState().guestUser
-        ) {
-          retryTimer = window.setTimeout(() => {
-            if (active && !useAuthStore.getState().guestUser) {
-              void ensureActiveSession();
-            }
-          }, 1500);
-        }
-      } finally {
-        cookieDone = true;
-        markCheckStageDone();
-      }
-    })();
-
     const attachAuthObserver = async () => {
-      if (authObserverStartedRef.current) return;
+      if (authObserverStartedRef.current || !active) return;
       authObserverStartedRef.current = true;
       try {
         const [
           auth,
           { browserPopupRedirectResolver, getRedirectResult, onAuthStateChanged },
         ] = await Promise.all([getFirebaseAuth(), import('firebase/auth')]);
-        void preloadGoogleAuthBundle().catch(() => {});
         await auth.authStateReady().catch(() => {});
         await getRedirectResult(auth, browserPopupRedirectResolver).catch(() => null);
         if (!active) return;
@@ -445,7 +453,64 @@ export function useAuthSession() {
       }
     };
 
-    void attachAuthObserver();
+    const w =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+
+    const scheduleDeferredObserver = () => {
+      if (authObserverStartedRef.current || !active) return;
+      if (w?.requestIdleCallback) {
+        deferredObserverIdleId = w.requestIdleCallback(
+          () => {
+            deferredObserverIdleId = null;
+            void attachAuthObserver();
+          },
+          { timeout: 1500 }
+        );
+      } else {
+        deferredObserverTimer = window.setTimeout(() => {
+          deferredObserverTimer = null;
+          void attachAuthObserver();
+        }, 180);
+      }
+    };
+
+    const cookieRestorePromise = (async () => {
+      try {
+        const cookieRes = await restoreCookieSession();
+        cookieAuthenticated = cookieRes.authenticated;
+        if (
+          active &&
+          !cookieRes.authenticated &&
+          cookieRes.transientError &&
+          !useAuthStore.getState().guestUser
+        ) {
+          retryTimer = window.setTimeout(() => {
+            if (active && !useAuthStore.getState().guestUser) {
+              void ensureActiveSession();
+            }
+          }, 1500);
+        }
+      } finally {
+        cookieDone = true;
+        markCheckStageDone();
+        if (active && !authObserverStartedRef.current) {
+          if (!cookieAuthenticated && expectsFirebaseSession) {
+            void attachAuthObserver();
+          } else {
+            scheduleDeferredObserver();
+          }
+        }
+      }
+    })();
+
+    if (expectsFirebaseSession) {
+      void attachAuthObserver();
+    }
 
     const handleOnline = () => {
       const state = useAuthStore.getState();
@@ -473,6 +538,12 @@ export function useAuthSession() {
       active = false;
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
+      }
+      if (deferredObserverTimer !== null) {
+        window.clearTimeout(deferredObserverTimer);
+      }
+      if (deferredObserverIdleId !== null) {
+        w?.cancelIdleCallback?.(deferredObserverIdleId);
       }
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
