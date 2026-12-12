@@ -201,6 +201,15 @@ html[data-site-theme="aurora"] body {
   background-color: var(--surface-canvas);
 }
 
+html[data-site-theme="aurora"] {
+  --surface-canvas: #040911;
+  --hero-gradient: none;
+}
+
+html[data-site-theme="aurora"] body {
+  background-color: var(--surface-canvas);
+}
+
 @layer base {
   html,
   body,
@@ -312,6 +321,16 @@ html[data-site-theme="aurora"] body {
 .perf-card {
   content-visibility: auto;
   contain-intrinsic-size: 320px;
+}
+
+.perf-section {
+  content-visibility: auto;
+  contain-intrinsic-size: 460px;
+}
+
+.perf-section {
+  content-visibility: auto;
+  contain-intrinsic-size: 460px;
 }
 
 .prose-book-marker {
@@ -728,6 +747,20 @@ html.dark .prose-quote-marker:hover {
 .hero-donor-marquee-dup {
   display: flex;
   flex-shrink: 0;
+}
+
+html.app-tab-hidden .festive-bulb-twinkle,
+html.app-tab-hidden .festive-bulb-wave,
+html.app-tab-hidden .festive-bulb-alternating,
+html.app-tab-hidden .festive-bulb-sparkle,
+html.app-tab-hidden .festive-bulb-pulse,
+html.app-tab-hidden .poetry-nebula-primary,
+html.app-tab-hidden .poetry-nebula-secondary,
+html.app-tab-hidden .vitrine-poem-scroll,
+html.app-tab-hidden .hero-donor-marquee,
+html.app-tab-hidden .chimney-smoke-puff-1,
+html.app-tab-hidden .chimney-smoke-puff-2 {
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -882,6 +882,8 @@ export function TopUtilityDropdown({
     );
   };
 
+
+
   const handleToggleSnowfall = () => {
     const next = !snowfallEnabled;
     setSnowfallEnabled(next);
@@ -1548,6 +1550,118 @@ export function TopUtilityDropdown({
                     )}
                   </div>
                 )}
+
+                <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
+
+                {/* Site Themes Button & Switcher */}
+                <div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-expanded={themesExpanded}
+                    onClick={() => setThemesExpanded((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none text-left"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors bg-paper-sand dark:bg-night-elevated ${
+                          siteTheme === 'aurora'
+                            ? 'text-emerald-600 dark:text-emerald-300'
+                            : 'text-pine dark:text-silver'
+                        }`}
+                      >
+                        <Palette className="w-4 h-4" strokeWidth={1.9} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                          Теми
+                        </p>
+                        <p className="text-xs text-ink-muted dark:text-parchment truncate">
+                          {siteTheme === 'aurora' ? 'Полярне сяйво' : 'Стандартна'}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 text-ink-muted dark:text-parchment shrink-0 transition-transform duration-200 ${
+                        themesExpanded ? 'rotate-180' : ''
+                      }`}
+                      strokeWidth={2}
+                    />
+                  </button>
+
+                  {themesExpanded && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      role="radiogroup"
+                      aria-label="Вибір теми оформлення"
+                      className="mx-1 mt-1 mb-1.5 rounded-xl bg-paper-warm/80 dark:bg-night-card/90 border border-black/[0.06] dark:border-white/[0.08] p-2 space-y-1.5"
+                    >
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={siteTheme === 'default'}
+                        onClick={() => handleSelectSiteTheme('default')}
+                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-left ${
+                          siteTheme === 'default'
+                            ? 'bg-white/90 dark:bg-night-elevated ring-1 ring-black/15 dark:ring-white/25'
+                            : 'hover:bg-white/60 dark:hover:bg-night-surface'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            aria-hidden="true"
+                            className="w-6 h-6 rounded-md shrink-0 ring-1 ring-white/15 bg-gradient-to-br from-[#181818] via-[#222222] to-[#323232]"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                              Стандартна
+                            </p>
+                            <p className="text-xs text-ink-muted dark:text-parchment/75 truncate">
+                              Класичний темний фон
+                            </p>
+                          </div>
+                        </div>
+                        {siteTheme === 'default' && (
+                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" strokeWidth={2.2} />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={siteTheme === 'aurora'}
+                        onClick={() => handleSelectSiteTheme('aurora')}
+                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-left ${
+                          siteTheme === 'aurora'
+                            ? 'bg-white/90 dark:bg-night-elevated ring-1 ring-emerald-500/45 dark:ring-emerald-400/50'
+                            : 'hover:bg-white/60 dark:hover:bg-night-surface'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            aria-hidden="true"
+                            className="w-6 h-6 rounded-md shrink-0 ring-1 ring-white/20"
+                            style={{
+                              background:
+                                'linear-gradient(135deg, #040911 10%, #24E08C 52%, #C8326E 92%)',
+                            }}
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                              Полярне сяйво
+                            </p>
+                            <p className="text-xs text-ink-muted dark:text-parchment/75 truncate">
+                              Живі атмосферні хвилі
+                            </p>
+                          </div>
+                        </div>
+                        {siteTheme === 'aurora' && (
+                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" strokeWidth={2.2} />
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
 

@@ -1195,7 +1195,10 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
         variant="section"
         message="Не вдалося відобразити ретранслятори."
       >
-        <section aria-label="Ретранслятори розділів Вірші, Проза, Блог та Крамниця">
+        <section
+          aria-label="Ретранслятори розділів Вірші, Проза, Блог та Крамниця"
+          className="perf-section"
+        >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 md:gap-x-12 gap-y-7 sm:gap-y-9">
             <ErrorBoundary variant="inline" message="Не вдалося відобразити ретранслятор «Вірші».">
               <WorkGlassVitrine

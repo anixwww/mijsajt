@@ -531,6 +531,18 @@ export default function App() {
   }, [siteTheme]);
 
   useEffect(() => {
+    const syncTabVisibilityClass = () => {
+      document.documentElement.classList.toggle('app-tab-hidden', document.hidden);
+    };
+    syncTabVisibilityClass();
+    document.addEventListener('visibilitychange', syncTabVisibilityClass);
+    return () => {
+      document.removeEventListener('visibilitychange', syncTabVisibilityClass);
+      document.documentElement.classList.remove('app-tab-hidden');
+    };
+  }, []);
+
+  useEffect(() => {
     const onThemeStorage = (e: StorageEvent) => {
       if (e.key === 'dankiv_site_theme') {
         useUiStore.getState().setSiteTheme(e.newValue === 'aurora' ? 'aurora' : 'default');

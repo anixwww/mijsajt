@@ -11,17 +11,34 @@ import { countUserMentionsInText } from '../utils/chatMentions.ts';
 import { CHAT_MESSAGES_SYNCED_EVENT, isChatWsActive } from '../utils/chatSyncBridge.ts';
 import { fetchLeaderboardShared, LEADERBOARD_DATA_EVENT } from '../utils/leaderboardSync.ts';
 
+const parsedTimeCache = new Map<string, number>();
+
+function parseTimestampCached(iso?: string | null): number {
+  if (!iso || typeof iso !== 'string') return 0;
+  const hit = parsedTimeCache.get(iso);
+  if (hit !== undefined) return hit;
+  const ms = Date.parse(iso);
+  const safeMs = Number.isFinite(ms) ? ms : 0;
+  if (parsedTimeCache.size >= 600) {
+    parsedTimeCache.clear();
+  }
+  parsedTimeCache.set(iso, safeMs);
+  return safeMs;
+}
+
 function mergeSiteFeedbackLists(
   primary: FeedbackRecord[],
   secondary: FeedbackRecord[]
 ): FeedbackRecord[] {
   const byId = new Map<string, FeedbackRecord>();
   const freshness = (item: FeedbackRecord) => {
-    const times = [item.updatedAt, item.adminReplyAt, item.createdAt]
-      .filter((t): t is string => typeof t === 'string' && t.length > 0)
-      .map((t) => Date.parse(t))
-      .filter((ms) => Number.isFinite(ms));
-    return times.length > 0 ? Math.max(...times) : 0;
+    let maxMs = 0;
+    const candidates = [item.updatedAt, item.adminReplyAt, item.createdAt];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const ms = parseTimestampCached(candidates[i]);
+      if (ms > maxMs) maxMs = ms;
+    }
+    return maxMs;
   };
 
   for (const item of secondary) {
@@ -37,20 +54,20 @@ function mergeSiteFeedbackLists(
 
   const deduped: FeedbackRecord[] = [];
   const sorted = Array.from(byId.values()).sort(
-    (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+    (a, b) => parseTimestampCached(b.createdAt) - parseTimestampCached(a.createdAt)
   );
   for (const item of sorted) {
     const msgNorm = item.message.trim().toLowerCase();
     const authorNorm = (item.guestUid || item.firebaseUid || item.displayName || '')
       .trim()
       .toLowerCase();
-    const createdMs = Date.parse(item.createdAt) || 0;
+    const createdMs = parseTimestampCached(item.createdAt);
     const existingIdx = deduped.findIndex((existing) => {
       const exMsg = existing.message.trim().toLowerCase();
       const exAuthor = (existing.guestUid || existing.firebaseUid || existing.displayName || '')
         .trim()
         .toLowerCase();
-      const exMs = Date.parse(existing.createdAt) || 0;
+      const exMs = parseTimestampCached(existing.createdAt);
       return exMsg === msgNorm && exAuthor === authorNorm && Math.abs(exMs - createdMs) <= 15_000;
     });
     if (existingIdx >= 0) {
@@ -152,7 +169,7 @@ export function useUserRealtimeSync({
         for (const msg of list) {
           if (msg.isSystem || msg.authorUid === 'system_news') continue;
           if (ownUids.has(msg.authorUid)) continue;
-          const msgTime = Date.parse(msg.createdAt) || 0;
+          const msgTime = parseTimestampCached(msg.createdAt);
           if (msgTime <= lastReadTime) continue;
 
           if (msg.replyTo && ownUids.has(msg.replyTo.authorUid)) {
@@ -168,10 +185,16 @@ export function useUserRealtimeSync({
 
         // Ghost message preview for any new incoming message when chat is closed
         if (list.length > 0) {
-          const sorted = [...list].sort(
-            (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
-          );
-          const latest = sorted[0];
+          let latest: GlobalChatMessage | null = null;
+          let latestMs = -1;
+          for (let i = 0; i < list.length; i += 1) {
+            const candidate = list[i];
+            const ms = parseTimestampCached(candidate.createdAt);
+            if (!latest || ms > latestMs) {
+              latest = candidate;
+              latestMs = ms;
+            }
+          }
           if (latest && !ownUids.has(latest.authorUid)) {
             const seenGhostId = sessionStorage.getItem('dankiv_seen_ghost_msg_id');
             if (latest.id !== seenGhostId) {
