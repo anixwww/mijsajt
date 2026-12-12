@@ -415,7 +415,7 @@ export const SiteBottomNav = memo(function SiteBottomNav({
   const hasCustomPoetryBackdrop = Boolean(customPoetryBgColor);
   const isLightSurface = hasCustomPoetryBackdrop && !isHexColorDark(customPoetryBgColor);
   const dynamicNavBg = customPoetryBgColor
-    ? (hexToRgba(customPoetryBgColor, isLightSurface ? 0.78 : 0.72) ?? customPoetryBgColor)
+    ? (hexToRgba(customPoetryBgColor, isLightSurface ? 0.84 : 0.78) ?? customPoetryBgColor)
     : undefined;
 
   const handleTabClick = (id: SectionId) => {
@@ -430,12 +430,12 @@ export const SiteBottomNav = memo(function SiteBottomNav({
     <nav
       aria-label="Нижня панель навігації"
       style={dynamicNavBg ? { backgroundColor: dynamicNavBg } : undefined}
-      className={`fixed bottom-0 left-0 right-0 z-40 rounded-t-[20px] backdrop-blur-xl border-t transition-[background-color,border-color,color,box-shadow] duration-700 ease-out py-2 px-3 sm:px-6 pb-[max(0.5rem,env(safe-area-inset-bottom))] ${
+      className={`fixed bottom-0 left-0 right-0 z-40 rounded-t-[20px] backdrop-blur-sm sm:backdrop-blur-md border-t transition-[background-color,border-color,color,box-shadow] duration-700 ease-out py-2 px-3 sm:px-6 pb-[max(0.5rem,env(safe-area-inset-bottom))] ${
         hasCustomPoetryBackdrop
           ? isLightSurface
             ? 'border-black/[0.08] shadow-[0_-10px_28px_-18px_rgba(0,0,0,0.16)]'
             : 'border-white/[0.08] shadow-[0_-10px_28px_-18px_rgba(0,0,0,0.45)]'
-          : 'bg-[#232323]/60 border-white/[0.08] shadow-[0_-10px_28px_-18px_rgba(0,0,0,0.42)]'
+          : 'bg-[#232323]/82 sm:bg-[#232323]/74 border-white/[0.08] shadow-[0_-10px_28px_-18px_rgba(0,0,0,0.42)]'
       }`}
     >
       <div

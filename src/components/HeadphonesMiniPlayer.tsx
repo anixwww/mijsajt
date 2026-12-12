@@ -104,7 +104,7 @@ export const HeadphonesMiniPlayer = memo(function HeadphonesMiniPlayer({
         <div
           role="group"
           aria-label={`Мініплеєр: ${activeSong.title}`}
-          className={`relative flex min-w-0 items-center justify-between gap-1 sm:gap-1.5 md:gap-2 overflow-hidden rounded-2xl border border-black/[0.07] bg-white/90 p-1 sm:p-1.5 shadow-[0_4px_18px_-10px_rgba(20,30,25,0.32)] backdrop-blur-xl dark:border-white/[0.09] dark:bg-night-card/95 dark:shadow-black/25 ${
+          className={`relative flex min-w-0 items-center justify-between gap-1 sm:gap-1.5 md:gap-2 overflow-hidden rounded-2xl border border-black/[0.07] bg-white/95 p-1 sm:p-1.5 shadow-[0_4px_18px_-10px_rgba(20,30,25,0.32)] backdrop-blur-sm sm:backdrop-blur-md dark:border-white/[0.09] dark:bg-night-card/95 dark:shadow-black/25 ${
             stretchFullWidth ? 'w-full flex-1' : 'max-w-[calc(100vw-60px)]'
           }`}
         >
