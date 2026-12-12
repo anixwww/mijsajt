@@ -12,7 +12,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { AnimatePresence, m, useReducedMotion, type PanInfo } from 'motion/react';
+import { AnimatePresence, LazyMotion, m, useReducedMotion, type PanInfo } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type {
@@ -40,6 +40,8 @@ import {
   EditorialDiamondDivider,
   WEEKLY_ICON_BTN_CLASS,
 } from './WeeklyAtmosphericCard.tsx';
+
+const loadDomMaxFeatures = () => import('motion/react').then((mod) => mod.domMax);
 
 interface PoetrySectionProps {
   poems: Poem[];
@@ -1023,7 +1025,8 @@ export const PoetrySection = memo(function PoetrySection({
   };
 
   return (
-    <section id="poetry">
+    <LazyMotion features={loadDomMaxFeatures}>
+      <section id="poetry">
       {/* Immersion Toggle (slowly appears borderless & translucent when immersed) */}
       <AnimatePresence>
         {immersionMode && (
@@ -2413,6 +2416,7 @@ export const PoetrySection = memo(function PoetrySection({
         onOpenAuthModal={onOpenAuthModal}
         onOpenPublishedPoem={handleOpenPublishedFromModal}
       />
-    </section>
+      </section>
+    </LazyMotion>
   );
 });

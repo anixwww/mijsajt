@@ -50,11 +50,31 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
   const catalogMePromiseRef = useRef<Promise<void> | null>(null);
   const catalogMutationVersionRef = useRef(0);
   const lastCatalogFetchAtRef = useRef(0);
+  const lastMediaWarmAtRef = useRef(0);
   const homeShellRef = useRef<HomePayload | null>(homeShell);
   homeShellRef.current = homeShell;
 
   const markCatalogMutated = useCallback(() => {
     catalogMutationVersionRef.current += 1;
+  }, []);
+
+  const scheduleMediaWarmup = useCallback((data: CatalogResponse) => {
+    if (!useAuthStore.getState().guestUser?.uid) return;
+    const now = Date.now();
+    if (now - lastMediaWarmAtRef.current < 5 * 60_000) return;
+    lastMediaWarmAtRef.current = now;
+    const urls = collectCatalogMediaUrls(data);
+    if (urls.length === 0) return;
+    const runWarm = () => {
+      if (document.visibilityState === 'visible') {
+        void warmOfflineMediaCache(urls);
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(runWarm, { timeout: 3000 });
+    } else {
+      globalThis.setTimeout(runWarm, 2000);
+    }
   }, []);
 
   const fetchCatalog = useCallback(async () => {
@@ -86,8 +106,10 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
         });
         setHomeShell(data);
         writeCachedHomeShell(data);
-        void saveOfflineCatalog(data);
-        void warmOfflineMediaCache(collectCatalogMediaUrls(data));
+        if (useAuthStore.getState().guestUser?.uid) {
+          void saveOfflineCatalog(data);
+          scheduleMediaWarmup(data);
+        }
         if (!useCatalogStore.getState().hasLiveVisitorCounts) {
           if (typeof data.uniqueVisitors === 'number') {
             setUniqueVisitors(data.uniqueVisitors);
@@ -240,6 +262,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
     catalogPromiseRef.current = task;
     return task;
   }, [
+    scheduleMediaWarmup,
     setCatalog,
     setHomeShell,
     setLoadError,
@@ -312,6 +335,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
   }, [fetchCatalog, getGuestToken, setCatalogMe]);
 
   useEffect(() => {
+    if (!guestUid) return;
     let active = true;
     void Promise.all([readOfflineCatalog(), readOfflineSeenSections()]).then(
       ([cached, seenBackup]) => {
@@ -344,14 +368,15 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
     return () => {
       active = false;
     };
-  }, [setCatalog, setHomeShell, setLoadError, setLoading, setTodayUniqueVisitors, setUniqueVisitors]);
+  }, [guestUid, setCatalog, setHomeShell, setLoadError, setLoading, setTodayUniqueVisitors, setUniqueVisitors]);
 
   useEffect(() => {
-    if (!catalog) return;
+    if (!catalog || !guestUid) return;
     void saveOfflineCatalog(catalog);
-  }, [catalog]);
+  }, [catalog, guestUid]);
 
   useEffect(() => {
+    if (!guestUid) return;
     const checkEnabled = () => {
       try {
         const stored = localStorage.getItem('dankiv_notifications_enabled');
@@ -397,7 +422,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
       window.removeEventListener('dankiv:notifications-changed', syncPolling);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [fetchCatalog]);
+  }, [fetchCatalog, guestUid]);
 
   const prevGuestUidRef = useRef<string | null>(null);
   useEffect(() => {
@@ -416,6 +441,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
   }, [guestUid, fetchCatalog, fetchCatalogMe, setCatalogMe]);
 
   useEffect(() => {
+    if (!guestUid) return;
     if (initialSection === 'home') {
       let cancelled = false;
       let idleHandle: number | null = null;
@@ -424,7 +450,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
       const scheduleSectionsIdle = () => {
         if (cancelled) return;
         const warmSections = () => {
-          if (cancelled) return;
+          if (cancelled || document.visibilityState !== 'visible') return;
           void Promise.allSettled([
             loadPoetrySection(),
             loadProseSection(),
@@ -433,41 +459,43 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
           ]);
         };
         if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-          idleHandle = window.requestIdleCallback(warmSections, { timeout: 2200 });
+          idleHandle = window.requestIdleCallback(warmSections, { timeout: 2600 });
         } else {
-          fallbackTimer = globalThis.setTimeout(warmSections, 1400);
+          fallbackTimer = globalThis.setTimeout(warmSections, 1800);
         }
       };
 
-      // Fire /api/home and /api/catalog in parallel to eliminate startup waterfall
+      // Fire /api/home and /api/catalog in parallel once authenticated
       void fetchCatalog().finally(() => {
         if (!cancelled) {
           scheduleSectionsIdle();
         }
       });
 
-      fetch('/api/home', { cache: 'no-cache' })
-        .then((res) => (res.ok ? (res.json() as Promise<HomePayload>) : Promise.reject()))
-        .then((data) => {
-          if (cancelled) return;
-          if (!useCatalogStore.getState().catalog) {
-            setHomeShell(data);
-            writeCachedHomeShell(data);
-          }
-          if (!useCatalogStore.getState().hasLiveVisitorCounts) {
-            if (typeof data.uniqueVisitors === 'number') {
-              setUniqueVisitors(data.uniqueVisitors);
+      if (!useCatalogStore.getState().homeShell) {
+        fetch('/api/home', { cache: 'no-cache' })
+          .then((res) => (res.ok ? (res.json() as Promise<HomePayload>) : Promise.reject()))
+          .then((data) => {
+            if (cancelled) return;
+            if (!useCatalogStore.getState().catalog) {
+              setHomeShell(data);
+              writeCachedHomeShell(data);
             }
-            if (typeof data.todayUniqueVisitors === 'number') {
-              setTodayUniqueVisitors(data.todayUniqueVisitors);
+            if (!useCatalogStore.getState().hasLiveVisitorCounts) {
+              if (typeof data.uniqueVisitors === 'number') {
+                setUniqueVisitors(data.uniqueVisitors);
+              }
+              if (typeof data.todayUniqueVisitors === 'number') {
+                setTodayUniqueVisitors(data.todayUniqueVisitors);
+              }
             }
-          }
-          setLoadError(null);
-          setLoading(false);
-        })
-        .catch(() => {
-          // /api/catalog is already in flight in parallel
-        });
+            setLoadError(null);
+            setLoading(false);
+          })
+          .catch(() => {
+            // /api/catalog is already in flight in parallel
+          });
+      }
 
       return () => {
         cancelled = true;
@@ -487,6 +515,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
     return undefined;
   }, [
     fetchCatalog,
+    guestUid,
     initialSection,
     setHomeShell,
     setLoadError,

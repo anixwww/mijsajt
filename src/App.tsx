@@ -85,7 +85,7 @@ import {
   updateDocumentSeoMetadata,
 } from './utils/urlRouting.ts';
 
-const loadMotionFeatures = () => import('motion/react').then((mod) => mod.domMax);
+const loadMotionFeatures = () => import('motion/react').then((mod) => mod.domAnimation);
 
 const SECTION_TRANSITION_VARIANTS = {
   initial: {
@@ -546,13 +546,15 @@ export default function App() {
       void preloadGoogleAuthBundle().catch(() => {});
     }
     if (
-      (authModalOpen || drawerOpen || authorStudioOpen || chatOpen) &&
+      guestUser &&
+      (drawerOpen || authorStudioOpen || chatOpen) &&
       !catalog
     ) {
       void fetchCatalog();
     }
   }, [
     authModalOpen,
+    guestUser,
     drawerOpen,
     authorStudioOpen,
     chatOpen,
@@ -1457,51 +1459,53 @@ export default function App() {
             </ErrorBoundary>
           )}
 
-          <Suspense fallback={null}>
-            <AppOverlays
-              homeViewData={homeViewData}
-              uniqueVisitors={uniqueVisitors}
-              cartProducts={cartProducts}
-              unlockedItems={unlockedItems}
-              isPoetryImmersed={isPoetryImmersed}
-              getAdminToken={getAdminToken}
-              getGuestToken={getGuestToken}
-              ensureActiveSession={ensureActiveSession}
-              fetchCatalog={fetchCatalog}
-              handleAuthenticatedGuest={handleAuthenticatedGuest}
-              handleGuestUserUpdated={handleGuestUserUpdated}
-              handleForgetRememberedGuest={handleForgetRememberedGuest}
-              handleAccountDeleted={() => handleLogoutGuest('forget')}
-              handleTelegramVerified={handleTelegramVerified}
-              handleClearTelegramVerification={handleClearTelegramVerification}
-              handleCheckoutSuccess={handleCheckoutSuccess}
-              handleRestoreOrders={handleRestoreOrders}
-              handleNavigate={handleNavigate}
-              handlePrefetchSection={handlePrefetchSection}
-              handleOpenSectionItem={handleOpenSectionItem}
-              handleOpenDrawerFromNav={handleOpenDrawerFromNav}
-              handleHeroLeadUpdated={handleHeroLeadUpdated}
-              handleAuthorAboutUpdated={handleAuthorAboutUpdated}
-              handleAuthorPhotoUpdated={handleAuthorPhotoUpdated}
-              handleAuthorPhotosUpdated={handleAuthorPhotosUpdated}
-              handleSocialLinksUpdated={handleSocialLinksUpdated}
-              handleMonobankJarUpdated={handleMonobankJarUpdated}
-              handleMonobankModalTextsUpdated={handleMonobankModalTextsUpdated}
-              handleContactEmailUpdated={handleContactEmailUpdated}
-              handleInterviewsUpdated={handleInterviewsUpdated}
-              handleHomeActionAboutUpdated={handleHomeActionAboutUpdated}
-              handleHomeActionContactUpdated={handleHomeActionContactUpdated}
-              handleHomeActionMonobankUpdated={handleHomeActionMonobankUpdated}
-              handleHomeActionInterviewsUpdated={handleHomeActionInterviewsUpdated}
-              handleHomeRepeatersUpdated={handleHomeRepeatersUpdated}
-              handleShowVisitorCounterUpdated={handleShowVisitorCounterUpdated}
-              activePlayingSongId={activeSong?.id ?? null}
-              activePlayingSongUrl={activeSong?.soundcloudUrl ?? null}
-              isSongPlaying={songIsPlaying}
-              onPlaySong={handlePlaySong}
-              onPauseSong={handlePauseSong}
-            />
-          </Suspense>
+          {(guestUser || authModalOpen) && (
+            <Suspense fallback={null}>
+              <AppOverlays
+                homeViewData={homeViewData}
+                uniqueVisitors={uniqueVisitors}
+                cartProducts={cartProducts}
+                unlockedItems={unlockedItems}
+                isPoetryImmersed={isPoetryImmersed}
+                getAdminToken={getAdminToken}
+                getGuestToken={getGuestToken}
+                ensureActiveSession={ensureActiveSession}
+                fetchCatalog={fetchCatalog}
+                handleAuthenticatedGuest={handleAuthenticatedGuest}
+                handleGuestUserUpdated={handleGuestUserUpdated}
+                handleForgetRememberedGuest={handleForgetRememberedGuest}
+                handleAccountDeleted={() => handleLogoutGuest('forget')}
+                handleTelegramVerified={handleTelegramVerified}
+                handleClearTelegramVerification={handleClearTelegramVerification}
+                handleCheckoutSuccess={handleCheckoutSuccess}
+                handleRestoreOrders={handleRestoreOrders}
+                handleNavigate={handleNavigate}
+                handlePrefetchSection={handlePrefetchSection}
+                handleOpenSectionItem={handleOpenSectionItem}
+                handleOpenDrawerFromNav={handleOpenDrawerFromNav}
+                handleHeroLeadUpdated={handleHeroLeadUpdated}
+                handleAuthorAboutUpdated={handleAuthorAboutUpdated}
+                handleAuthorPhotoUpdated={handleAuthorPhotoUpdated}
+                handleAuthorPhotosUpdated={handleAuthorPhotosUpdated}
+                handleSocialLinksUpdated={handleSocialLinksUpdated}
+                handleMonobankJarUpdated={handleMonobankJarUpdated}
+                handleMonobankModalTextsUpdated={handleMonobankModalTextsUpdated}
+                handleContactEmailUpdated={handleContactEmailUpdated}
+                handleInterviewsUpdated={handleInterviewsUpdated}
+                handleHomeActionAboutUpdated={handleHomeActionAboutUpdated}
+                handleHomeActionContactUpdated={handleHomeActionContactUpdated}
+                handleHomeActionMonobankUpdated={handleHomeActionMonobankUpdated}
+                handleHomeActionInterviewsUpdated={handleHomeActionInterviewsUpdated}
+                handleHomeRepeatersUpdated={handleHomeRepeatersUpdated}
+                handleShowVisitorCounterUpdated={handleShowVisitorCounterUpdated}
+                activePlayingSongId={activeSong?.id ?? null}
+                activePlayingSongUrl={activeSong?.soundcloudUrl ?? null}
+                isSongPlaying={songIsPlaying}
+                onPlaySong={handlePlaySong}
+                onPauseSong={handlePauseSong}
+              />
+            </Suspense>
+          )}
         </div>
       </MotionConfig>
     </LazyMotion>
