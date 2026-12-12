@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
-  Heart,
   Mail,
   Pencil,
   Settings2,
@@ -26,27 +25,13 @@ import { SocialPlatformIcon } from './SocialIcons.tsx';
 
 export type HeroModalKind = 'about' | 'contact' | 'monobank' | 'interviews';
 
-function normalizeMonobankJarHref(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.startsWith('/')) return '';
-  const withProtocol =
-    !/^https?:\/\//i.test(trimmed) && !/^[a-z]+:/i.test(trimmed)
-      ? `https://${trimmed}`
-      : trimmed;
-  const safe = sanitizeSafeHref(withProtocol, '');
-  return /^https?:\/\//i.test(safe) ? safe : '';
-}
-
 export interface HeroActionModalsProps {
   activeModal: HeroModalKind;
   onClose: () => void;
+  onSwitchModal: (modal: HeroModalKind) => void;
   authorAboutText: string;
   socialLinks: SocialLinkItem[];
   monobankJarUrl: string;
-  monobankModalTitle?: string;
-  monobankModalSubtitle?: string;
-  monobankCardLabel?: string;
-  monobankModalText?: string;
   monobankEmptyText: string;
   contactEmail: string;
   interviews: InterviewLinkItem[];
@@ -54,7 +39,6 @@ export interface HeroActionModalsProps {
   onAuthorAboutUpdated: (nextAbout: string) => void;
   onContactEmailUpdated?: (nextEmail: string) => void;
   onSocialLinksUpdated?: (nextLinks: SocialLinkItem[]) => void;
-  onMonobankJarUpdated?: (nextUrl: string) => void;
   onOpenAuthorStudio: () => void;
   guestUser: GuestUser | null;
   getGuestToken?: (forceRefresh?: boolean) => Promise<string | null>;
@@ -65,10 +49,10 @@ export interface HeroActionModalsProps {
 export const HeroActionModals = memo(function HeroActionModals({
   activeModal,
   onClose,
+  onSwitchModal,
   authorAboutText,
   socialLinks,
   monobankJarUrl,
-  monobankModalTitle = 'Підтримати через Монобанк',
   monobankEmptyText,
   contactEmail,
   interviews,
@@ -76,7 +60,6 @@ export const HeroActionModals = memo(function HeroActionModals({
   onAuthorAboutUpdated,
   onContactEmailUpdated,
   onSocialLinksUpdated,
-  onMonobankJarUpdated,
   onOpenAuthorStudio,
   guestUser,
   getGuestToken,
@@ -98,12 +81,6 @@ export const HeroActionModals = memo(function HeroActionModals({
   const [savingContact, setSavingContact] = useState(false);
   const [contactEditError, setContactEditError] = useState<string | null>(null);
   const [copiedEmail, setCopiedEmail] = useState(false);
-  const [editingMonobank, setEditingMonobank] = useState(false);
-  const [monobankJarDraft, setMonobankJarDraft] = useState(monobankJarUrl);
-  const [savingMonobank, setSavingMonobank] = useState(false);
-  const [monobankEditError, setMonobankEditError] = useState<string | null>(null);
-
-  const resolvedMonobankJarUrl = normalizeMonobankJarHref(monobankJarUrl);
 
   const selectedInterview =
     activeModal === 'interviews' && selectedInterviewId
@@ -123,10 +100,6 @@ export const HeroActionModals = memo(function HeroActionModals({
   }, [socialLinks]);
 
   useEffect(() => {
-    setMonobankJarDraft(monobankJarUrl);
-  }, [monobankJarUrl]);
-
-  useEffect(() => {
     if (!isAdmin && editingAbout) {
       setEditingAbout(false);
       setAboutError(null);
@@ -135,11 +108,7 @@ export const HeroActionModals = memo(function HeroActionModals({
       setEditingContact(false);
       setContactEditError(null);
     }
-    if (!isAdmin && editingMonobank) {
-      setEditingMonobank(false);
-      setMonobankEditError(null);
-    }
-  }, [isAdmin, editingAbout, editingContact, editingMonobank]);
+  }, [isAdmin, editingAbout, editingContact]);
 
   useEffect(() => {
     setSelectedInterviewId(null);
@@ -147,8 +116,6 @@ export const HeroActionModals = memo(function HeroActionModals({
     setAboutError(null);
     setEditingContact(false);
     setContactEditError(null);
-    setEditingMonobank(false);
-    setMonobankEditError(null);
   }, [activeModal]);
 
   useEffect(() => {
@@ -272,50 +239,6 @@ export const HeroActionModals = memo(function HeroActionModals({
     }
   };
 
-  const handleSaveMonobankJar = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!isAdmin || savingMonobank) return;
-    setSavingMonobank(true);
-    setMonobankEditError(null);
-    try {
-      const token = await getAdminToken();
-      if (!token) {
-        setMonobankEditError('Потрібна авторизація в ролі Адміністратора.');
-        return;
-      }
-      const trimmed = monobankJarDraft.trim();
-      const normalized = trimmed ? normalizeMonobankJarHref(trimmed) : '';
-      if (trimmed && !normalized) {
-        setMonobankEditError('Вкажіть коректне посилання на банку Монобанку (https://send.monobank.ua/jar/...).');
-        return;
-      }
-      const response = await fetch('/api/author/settings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ monobankJarUrl: normalized }),
-      });
-      const parsed = await parseJsonResponseSafe<any>(response);
-      const data = parsed.data || {};
-      if (!parsed.ok) {
-        setMonobankEditError(
-          extractSafeApiError(parsed, 'Не вдалося зберегти посилання на банку Монобанку.')
-        );
-        return;
-      }
-      const savedUrl = typeof data.monobankJarUrl === 'string' ? data.monobankJarUrl : normalized;
-      setMonobankJarDraft(savedUrl);
-      onMonobankJarUpdated?.(savedUrl);
-      setEditingMonobank(false);
-    } catch {
-      setMonobankEditError('Помилка з’єднання із сервером.');
-    } finally {
-      setSavingMonobank(false);
-    }
-  };
-
   const handleSaveAbout = async (e: FormEvent) => {
     e.preventDefault();
     if (!isAdmin) return;
@@ -380,7 +303,7 @@ export const HeroActionModals = memo(function HeroActionModals({
           className={`w-full ${
             selectedInterview
               ? 'max-w-2xl'
-              : activeModal === 'monobank' && resolvedMonobankJarUrl
+              : activeModal === 'monobank' && monobankJarUrl
                 ? 'max-w-md'
                 : 'max-w-lg'
           } max-h-[85vh] overflow-y-auto bg-paper dark:bg-night-panel rounded-2xl p-6 sm:p-7 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.45)] text-ink dark:text-cream transition-[max-width] duration-200`}
@@ -416,18 +339,15 @@ export const HeroActionModals = memo(function HeroActionModals({
                   </h3>
                 </div>
               ) : (
-                <div className="space-y-1">
-                  <h3
-                    id="home-action-modal-title"
-                    className="font-serif text-2xl sm:text-[26px] font-semibold tracking-[-0.01em] text-ink dark:text-cream leading-tight"
-                  >
-                    {activeModal === 'about' && 'Про мене'}
-                    {activeModal === 'contact' && (homeActionContactTitle || 'Зв’язок')}
-                    {activeModal === 'monobank' &&
-                      (monobankModalTitle.trim() || 'Підтримати через Монобанк')}
-                    {activeModal === 'interviews' && 'Розмови'}
-                  </h3>
-                </div>
+                <h3
+                  id="home-action-modal-title"
+                  className="font-serif text-2xl sm:text-[26px] font-semibold tracking-[-0.01em] text-ink dark:text-cream leading-tight"
+                >
+                  {activeModal === 'about' && 'Про мене'}
+                  {activeModal === 'contact' && (homeActionContactTitle || 'Зв’язок')}
+                  {activeModal === 'monobank' && 'Як ви хочете зробити донат?'}
+                  {activeModal === 'interviews' && 'Розмови'}
+                </h3>
               )}
             </div>
 
@@ -456,21 +376,6 @@ export const HeroActionModals = memo(function HeroActionModals({
                   }}
                   title="Редагувати пошту та Telegram"
                   aria-label="Редагувати пошту та Telegram"
-                  className="btn-editorial-icon"
-                >
-                  <Pencil className="w-4 h-4" strokeWidth={1.75} />
-                </button>
-              )}
-              {activeModal === 'monobank' && isAdmin && !editingMonobank && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMonobankJarDraft(monobankJarUrl);
-                    setMonobankEditError(null);
-                    setEditingMonobank(true);
-                  }}
-                  title="Редагувати посилання на банку Монобанку"
-                  aria-label="Редагувати посилання на банку Монобанку"
                   className="btn-editorial-icon"
                 >
                   <Pencil className="w-4 h-4" strokeWidth={1.75} />
@@ -730,143 +635,60 @@ export const HeroActionModals = memo(function HeroActionModals({
             </div>
           )}
 
-          {activeModal === 'monobank' && (
-            <div className="space-y-4">
-              {isAdmin && editingMonobank ? (
-                <form onSubmit={handleSaveMonobankJar} className="space-y-3">
-                  <div>
-                    <label
-                      htmlFor="monobank-jar-inline"
-                      className="block text-xs font-medium text-ink-muted dark:text-sandstone-light mb-1"
-                    >
-                      Посилання на банку Монобанку
-                    </label>
-                    <input
-                      id="monobank-jar-inline"
-                      type="text"
-                      inputMode="url"
-                      value={monobankJarDraft}
-                      onChange={(e) => setMonobankJarDraft(e.target.value)}
-                      placeholder="https://send.monobank.ua/jar/..."
-                      className="w-full px-3.5 py-2.5 text-sm font-mono bg-paper-warm dark:bg-night-lift text-ink dark:text-cream placeholder:text-stone-warm rounded-xl focus:outline-none focus:bg-white dark:focus:bg-night-elevated transition-colors"
-                    />
-                  </div>
-
-                  {monobankEditError && (
-                    <p className="text-xs font-medium text-rose-700 dark:text-rose-400">
-                      {monobankEditError}
-                    </p>
-                  )}
-
-                  <div className="flex items-center gap-2.5 pt-1">
-                    <button
-                      type="submit"
-                      disabled={savingMonobank}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-pear-pine-gradient active:scale-[0.98] rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer disabled:opacity-60"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>{savingMonobank ? 'Збереження...' : 'Зберегти'}</span>
-                    </button>
+          {activeModal === 'monobank' &&
+            (monobankJarUrl ? (
+              <div className="grid grid-cols-1 gap-2.5">
+                <a
+                  href={sanitizeSafeHref(monobankJarUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => handleDonateChoice(false)}
+                  className="w-full touch-surface inline-flex items-center justify-center min-h-[48px] px-5 py-3 text-sm font-semibold text-white bg-pear-pine-gradient rounded-xl shadow-[0_8px_20px_-8px_rgba(30,58,41,0.5)] dark:shadow-[0_8px_20px_-8px_rgba(0,0,0,0.65)] active:scale-[0.98] transition-all duration-150 cursor-pointer"
+                >
+                  Під власним іменем
+                </a>
+                <a
+                  href={sanitizeSafeHref(monobankJarUrl)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => handleDonateChoice(true)}
+                  className="w-full touch-surface inline-flex items-center justify-center min-h-[48px] px-5 py-3 text-sm font-semibold text-ink dark:text-cream bg-paper-sand dark:bg-night-elevated hover:bg-paper-stone dark:hover:bg-night-muted rounded-xl active:scale-[0.98] transition-all duration-150 cursor-pointer"
+                >
+                  Анонімно
+                </a>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {monobankEmptyText.trim().length > 0 && (
+                  <p className="text-xs text-ink-muted dark:text-sandstone-light leading-relaxed whitespace-pre-line">
+                    {monobankEmptyText}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSwitchModal('contact')}
+                    className="flex-1 touch-surface inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-pear-pine-gradient rounded-xl cursor-pointer"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>Написати автору</span>
+                  </button>
+                  {isAdmin && (
                     <button
                       type="button"
                       onClick={() => {
-                        setEditingMonobank(false);
-                        setMonobankJarDraft(monobankJarUrl);
-                        setMonobankEditError(null);
+                        onClose();
+                        onOpenAuthorStudio();
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-ink dark:text-cream bg-paper-sand dark:bg-night-elevated dark:hover:bg-night-muted active:scale-[0.98] rounded-lg transition-all duration-150 whitespace-nowrap cursor-pointer"
+                      className="touch-surface inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 text-xs font-medium text-ink dark:text-cream bg-paper-sand dark:bg-night-elevated dark:hover:bg-night-muted rounded-xl cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" />
-                      <span>Скасувати</span>
+                      <Settings2 className="w-3.5 h-3.5" />
+                      <span>Додати банку</span>
                     </button>
-                  </div>
-                </form>
-              ) : resolvedMonobankJarUrl ? (
-                <>
-                  <div className="space-y-2.5">
-                    <p className="text-xs font-medium text-ink-muted dark:text-sandstone-light">
-                      Як ви хочете зробити донат?
-                    </p>
-                    <div className="grid grid-cols-1 gap-2.5">
-                      <a
-                        href={resolvedMonobankJarUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => handleDonateChoice(true)}
-                        className="w-full touch-surface flex items-center justify-between gap-3 min-h-[52px] px-4 py-3 text-left text-white bg-pear-pine-gradient rounded-xl shadow-[0_8px_20px_-8px_rgba(30,58,41,0.5)] dark:shadow-[0_8px_20px_-8px_rgba(0,0,0,0.65)] active:scale-[0.98] transition-all duration-150 cursor-pointer"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold leading-snug">
-                            Анонімно
-                          </div>
-                          <div className="text-xs text-white/85 leading-snug">
-                            Сайт зарахує як «Анонім»
-                          </div>
-                        </div>
-                        <ExternalLink className="w-4 h-4 opacity-90 shrink-0" strokeWidth={1.85} />
-                      </a>
-                      <a
-                        href={resolvedMonobankJarUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => handleDonateChoice(false)}
-                        className="w-full touch-surface flex items-center justify-between gap-3 min-h-[52px] px-4 py-3 text-left text-ink dark:text-cream bg-paper-sand dark:bg-night-elevated hover:bg-paper-stone dark:hover:bg-night-muted rounded-xl active:scale-[0.98] transition-all duration-150 cursor-pointer"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold leading-snug">
-                            Від свого імені
-                          </div>
-                          <div className="text-xs text-ink-muted dark:text-sandstone-light leading-snug truncate">
-                            {guestUser?.displayName
-                              ? `Під іменем «${guestUser.displayName}»`
-                              : 'Ім’я буде видно на сайті'}
-                          </div>
-                        </div>
-                        <ExternalLink className="w-4 h-4 opacity-75 shrink-0" strokeWidth={1.85} />
-                      </a>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="p-5 rounded-xl bg-white dark:bg-night-card space-y-3 text-center">
-                  <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-paper-sand dark:bg-night-elevated text-rose-500 mx-auto">
-                    <Heart className="w-5 h-5" strokeWidth={1.85} />
-                  </div>
-                  <p className="text-sm text-ink-muted dark:text-sandstone-light leading-relaxed whitespace-pre-line">
-                    {monobankEmptyText.trim() ||
-                      'Пряме посилання на банку Монобанку наразі оновлюється автором.'}
-                  </p>
-                  {isAdmin && (
-                    <div className="flex flex-wrap justify-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMonobankJarDraft(monobankJarUrl);
-                          setMonobankEditError(null);
-                          setEditingMonobank(true);
-                        }}
-                        className="btn-editorial-primary px-4 py-2 text-xs"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Додати посилання на банку</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenAuthorStudio();
-                        }}
-                        className="touch-surface inline-flex items-center justify-center gap-2 min-h-[38px] px-4 py-2 text-xs font-medium text-ink dark:text-cream bg-paper-sand dark:bg-night-elevated dark:hover:bg-night-muted rounded-xl cursor-pointer"
-                      >
-                        <Settings2 className="w-3.5 h-3.5" />
-                        <span>Кабінет автора</span>
-                      </button>
-                    </div>
                   )}
                 </div>
-              )}
-            </div>
-          )}
+              </div>
+            ))}
 
           {activeModal === 'interviews' && (
             <div className="space-y-2.5">

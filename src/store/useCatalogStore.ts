@@ -43,7 +43,6 @@ export function writeCachedHomeShell(payload: HomePayload): void {
       homeActionMonobankTitle: payload.homeActionMonobankTitle,
       homeActionInterviewsTitle: payload.homeActionInterviewsTitle,
       homeRepeaters: payload.homeRepeaters,
-      homeMarquee: payload.homeMarquee,
       proseAuthDiscountPercent: payload.proseAuthDiscountPercent,
       storeAuthDiscountPercent: payload.storeAuthDiscountPercent,
       uniqueVisitors: payload.uniqueVisitors,
@@ -140,7 +139,6 @@ interface CatalogState {
   updateBlogPost: (post: BlogPost) => void;
   updateProduct: (product: StoreProduct) => void;
   setPoemViews: (poemId: string, viewsCount: number) => void;
-  setProseViews: (proseId: string, viewsCount: number) => void;
   setBlogViews: (postId: string, viewsCount: number) => void;
   updateHomeFields: (patch: Partial<HomePayload>) => void;
   removeWeeklyPoem: (id: string) => void;
@@ -357,17 +355,6 @@ export const useCatalogStore = create<CatalogState>((set) => ({
         ? {
             ...state.catalog,
             poems: state.catalog.poems.map((p) => (p.id === poemId ? { ...p, viewsCount } : p)),
-          }
-        : state.catalog,
-    })),
-  setProseViews: (proseId, viewsCount) =>
-    set((state) => ({
-      catalog: state.catalog
-        ? {
-            ...state.catalog,
-            prose: state.catalog.prose.map((work) =>
-              work.id === proseId ? { ...work, viewsCount } : work
-            ),
           }
         : state.catalog,
     })),

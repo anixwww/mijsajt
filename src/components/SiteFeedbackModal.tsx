@@ -91,6 +91,7 @@ export function SiteFeedbackModal({
           credentials: 'include',
           headers,
         });
+        window.dispatchEvent(new CustomEvent('dankiv:refresh-notifications'));
       } catch {
         // Ignore transient mark-read failure
       }

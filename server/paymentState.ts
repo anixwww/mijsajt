@@ -1,7 +1,6 @@
 import type crypto from 'crypto';
 import type { ShippingDetails } from '../src/types.ts';
 import {
-  listAllMonobankJarIntentsSqlite,
   listMonobankInvoicesSqlite,
   upsertMonobankInvoiceSqlite,
   type SqliteMonobankInvoice,
@@ -68,9 +67,6 @@ export const pendingMonobankStoreInvoices = new Map<string, PendingMonobankStore
 export const pendingMonobankProseInvoices = new Map<string, PendingMonobankProseInvoice>();
 
 let pendingInvoicesLoaded = false;
-let paymentStateSyncTimer: ReturnType<typeof setTimeout> | null = null;
-let paymentStateSyncRetryMs = 2_000;
-let paymentStateSyncInProgress = false;
 
 export function getMonobankToken(): string {
   return (process.env.MONOBANK_TOKEN || '').trim();
@@ -363,85 +359,9 @@ export function persistPendingInvoices(targetInvoiceIds?: string[]): void {
           console.error('[paymentState] Async Firestore invoice sync failed:', err);
         });
       }
-      schedulePaymentStateFirestoreSync();
     }
   } catch (err) {
     console.error('[paymentState] Failed to persist pending invoices:', err);
-  }
-}
-
-export function schedulePaymentStateFirestoreSync(): void {
-  if (process.env.NODE_ENV !== 'production' || isPostgresActiveRuntime() || !isFirestorePersistenceActive()) return;
-  if (paymentStateSyncTimer) clearTimeout(paymentStateSyncTimer);
-  paymentStateSyncTimer = setTimeout(() => {
-    paymentStateSyncTimer = null;
-    if (paymentStateSyncInProgress) {
-      schedulePaymentStateFirestoreSync();
-      return;
-    }
-    void runPaymentStateFirestoreSync();
-  }, paymentStateSyncRetryMs);
-  paymentStateSyncTimer.unref();
-}
-
-async function runPaymentStateFirestoreSync(): Promise<boolean> {
-  if (paymentStateSyncInProgress) return false;
-  paymentStateSyncInProgress = true;
-  let ok = false;
-  try {
-    await ensurePendingInvoicesLoadedAsync();
-    ok = await persistPendingInvoicesAsync();
-    const jarIntents = listAllMonobankJarIntentsSqlite();
-    for (let offset = 0; offset < jarIntents.length; offset += 25) {
-      const batchResults = await Promise.all(jarIntents.slice(offset, offset + 25).map((record) =>
-        syncPaymentIntentToFirestore({
-          ...record,
-          docType: 'jar_intent' as const,
-          updatedAtMs: record.updatedAtMs ?? Date.now(),
-        })
-      ));
-      ok = ok && batchResults.every(Boolean);
-      if (!ok) break;
-    }
-    if (!ok) throw new Error('One or more Firestore payment state writes failed');
-    paymentStateSyncRetryMs = 2_000;
-    return true;
-  } catch (err) {
-    console.error('[paymentState] Firestore payment state sync failed; retrying:', err);
-    paymentStateSyncRetryMs = Math.min(paymentStateSyncRetryMs * 2, 60_000);
-    return false;
-  } finally {
-    paymentStateSyncInProgress = false;
-    if (!ok) schedulePaymentStateFirestoreSync();
-  }
-}
-
-export async function flushPaymentStateFirestoreSync(timeoutMs = 8_500): Promise<boolean> {
-  if (process.env.NODE_ENV !== 'production' || isPostgresActiveRuntime()) {
-    return true;
-  }
-  if (!isFirestorePersistenceActive()) return false;
-  if (paymentStateSyncTimer) {
-    clearTimeout(paymentStateSyncTimer);
-    paymentStateSyncTimer = null;
-  }
-
-  const deadline = Date.now() + Math.max(250, timeoutMs);
-  while (paymentStateSyncInProgress && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  if (paymentStateSyncInProgress) return false;
-
-  let timeout: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      runPaymentStateFirestoreSync(),
-      new Promise<boolean>((resolve) => {
-        timeout = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
-      }),
-    ]);
-  } finally {
-    if (timeout) clearTimeout(timeout);
   }
 }
 
@@ -477,7 +397,9 @@ export async function persistPendingInvoicesAsync(targetInvoiceIds?: string[]): 
     return false;
   }
 
-  if (!isFirestorePersistenceActive()) return process.env.NODE_ENV !== 'production';
+  if (!isFirestorePersistenceActive()) {
+    return true;
+  }
 
   const results = await Promise.all(filteredFs.map((rec) => syncPaymentIntentToFirestore(rec)));
   return results.every(Boolean);

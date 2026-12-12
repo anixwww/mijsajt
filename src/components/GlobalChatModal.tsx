@@ -1,7 +1,6 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
-  ChevronDown,
   Clock,
   CornerUpLeft,
   History,
@@ -12,6 +11,7 @@ import {
   Pin,
   Play,
   Search,
+  Send,
   Shield,
   VolumeX,
   X,
@@ -27,12 +27,14 @@ import type {
   UserTopBadges,
 } from '../types.ts';
 import { useUiStore } from '../store/useUiStore.ts';
+import { shouldShowChatMessage, useChatSystemFilters } from '../utils/chatFeedSettings.ts';
 import {
   doesChatSongMatchActive,
   refreshCatalogForNewsMessageIfNeeded,
   resolveMessageSongAttachment,
 } from '../utils/chatPlayback.ts';
 import { triggerHapticFeedback, triggerLikeHapticFeedback } from '../utils/haptics.ts';
+import { emitChatMessagesSynced, registerActiveChatWs } from '../utils/chatSyncBridge.ts';
 import {
   applyMentionToDraft,
   useChatMentionAutocomplete,
@@ -40,34 +42,29 @@ import {
 import {
   clearAllChatMessagesInFirestore,
   clearCachedGlobalChatState,
+  deleteChatMessageDirectInFirestore,
   fetchOlderGlobalChatMessagesFromFirestore,
   generateChatMessageId,
   getCachedGlobalChatState,
-  resolveSystemNewsKind,
+  prewarmChatFirestore,
   saveCachedGlobalChatState,
+  sendChatMessageDirectToFirestore,
+  subscribeGlobalChatMessages,
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
 import {
   ChatAvatar,
   formatMessageTime,
-  getSystemNewsIconColorClass,
   renderHighlightedText,
   SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
 import { ChatMessageRow, type ChatMessageRowData } from './chat/ChatMessageItem.tsx';
-import { SocialPlatformIcon } from './SocialIcons.tsx';
+import { ChatSearchBar } from './chat/ChatSearchBar.tsx';
+import { ChatModerationPanel } from './chat/ChatModerationPanel.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
-
-const ChatSearchBar = lazy(() =>
-  import('./chat/ChatSearchBar.tsx').then((m) => ({ default: m.ChatSearchBar }))
-);
-const ChatModerationPanel = lazy(() =>
-  import('./chat/ChatModerationPanel.tsx').then((m) => ({ default: m.ChatModerationPanel }))
-);
 
 interface GlobalChatModalProps {
   isOpen: boolean;
-  inline?: boolean;
   onClose: () => void;
   guestUser: GuestUser | null;
   isAdmin: boolean;
@@ -86,7 +83,6 @@ type WsStatus = 'connecting' | 'connected' | 'reconnecting';
 
 export const GlobalChatModal = memo(function GlobalChatModal({
   isOpen,
-  inline = false,
   onClose,
   guestUser,
   isAdmin,
@@ -124,14 +120,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const [mutedUsers, setMutedUsers] = useState<Record<string, ChatMutedUserEntry>>({});
   const [reports, setReports] = useState<ChatReportRecord[]>([]);
   const [unresolvedReportsCount, setUnresolvedReportsCount] = useState(0);
-  const [reportingMessage, setReportingMessage] = useState<GlobalChatMessage | null>(null);
-  const [reportReason, setReportReason] = useState('Образи або переслідування');
-  const [submittingReport, setSubmittingReport] = useState(false);
-  const [reportError, setReportError] = useState<string | null>(null);
-  const [loadingReports, setLoadingReports] = useState(false);
-  const loadAdminModerationRef = useRef<() => Promise<void>>(async () => {});
 
+  const [onlineCount, setOnlineCount] = useState<number>(1);
   const [wsStatus, setWsStatus] = useState<WsStatus>('connecting');
+  const [firestoreConnected, setFirestoreConnected] = useState<boolean>(false);
   const [loadingInitial, setLoadingInitial] = useState<boolean>(
     () => (initialCacheRef.current?.messages.length || 0) === 0
   );
@@ -154,10 +146,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
 
   const [moderationPanelOpen, setModerationPanelOpen] = useState(false);
-  const moderationPanelOpenRef = useRef(moderationPanelOpen);
-  moderationPanelOpenRef.current = moderationPanelOpen;
-  const isAdminRef = useRef(isAdmin);
-  isAdminRef.current = isAdmin;
   const [confirmClearChat, setConfirmClearChat] = useState(false);
   const [clearingChat, setClearingChat] = useState(false);
   const [pinnedExpanded, setPinnedExpanded] = useState(false);
@@ -182,7 +170,9 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const pendingSendTimersRef = useRef<Map<string, number>>(new Map());
   const pendingIdsRef = useRef<Set<string>>(new Set());
   const deletedIdsRef = useRef<Set<string>>(new Set());
+  const firestoreKnownIdsRef = useRef<Set<string>>(new Set());
   const serverHasMoreRef = useRef(false);
+  const firestoreHasMoreRef = useRef(false);
   const pendingHistoryAnchorIdRef = useRef<string | null>(null);
   const chatMetaRef = useRef<ChatMetaState>(chatMeta);
   chatMetaRef.current = chatMeta;
@@ -190,9 +180,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const authorMetaByUidRef = useRef<Record<string, ChatAuthorMeta>>(
     initialCacheRef.current?.authorMetaByUid || {}
   );
+  const [chatFilters] = useChatSystemFilters();
   const visibleMessages = useMemo(
-    () => messages.filter((m) => !m.isSystem && m.authorUid !== 'system_news'),
-    [messages]
+    () => messages.filter((m) => shouldShowChatMessage(m, chatFilters)),
+    [messages, chatFilters]
   );
   const listRef = useRef<ListImperativeAPI | null>(null);
   const messagesCountRef = useRef(visibleMessages.length);
@@ -273,6 +264,12 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     chatClearedAtMsRef.current = parsedMs;
     setMessages((prev) => {
       const next = prev.filter((m) => (Date.parse(m.createdAt) || 0) > parsedMs);
+      if (next.length !== prev.length) {
+        const keptIds = new Set(next.map((m) => m.id));
+        for (const knownId of Array.from(firestoreKnownIdsRef.current)) {
+          if (!keptIds.has(knownId)) firestoreKnownIdsRef.current.delete(knownId);
+        }
+      }
       saveCachedGlobalChatState(next, authorMetaByUidRef.current, chatMetaRef.current, parsedMs);
       return next;
     });
@@ -284,7 +281,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const mergeIncomingMessages = useCallback(
     (
       incomingList: GlobalChatMessage[],
-      mode: 'merge' | 'authoritative' | 'server-latest' | 'server-full' = 'merge'
+      mode: 'merge' | 'authoritative' | 'firestore' | 'server-full' = 'merge'
     ) => {
       const clearCutoffMs = chatClearedAtMsRef.current;
       const metaMap = authorMetaByUidRef.current;
@@ -333,27 +330,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               byId.set(existing.id, enrichWithMeta(existing));
             }
           }
-        } else if (mode === 'server-latest') {
-          const incomingIds = new Set(incomingList.map((m) => m.id));
-          let oldestIncomingMs = Infinity;
-          for (const m of incomingList) {
-            const ms = Date.parse(m.createdAt);
-            if (Number.isFinite(ms) && ms < oldestIncomingMs) {
-              oldestIncomingMs = ms;
-            }
-          }
-          for (const existing of prev) {
-            if (deletedIdsRef.current.has(existing.id)) continue;
-            const existingMs = Date.parse(existing.createdAt) || 0;
-            if (clearCutoffMs > 0 && existingMs <= clearCutoffMs) continue;
-            if (
-              pendingIdsRef.current.has(existing.id) ||
-              incomingIds.has(existing.id) ||
-              existingMs < oldestIncomingMs
-            ) {
-              byId.set(existing.id, enrichWithMeta(existing));
-            }
-          }
         } else if (mode === 'server-full') {
           const incomingIds = new Set(incomingList.map((m) => m.id));
           for (const existing of prev) {
@@ -361,9 +337,46 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             if (clearCutoffMs > 0 && (Date.parse(existing.createdAt) || 0) <= clearCutoffMs) continue;
             if (
               pendingIdsRef.current.has(existing.id) ||
+              firestoreKnownIdsRef.current.has(existing.id) ||
               incomingIds.has(existing.id)
             ) {
               byId.set(existing.id, enrichWithMeta(existing));
+            }
+          }
+        } else if (mode === 'firestore') {
+          const incomingIds = new Set(incomingList.map((m) => m.id));
+          const isWindowTruncated = incomingList.length >= 100;
+          const oldestIncomingMs =
+            isWindowTruncated && incomingList.length > 0
+              ? Date.parse(incomingList[0].createdAt) || 0
+              : Infinity;
+
+          for (const existing of prev) {
+            if (deletedIdsRef.current.has(existing.id)) continue;
+            const existingMs = Date.parse(existing.createdAt) || 0;
+            if (clearCutoffMs > 0 && existingMs <= clearCutoffMs) continue;
+            const isPending = pendingIdsRef.current.has(existing.id);
+            const inWindow = incomingIds.has(existing.id);
+            const olderThanWindow = isWindowTruncated && existingMs < oldestIncomingMs;
+            // Preserve non-Firestore messages (e.g. PIN guest / SQLite history) alongside Firestore updates
+            const notOwnedByFirestoreSnapshot = !firestoreKnownIdsRef.current.has(existing.id);
+            if (isPending || inWindow || olderThanWindow || notOwnedByFirestoreSnapshot) {
+              byId.set(existing.id, enrichWithMeta(existing));
+            }
+          }
+
+          for (const knownId of Array.from(firestoreKnownIdsRef.current)) {
+            if (incomingIds.has(knownId)) continue;
+            const prevEntry = prev.find((p) => p.id === knownId);
+            const prevMs = prevEntry ? Date.parse(prevEntry.createdAt) || 0 : 0;
+            if (!isWindowTruncated || prevMs >= oldestIncomingMs) {
+              firestoreKnownIdsRef.current.delete(knownId);
+            }
+          }
+          for (const id of incomingIds) {
+            const matched = incomingList.find((m) => m.id === id);
+            if (!matched || clearCutoffMs <= 0 || (Date.parse(matched.createdAt) || 0) > clearCutoffMs) {
+              firestoreKnownIdsRef.current.add(id);
             }
           }
         } else {
@@ -381,26 +394,20 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           if (!rawMsg?.id || deletedIdsRef.current.has(rawMsg.id)) continue;
           if (clearCutoffMs > 0 && (Date.parse(rawMsg.createdAt) || 0) <= clearCutoffMs) continue;
           const prevEntry = prev.find((p) => p.id === rawMsg.id) || byId.get(rawMsg.id);
-          const mergedText = rawMsg.text;
-          const mergedEditedAt = rawMsg.editedAt;
-          const mergedReactions = rawMsg.reactions;
+          const preserveFirestoreExtras = mode === 'firestore' && prevEntry;
+          const mergedText =
+            preserveFirestoreExtras && prevEntry.editedAt && !rawMsg.editedAt
+              ? prevEntry.text
+              : rawMsg.text;
+          const mergedEditedAt =
+            rawMsg.editedAt ?? (preserveFirestoreExtras ? prevEntry.editedAt : undefined);
+          const mergedReactions =
+            rawMsg.reactions ?? (preserveFirestoreExtras ? prevEntry.reactions : undefined);
           const mergedAttachment =
             rawMsg.attachment ?? prevEntry?.attachment;
-          const resolvedIsSystem = Boolean(
-            rawMsg.isSystem || prevEntry?.isSystem || rawMsg.authorUid === 'system_news'
-          );
-          const resolvedKind = resolveSystemNewsKind({
-            systemKind: rawMsg.systemKind ?? prevEntry?.systemKind,
-            isSystem: resolvedIsSystem,
-            authorUid: rawMsg.authorUid || prevEntry?.authorUid || '',
-            text: mergedText,
-            attachment: mergedAttachment,
-          });
 
           const merged: GlobalChatMessage = enrichWithMeta({
             ...rawMsg,
-            ...(resolvedIsSystem ? { isSystem: true } : {}),
-            ...(resolvedKind ? { systemKind: resolvedKind } : {}),
             text: mergedText,
             ...(mergedEditedAt ? { editedAt: mergedEditedAt } : {}),
             ...(mergedReactions && Object.keys(mergedReactions).length > 0
@@ -443,6 +450,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
   const mergeIncomingMessagesRef = useRef(mergeIncomingMessages);
   mergeIncomingMessagesRef.current = mergeIncomingMessages;
+
+  useEffect(() => {
+    prewarmChatFirestore();
+  }, []);
 
   // Expire typing indicators automatically
   useEffect(() => {
@@ -487,6 +498,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       setModerationPanelOpen(false);
       setConfirmClearChat(false);
       setTypingUsers({});
+      setFirestoreConnected(false);
       for (const timer of pendingSendTimersRef.current.values()) {
         window.clearTimeout(timer);
       }
@@ -500,22 +512,56 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
     let unmounted = false;
     let attempt = 0;
+    let unsubscribeFirestore: () => void = () => {};
     shouldAutoScrollRef.current = true;
     setIsScrolledUp(false);
     setIsNearTop(false);
     setUnreadWhileScrolled(0);
     setError(null);
+    prewarmChatFirestore();
+
+    void subscribeGlobalChatMessages({
+      limitCount: 100,
+      onConnected: () => {
+        if (!unmounted) {
+          setFirestoreConnected(true);
+          setLoadingInitial(false);
+        }
+      },
+      onMessages: (fsMessages) => {
+        if (unmounted) return;
+        setLoadingInitial(false);
+        firestoreHasMoreRef.current = fsMessages.length >= 100;
+        setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
+        mergeIncomingMessagesRef.current(fsMessages, 'firestore');
+        if (shouldAutoScrollRef.current) {
+          window.requestAnimationFrame(() => scrollToBottomRef.current(false));
+        }
+      },
+      onError: () => {
+        if (!unmounted) {
+          setFirestoreConnected(false);
+        }
+      },
+    }).then((unsub) => {
+      if (unmounted) {
+        unsub();
+      } else {
+        unsubscribeFirestore = unsub;
+      }
+    });
 
     const fetchSnapshot = async () => {
       try {
         const headers: Record<string, string> = {};
         const token = await getGuestTokenRef.current().catch(() => null);
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        const res = await fetch('/api/chat/messages', { headers, cache: 'no-store' });
+        const res = await fetch('/api/chat/messages', { headers });
         if (!res.ok) return;
         const json = (await res.json()) as {
           messages?: GlobalChatMessage[];
           hasMore?: boolean;
+          onlineCount?: number;
           chatMeta?: ChatMetaState;
           chatClearedAt?: string;
           currentUserBadges?: UserTopBadges;
@@ -529,16 +575,16 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           applyChatClearedCutoffRef.current(json.chatClearedAt);
         }
         serverHasMoreRef.current = Boolean(json.hasMore);
-        setHasMoreHistory(serverHasMoreRef.current);
+        setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
         if (Array.isArray(json.messages)) {
-          mergeIncomingMessagesRef.current(
-            json.messages,
-            json.hasMore ? 'server-latest' : 'server-full'
-          );
+          mergeIncomingMessagesRef.current(json.messages, json.hasMore ? 'merge' : 'server-full');
         }
         if (json.chatMeta) {
           setChatMeta(json.chatMeta);
           saveCachedGlobalChatState(messagesRefSnapshot.current, authorMetaByUidRef.current, json.chatMeta, chatClearedAtMsRef.current);
+        }
+        if (typeof json.onlineCount === 'number') {
+          setOnlineCount(Math.max(1, json.onlineCount));
         }
         if (json.currentUserBadges !== undefined) {
           setLiveBadges(json.currentUserBadges);
@@ -556,7 +602,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           setUnresolvedReportsCount(json.unresolvedReportsCount);
         }
       } catch {
-        // WebSocket and fallback polling hydrate state
+        // Firestore onSnapshot and WebSocket hydrate state
       } finally {
         if (!unmounted) {
           setLoadingInitial(false);
@@ -566,6 +612,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     };
 
     void fetchSnapshot();
+
+    let releaseActiveWs: (() => void) | null = null;
 
     const connect = () => {
       if (unmounted) return;
@@ -582,6 +630,9 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           return;
         }
         attempt = 0;
+        if (!releaseActiveWs) {
+          releaseActiveWs = registerActiveChatWs();
+        }
         setWsStatus('connected');
         void syncAuthOnSocketRef.current(socket);
 
@@ -612,6 +663,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             uid?: string;
             displayName?: string;
             isTyping?: boolean;
+            onlineCount?: number;
             badges?: UserTopBadges;
             donorChatText?: string;
             authenticated?: boolean;
@@ -628,18 +680,22 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               applyChatClearedCutoffRef.current(payload.chatClearedAt);
             }
             serverHasMoreRef.current = Boolean(payload.hasMore);
-            setHasMoreHistory(serverHasMoreRef.current);
+            setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
             if (Array.isArray(payload.messages)) {
               mergeIncomingMessagesRef.current(
                 payload.messages,
-                payload.hasMore ? 'server-latest' : 'server-full'
+                payload.hasMore ? 'merge' : 'server-full'
               );
+              emitChatMessagesSynced(payload.messages);
               setLoadingInitial(false);
               window.requestAnimationFrame(() => scrollToBottomRef.current(false));
             }
             if (payload.chatMeta) {
               setChatMeta(payload.chatMeta);
               saveCachedGlobalChatState(messagesRefSnapshot.current, authorMetaByUidRef.current, payload.chatMeta, chatClearedAtMsRef.current);
+            }
+            if (typeof payload.onlineCount === 'number') {
+              setOnlineCount(Math.max(1, payload.onlineCount));
             }
             return;
           }
@@ -649,10 +705,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               applyChatClearedCutoffRef.current(payload.chatClearedAt);
             }
             serverHasMoreRef.current = Boolean(payload.hasMore);
-            setHasMoreHistory(serverHasMoreRef.current);
+            setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
             mergeIncomingMessagesRef.current(
               payload.messages,
-              payload.hasMore ? 'server-latest' : 'server-full'
+              payload.hasMore ? 'merge' : 'server-full'
             );
             if (payload.chatMeta) {
               setChatMeta(payload.chatMeta);
@@ -668,12 +724,14 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                 : Date.now();
             chatClearedAtMsRef.current = Math.max(chatClearedAtMsRef.current, parsedClearedMs);
             deletedIdsRef.current.clear();
+            firestoreKnownIdsRef.current.clear();
             pendingIdsRef.current.clear();
             for (const timer of pendingSendTimersRef.current.values()) {
               window.clearTimeout(timer);
             }
             pendingSendTimersRef.current.clear();
             serverHasMoreRef.current = false;
+            firestoreHasMoreRef.current = false;
             setHasMoreHistory(false);
             setMessages([]);
             setIsScrolledUp(false);
@@ -711,9 +769,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
           if (payload.type === 'chat:reports-updated' && typeof payload.unresolvedCount === 'number') {
             setUnresolvedReportsCount(payload.unresolvedCount);
-            if (moderationPanelOpenRef.current && isAdminRef.current) {
-              void loadAdminModerationRef.current();
-            }
             return;
           }
 
@@ -739,7 +794,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             return;
           }
 
-          if (payload.type === 'chat:presence') {
+          if (payload.type === 'chat:presence' && typeof payload.onlineCount === 'number') {
+            setOnlineCount(Math.max(1, payload.onlineCount));
             return;
           }
 
@@ -781,20 +837,16 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
             refreshCatalogForNewsMessageIfNeeded(incoming);
             mergeIncomingMessagesRef.current([incoming], 'merge');
+            emitChatMessagesSynced([incoming]);
             setError(null);
-            const isSystemIncoming = Boolean(
-              incoming.isSystem || incoming.authorUid === 'system_news'
-            );
-            if (!isSystemIncoming) {
-              if (shouldAutoScrollRef.current) {
-                window.requestAnimationFrame(() => scrollToBottomRef.current(true));
-              } else {
-                const myUid = guestUserRef.current?.uid;
-                const myFbUid = guestUserRef.current?.firebaseUid;
-                const fromMe = incoming.authorUid === myUid || (myFbUid && incoming.authorUid === myFbUid);
-                if (!fromMe) {
-                  setUnreadWhileScrolled((c) => c + 1);
-                }
+            if (shouldAutoScrollRef.current) {
+              window.requestAnimationFrame(() => scrollToBottomRef.current(true));
+            } else {
+              const myUid = guestUserRef.current?.uid;
+              const myFbUid = guestUserRef.current?.firebaseUid;
+              const fromMe = incoming.authorUid === myUid || (myFbUid && incoming.authorUid === myFbUid);
+              if (!fromMe) {
+                setUnreadWhileScrolled((c) => c + 1);
               }
             }
             return;
@@ -854,6 +906,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       };
 
       socket.onclose = () => {
+        if (releaseActiveWs) {
+          releaseActiveWs();
+          releaseActiveWs = null;
+        }
         if (pingTimerRef.current) {
           window.clearInterval(pingTimerRef.current);
           pingTimerRef.current = null;
@@ -877,6 +933,11 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
     return () => {
       unmounted = true;
+      if (releaseActiveWs) {
+        releaseActiveWs();
+        releaseActiveWs = null;
+      }
+      unsubscribeFirestore();
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -901,10 +962,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (reportingMessage) {
-        if (!submittingReport) setReportingMessage(null);
-        return;
-      }
       if (confirmClearChat) {
         setConfirmClearChat(false);
         return;
@@ -952,8 +1009,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     searchOpen,
     moderationPanelOpen,
     replyingTo,
-    reportingMessage,
-    submittingReport,
   ]);
 
   // Auto-grow composer textarea smoothly with draft content
@@ -961,24 +1016,22 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     const el = inputRef.current;
     if (!el || !isOpen) return;
     el.style.height = 'auto';
-    const nextHeight = Math.min(el.scrollHeight, 128);
-    el.style.height = `${nextHeight}px`;
-    el.style.overflowY = el.scrollHeight > 128 ? 'auto' : 'hidden';
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
   }, [draft, isOpen]);
 
-  // Fallback HTTP poll ONLY when WebSocket is disconnected
+  // Fallback HTTP poll ONLY when BOTH WebSocket and Firestore real-time listener are disconnected
   useEffect(() => {
-    if (!isOpen || wsStatus === 'connected') return;
+    if (!isOpen || wsStatus === 'connected' || firestoreConnected) return;
     const poll = async () => {
       try {
         const headers: Record<string, string> = {};
         const token = await getGuestTokenRef.current().catch(() => null);
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        const res = await fetch('/api/chat/messages', { headers, cache: 'no-store' });
+        const res = await fetch('/api/chat/messages', { headers });
         if (!res.ok) return;
         const json = (await res.json()) as {
           messages?: GlobalChatMessage[];
-          hasMore?: boolean;
+          onlineCount?: number;
           chatMeta?: ChatMetaState;
           chatClearedAt?: string;
           myMute?: ChatMutedUserEntry | null;
@@ -987,13 +1040,13 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           applyChatClearedCutoffRef.current(json.chatClearedAt);
         }
         if (Array.isArray(json.messages)) {
-          mergeIncomingMessagesRef.current(
-            json.messages,
-            json.hasMore ? 'server-latest' : 'server-full'
-          );
+          mergeIncomingMessagesRef.current(json.messages, 'merge');
         }
         if (json.chatMeta) setChatMeta(json.chatMeta);
         if (json.myMute !== undefined) setMyMute(json.myMute);
+        if (typeof json.onlineCount === 'number') {
+          setOnlineCount(Math.max(1, json.onlineCount));
+        }
       } catch {
         // Ignore poll failure
       }
@@ -1002,7 +1055,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       void poll();
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [isOpen, wsStatus]);
+  }, [isOpen, wsStatus, firestoreConnected]);
 
   // Sync local donor badge/text when guestUser changes
   useEffect(() => {
@@ -1027,7 +1080,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   // Load admin moderation details when panel opens
   const loadAdminModeration = useCallback(async () => {
     if (!isAdmin) return;
-    setLoadingReports(true);
     try {
       const token = await resolveToken(true);
       if (!token) return;
@@ -1049,11 +1101,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       }
     } catch {
       // Ignore moderation fetch errors
-    } finally {
-      setLoadingReports(false);
     }
   }, [isAdmin, resolveToken]);
-  loadAdminModerationRef.current = loadAdminModeration;
 
   useEffect(() => {
     if (isOpen && moderationPanelOpen && isAdmin) {
@@ -1089,30 +1138,35 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       const headers: Record<string, string> = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const serverRes = await fetch(
-        `/api/chat/messages?before=${encodeURIComponent(oldestMsg.createdAt)}&limit=80`,
-        { headers }
-      )
-        .then(async (r) => {
-          if (!r.ok) return null;
-          return (await r.json()) as {
-            messages?: GlobalChatMessage[];
-            hasMore?: boolean;
-          };
-        })
-        .catch(() => null);
-
-      const fsResult = serverRes?.hasMore
-        ? { messages: [] as GlobalChatMessage[], hasMore: false }
-        : await fetchOlderGlobalChatMessagesFromFirestore({
-            beforeCreatedAt: oldestMsg.createdAt,
-            limitCount: 80,
-          }).catch(() => ({ messages: [] as GlobalChatMessage[], hasMore: false }));
+      const [serverRes, fsResult] = await Promise.all([
+        fetch(
+          `/api/chat/messages?before=${encodeURIComponent(oldestMsg.createdAt)}&limit=80`,
+          { headers }
+        )
+          .then(async (r) => {
+            if (!r.ok) return null;
+            return (await r.json()) as {
+              messages?: GlobalChatMessage[];
+              hasMore?: boolean;
+            };
+          })
+          .catch(() => null),
+        fetchOlderGlobalChatMessagesFromFirestore({
+          beforeCreatedAt: oldestMsg.createdAt,
+          limitCount: 80,
+        }).catch(() => ({ messages: [] as GlobalChatMessage[], hasMore: false })),
+      ]);
 
       const combinedOlder: GlobalChatMessage[] = [
         ...(Array.isArray(serverRes?.messages) ? serverRes.messages : []),
         ...(Array.isArray(fsResult?.messages) ? fsResult.messages : []),
       ];
+
+      if (fsResult?.messages?.length) {
+        for (const m of fsResult.messages) {
+          firestoreKnownIdsRef.current.add(m.id);
+        }
+      }
 
       if (combinedOlder.length > 0) {
         mergeIncomingMessagesRef.current(combinedOlder, 'merge');
@@ -1121,7 +1175,8 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       }
 
       serverHasMoreRef.current = Boolean(serverRes?.hasMore);
-      setHasMoreHistory(Boolean(serverRes?.hasMore || fsResult?.hasMore));
+      firestoreHasMoreRef.current = Boolean(fsResult?.hasMore);
+      setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
     } catch {
       pendingHistoryAnchorIdRef.current = null;
     } finally {
@@ -1293,17 +1348,18 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         onOpenAuthModal();
         return;
       }
-      const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
-      const isOwnMsg =
-        !isSystemMsg &&
-        (msg.authorUid === guestUser.uid ||
-          (Boolean(guestUser.firebaseUid) && msg.authorUid === guestUser.firebaseUid));
-      if (isOwnMsg) return;
       setReplyingTo(msg);
       window.requestAnimationFrame(() => inputRef.current?.focus());
     },
     [guestUser, onClose, onOpenAuthModal]
   );
+
+  const handleLongPressMessage = useCallback((msg: GlobalChatMessage) => {
+    setActiveReactionPickerId(null);
+    setActiveMuteMenuId(null);
+    setConfirmDeleteId(null);
+    setActiveActionMenuId(msg.id);
+  }, []);
 
   const handleToggleActionMenu = useCallback((id: string) => {
     setActiveActionMenuId((prev) => (prev === id ? null : id));
@@ -1583,45 +1639,35 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     [isAdmin, resolveToken]
   );
 
-  const handleReportMessage = useCallback((msg: GlobalChatMessage) => {
-    setReportReason('Образи або переслідування');
-    setReportError(null);
-    setReportingMessage(msg);
-  }, []);
-
-  const submitChatReport = useCallback(async () => {
-    if (!guestUser || !reportingMessage || submittingReport) return;
-    setSubmittingReport(true);
-    try {
-      const token = await getGuestToken(true);
-      if (!token) {
-        setReportError('Потрібно оновити сесію. Спробуйте ще раз.');
-        return;
+  const handleReportMessage = useCallback(
+    async (msg: GlobalChatMessage) => {
+      if (!guestUser) return;
+      try {
+        const token = await getGuestToken();
+        if (!token) return;
+        const res = await fetch('/api/chat/reports', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ messageId: msg.id }),
+        });
+        if (res.ok) {
+          setReportedMessageIds((prev) => {
+            const next = new Set(prev);
+            next.add(msg.id);
+            return next;
+          });
+          setInfoNotice('Скаргу надіслано модератору.');
+          window.setTimeout(() => setInfoNotice(null), 2200);
+        }
+      } catch {
+        setError('Не вдалося надіслати скаргу.');
       }
-      const res = await fetch('/api/chat/reports', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ messageId: reportingMessage.id, reason: reportReason }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        setReportError(data.error || 'Не вдалося надіслати скаргу.');
-        return;
-      }
-      setReportedMessageIds((prev) => new Set(prev).add(reportingMessage.id));
-      setInfoNotice('Скаргу надіслано модератору.');
-      window.setTimeout(() => setInfoNotice(null), 2200);
-      setReportError(null);
-      setReportingMessage(null);
-    } catch {
-      setReportError('Не вдалося надіслати скаргу. Перевірте з’єднання й повторіть.');
-    } finally {
-      setSubmittingReport(false);
-    }
-  }, [getGuestToken, guestUser, reportReason, reportingMessage, submittingReport]);
+    },
+    [getGuestToken, guestUser]
+  );
 
   const handleResolveReport = useCallback(
     async (reportId: string) => {
@@ -1690,6 +1736,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         slowModeSeconds: chatMetaRef.current.slowModeSeconds || 0,
       };
       deletedIdsRef.current.clear();
+      firestoreKnownIdsRef.current.clear();
       pendingIdsRef.current.clear();
       for (const timer of pendingSendTimersRef.current.values()) {
         window.clearTimeout(timer);
@@ -1697,6 +1744,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       pendingSendTimersRef.current.clear();
 
       serverHasMoreRef.current = false;
+      firestoreHasMoreRef.current = false;
       setHasMoreHistory(false);
       setMessages([]);
       setIsScrolledUp(false);
@@ -1742,8 +1790,12 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       });
 
       try {
-        const token = await getGuestToken().catch(() => null);
-        if (!token) {
+        const [directDeleted, token] = await Promise.all([
+          deleteChatMessageDirectInFirestore(id),
+          getGuestToken().catch(() => null),
+        ]);
+
+        if (!directDeleted && !token) {
           deletedIdsRef.current.delete(id);
           setMessages(previousSnapshot);
           saveCachedGlobalChatState(previousSnapshot, authorMetaByUidRef.current);
@@ -1752,11 +1804,16 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         }
 
         if (token) {
-          const res = await fetch(`/api/chat/messages/${encodeURIComponent(id)}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (!res.ok) {
+          const res = await fetch(
+            `/api/chat/messages/${encodeURIComponent(id)}${directDeleted ? '?skipFirestoreSync=1' : ''}`,
+            {
+              method: 'DELETE',
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
+            }
+          );
+          if (!res.ok && !directDeleted) {
             const errData = (await res.json().catch(() => ({}))) as { error?: string };
             deletedIdsRef.current.delete(id);
             setMessages(previousSnapshot);
@@ -1793,6 +1850,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     attachment?: ChatMessageAttachment;
     clientMessageId: string;
     token: string;
+    skipFirestoreSync?: boolean;
   }) => {
     const res = await fetch('/api/chat/messages', {
       method: 'POST',
@@ -1806,6 +1864,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         clientMessageId: params.clientMessageId,
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.attachment ? { attachment: params.attachment } : {}),
+        ...(params.skipFirestoreSync ? { skipFirestoreSync: true } : {}),
       }),
     });
     const data = (await res.json().catch(() => ({}))) as {
@@ -1818,8 +1877,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       if (typeof data.retryAfterSec === 'number' && data.retryAfterSec > 0) {
         setSlowModeCooldownSec(data.retryAfterSec);
       }
-      setMessages((prev) => prev.filter((m) => m.id !== params.id));
-      setError(data.error || 'Не вдалося надіслати повідомлення.');
+      if (!params.skipFirestoreSync) {
+        setMessages((prev) => prev.filter((m) => m.id !== params.id));
+        setError(data.error || 'Не вдалося надіслати повідомлення.');
+      }
       return false;
     }
     if (data.message) {
@@ -1911,6 +1972,15 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     window.requestAnimationFrame(() => scrollToBottom(true));
 
     try {
+      const directPromise = sendChatMessageDirectToFirestore({
+        id: messageId,
+        text: cleanText,
+        authorName: guestUser.displayName || 'Читач',
+        authorPhotoUrl: guestUser.photoUrl,
+        isAdmin,
+        replyTo: optimisticMessage.replyTo,
+      });
+
       const tokenPromise = (async () => {
         let token = await getGuestToken();
         if (token?.startsWith('guest_v1.')) {
@@ -1920,7 +1990,45 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         return token;
       })();
 
-      const token = await tokenPromise;
+      const [directResult, token] = await Promise.all([directPromise, tokenPromise]);
+
+      if (directResult.ok) {
+        pendingIdsRef.current.delete(messageId);
+        if (token) {
+          const socket = wsRef.current;
+          if (socket && socket.readyState === WebSocket.OPEN) {
+            socket.send(
+              JSON.stringify({
+                type: 'chat:send',
+                id: messageId,
+                text: cleanText,
+                clientMessageId: messageId,
+                ...(replyToId ? { replyToId } : {}),
+                skipFirestoreSync: true,
+                token,
+              })
+            );
+          } else {
+            void sendViaHttp({
+              id: messageId,
+              cleanText,
+              replyToId,
+              clientMessageId: messageId,
+              token,
+              skipFirestoreSync: true,
+            });
+          }
+        }
+        return;
+      }
+
+      if (directResult.permissionDenied) {
+        pendingIdsRef.current.delete(messageId);
+        setMessages((prev) => prev.filter((m) => m.id !== messageId));
+        setDraft(cleanText);
+        setError('Немає прав на надсилання повідомлення. Перезавантажте або увійдіть знову.');
+        return;
+      }
 
       if (!token) {
         pendingIdsRef.current.delete(messageId);
@@ -1974,7 +2082,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const chatRowProps = useMemo<ChatMessageRowData>(
     () => ({
       messages: visibleMessages,
-      compact: inline,
       guestUserUid: guestUser?.uid,
       guestUserFirebaseUid: guestUser?.firebaseUid,
       guestUserDisplayName: guestUser?.displayName,
@@ -2007,7 +2114,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       onMuteUser: (targetUid, displayName, minutes) =>
         void handleMuteUser(targetUid, displayName, minutes),
       onReportMessage: (msg) => void handleReportMessage(msg),
-      onLongPress: handleReplyMessage,
+      onLongPress: handleLongPressMessage,
       onOpenAttachment,
       onPlaySongAttachment,
       activePlayingSongId,
@@ -2015,7 +2122,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       isSongPlaying,
     }),
     [
-      inline,
       visibleMessages,
       guestUser,
       isAdmin,
@@ -2044,7 +2150,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       handleToggleMuteMenu,
       handleMuteUser,
       handleReportMessage,
-      handleReplyMessage,
+      handleLongPressMessage,
       onOpenAttachment,
       onPlaySongAttachment,
       activePlayingSongId,
@@ -2063,80 +2169,64 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     return `${names.slice(0, 2).join(', ')} та ще ${names.length - 2} друкують...`;
   }, [typingUsers]);
 
-  const activeMutedList = useMemo(() => Object.values(mutedUsers), [mutedUsers]);
-  const resolveModerationToken = useCallback(() => resolveToken(true), [resolveToken]);
-  const handlePanelUnmuteUser = useCallback(
-    (uid: string, displayName: string) => void handleMuteUser(uid, displayName, 0, true),
-    [handleMuteUser]
-  );
-  const handlePanelMuteUser = useCallback(
-    (uid: string, displayName: string, minutes: number) =>
-      void handleMuteUser(uid, displayName, minutes),
-    [handleMuteUser]
-  );
-  const handlePanelRequestClearChat = useCallback(() => setConfirmClearChat(true), []);
-  const handlePanelCancelClearChat = useCallback(() => setConfirmClearChat(false), []);
-  const handlePanelConfirmClearChat = useCallback(
-    () => void handleClearAllChat(),
-    [handleClearAllChat]
-  );
-  const handleCloseModerationPanel = useCallback(() => {
-    setModerationPanelOpen(false);
-    setConfirmClearChat(false);
-  }, []);
-
   if (!isOpen) return null;
 
   const slowModeSec = chatMeta.slowModeSeconds || 0;
   const adminOnlyMode = Boolean(chatMeta.adminOnly);
+  const activeMutedList = Object.values(mutedUsers);
 
   return (
     <div
-      onClick={inline ? undefined : onClose}
-      className={inline
-        ? 'relative z-10 w-full animate-fadeIn py-2 sm:py-3'
-        : `fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-[2px] animate-fadeIn ${isFullscreen ? 'p-0' : 'p-0 sm:p-4'}`}
+      onClick={onClose}
+      className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-[2px] animate-fadeIn ${
+        isFullscreen ? 'p-0' : 'p-0 sm:p-4'
+      }`}
       role="dialog"
-      aria-modal={inline ? false : true}
+      aria-modal="true"
       aria-labelledby="global-chat-title"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`relative w-full overflow-hidden flex flex-col ${inline
-          ? 'max-w-4xl mx-auto rounded-none border-0 bg-transparent shadow-none h-[min(52dvh,520px)] min-h-[320px]'
-          : isFullscreen
-            ? 'max-w-none rounded-none border-0 bg-paper dark:bg-night-panel shadow-2xl h-[100dvh]'
-            : 'bg-paper dark:bg-night-panel shadow-2xl sm:max-w-2xl rounded-none sm:rounded-2xl border-0 sm:border sm:border-ink/15 dark:border-white/15 h-[100dvh] sm:h-[min(86dvh,760px)]'
+        className={`relative w-full bg-paper dark:bg-night-panel overflow-hidden flex flex-col shadow-2xl ${
+          isFullscreen
+            ? 'max-w-none rounded-none border-0 h-[100dvh]'
+            : 'sm:max-w-2xl rounded-none sm:rounded-2xl border-0 sm:border sm:border-ink/15 dark:border-white/15 h-[100dvh] sm:h-[min(86dvh,760px)]'
         }`}
       >
         {/* Header */}
-        <div className={`px-3 sm:px-5 ${inline ? 'h-12' : 'h-14 sm:h-[60px]'} flex items-center justify-between gap-2 bg-transparent shrink-0`}>
+        <div className="px-4 sm:px-5 h-14 sm:h-[60px] flex items-center justify-between gap-2 bg-transparent shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="min-w-0">
-              <h2
-                id="global-chat-title"
-                className="text-sm font-bold text-ink dark:text-paper leading-tight"
-              >
-                Чат
-              </h2>
-              {(adminOnlyMode || slowModeSec > 0) && (
-                <p className="text-xs text-ink-muted dark:text-parchment/85 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
-                  {adminOnlyMode && (
-                    <span className="inline-flex items-center gap-1 text-xs text-amber-300/95 ml-1">
-                      <span>·</span>
-                      <Lock className="w-3 h-3" />
-                      <span>Лише адмін</span>
-                    </span>
-                  )}
-                  {!adminOnlyMode && slowModeSec > 0 && (
-                    <span className="inline-flex items-center gap-1 text-xs text-amber-300/90 ml-1 tabular-nums">
-                      <span>·</span>
-                      <Clock className="w-3 h-3" />
-                      <span>{slowModeSec}с</span>
-                    </span>
-                  )}
-                </p>
-              )}
+              <p className="text-xs text-parchment/85 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                <span
+                  className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+                    wsStatus === 'connected' || firestoreConnected
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400 animate-pulse'
+                  }`}
+                />
+                <span className="tabular-nums">
+                  {wsStatus === 'connected' || firestoreConnected
+                    ? `Онлайн: ${onlineCount}`
+                    : wsStatus === 'reconnecting'
+                      ? 'Перепідключення...'
+                      : 'Підключення...'}
+                </span>
+                {adminOnlyMode && (
+                  <span className="inline-flex items-center gap-1 text-xs text-amber-300/95 ml-1">
+                    <span>·</span>
+                    <Lock className="w-3 h-3" />
+                    <span>Лише адмін</span>
+                  </span>
+                )}
+                {!adminOnlyMode && slowModeSec > 0 && (
+                  <span className="inline-flex items-center gap-1 text-xs text-amber-300/90 ml-1 tabular-nums">
+                    <span>·</span>
+                    <Clock className="w-3 h-3" />
+                    <span>{slowModeSec}с</span>
+                  </span>
+                )}
+              </p>
             </div>
           </div>
 
@@ -2185,141 +2275,61 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               type="button"
               onClick={onClose}
               className="w-10 h-10 rounded-xl hover:bg-white/10 flex items-center justify-center text-paper/75 hover:text-paper transition-colors cursor-pointer"
-              aria-label={inline ? 'Згорнути чат' : 'Закрити чат'}
-              title={inline ? 'Згорнути чат' : 'Закрити чат'}
+              aria-label="Закрити чат"
             >
-              {inline ? <ChevronDown className="w-5 h-5" /> : <X className="w-5 h-5" />}
+              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        {reportingMessage && (
-          <div
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-            onClick={() => !submittingReport && setReportingMessage(null)}
-          >
-            <section
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="chat-report-title"
-              onClick={(event) => event.stopPropagation()}
-              className="w-full max-w-md rounded-2xl border border-white/10 bg-night-panel p-4 shadow-2xl sm:p-5"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 id="chat-report-title" className="text-sm font-semibold text-paper">Поскаржитися на повідомлення</h3>
-                  <p className="mt-1 text-xs text-parchment/70">Скаргу побачать модератори чату.</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setReportingMessage(null)}
-                  disabled={submittingReport}
-                  aria-label="Закрити"
-                  className="rounded-lg p-1.5 text-parchment/70 hover:bg-white/10 hover:text-paper disabled:opacity-50"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <blockquote className="mt-3 rounded-xl bg-white/[0.045] px-3 py-2 text-xs leading-relaxed text-parchment/85 line-clamp-3">
-                <span className="mb-1 block font-medium text-paper">{reportingMessage.authorName}</span>
-                {reportingMessage.text}
-              </blockquote>
-              <fieldset className="mt-4 space-y-1.5">
-                <legend className="mb-2 text-xs font-medium text-paper">Причина скарги</legend>
-                {[
-                  'Образи або переслідування',
-                  'Спам або реклама',
-                  'Неприйнятний контент',
-                  'Інше порушення правил',
-                ].map((reason) => (
-                  <label key={reason} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-parchment hover:bg-white/[0.05]">
-                    <input
-                      type="radio"
-                      name="chat-report-reason"
-                      value={reason}
-                      checked={reportReason === reason}
-                      onChange={() => setReportReason(reason)}
-                      className="accent-amber-400"
-                    />
-                    {reason}
-                  </label>
-                ))}
-              </fieldset>
-              <div className="mt-4 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setReportingMessage(null)}
-                  disabled={submittingReport}
-                  className="rounded-lg px-3 py-2 text-xs text-parchment hover:bg-white/10 disabled:opacity-50"
-                >
-                  Скасувати
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void submitChatReport()}
-                  disabled={submittingReport}
-                  className="rounded-lg bg-amber-400 px-3.5 py-2 text-xs font-semibold text-night hover:bg-amber-300 disabled:opacity-50"
-                >
-                  {submittingReport ? 'Надсилання…' : 'Надіслати скаргу'}
-                </button>
-              </div>
-              {reportError && <p role="alert" className="mt-3 rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-200">{reportError}</p>}
-            </section>
-          </div>
-        )}
-
         {/* Search Bar */}
         {searchOpen && (
-          <Suspense fallback={null}>
-            <ChatSearchBar
-              searchQuery={searchQuery}
-              onChangeSearchQuery={setSearchQuery}
-              searchMatchCount={searchMatchIds.length}
-              searchMatchCursor={searchMatchCursor}
-              onJumpToMatch={jumpToSearchMatch}
-              hasMoreHistory={hasMoreHistory}
-              loadingOlderHistory={loadingOlderHistory}
-              onLoadOlderMessages={() => void handleLoadOlderMessages()}
-              onClose={() => {
-                setSearchOpen(false);
-                setSearchQuery('');
-              }}
-            />
-          </Suspense>
+          <ChatSearchBar
+            searchQuery={searchQuery}
+            onChangeSearchQuery={setSearchQuery}
+            searchMatchCount={searchMatchIds.length}
+            searchMatchCursor={searchMatchCursor}
+            onJumpToMatch={jumpToSearchMatch}
+            hasMoreHistory={hasMoreHistory}
+            loadingOlderHistory={loadingOlderHistory}
+            onLoadOlderMessages={() => void handleLoadOlderMessages()}
+            onClose={() => {
+              setSearchOpen(false);
+              setSearchQuery('');
+            }}
+          />
         )}
 
         {/* Admin Moderation Panel */}
         {isAdmin && moderationPanelOpen && (
-          <Suspense fallback={null}>
-            <ChatModerationPanel
-              slowModeSec={slowModeSec}
-              adminOnly={adminOnlyMode}
-              clearingChat={clearingChat}
-              confirmClearChat={confirmClearChat}
-              activeMutedList={activeMutedList}
-              reports={reports}
-              unresolvedReportsCount={unresolvedReportsCount}
-              loadingReports={loadingReports}
-              resolveModerationToken={resolveModerationToken}
-              onSetSendMode={handleSetSendMode}
-              onRequestClearChat={handlePanelRequestClearChat}
-              onCancelClearChat={handlePanelCancelClearChat}
-              onConfirmClearChat={handlePanelConfirmClearChat}
-              onUnmuteUser={handlePanelUnmuteUser}
-              onResolveReport={handleResolveReport}
-              onJumpToMessage={handleJumpToMessage}
-              onMuteUser={handlePanelMuteUser}
-              onClose={handleCloseModerationPanel}
-            />
-          </Suspense>
+          <ChatModerationPanel
+            slowModeSec={slowModeSec}
+            adminOnly={adminOnlyMode}
+            clearingChat={clearingChat}
+            confirmClearChat={confirmClearChat}
+            activeMutedList={activeMutedList}
+            reports={reports}
+            unresolvedReportsCount={unresolvedReportsCount}
+            resolveModerationToken={() => resolveToken(true)}
+            onSetSendMode={(sec, onlyAdmin) => void handleSetSendMode(sec, onlyAdmin)}
+            onRequestClearChat={() => setConfirmClearChat(true)}
+            onCancelClearChat={() => setConfirmClearChat(false)}
+            onConfirmClearChat={() => void handleClearAllChat()}
+            onUnmuteUser={(uid, displayName) => void handleMuteUser(uid, displayName, 0, true)}
+            onResolveReport={(reportId) => void handleResolveReport(reportId)}
+            onJumpToMessage={handleJumpToMessage}
+            onMuteUser={(uid, displayName, minutes) => void handleMuteUser(uid, displayName, minutes)}
+            onClose={() => {
+              setModerationPanelOpen(false);
+              setConfirmClearChat(false);
+            }}
+          />
         )}
 
 
 
         {/* Pinned Message Banner at top of chat window */}
         {chatMeta.pinnedMessage &&
-          !chatMeta.pinnedMessage.isSystem &&
-          chatMeta.pinnedMessage.authorUid !== 'system_news' &&
           (() => {
             const pinnedMeta = chatMeta.pinnedMessage;
             const liveMsg = messages.find((m) => m.id === pinnedMeta.id);
@@ -2391,10 +2401,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                   ) : (
                     <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-night-elevated">
                       {isSystemMsg ? (
-                        <SystemNewsIcon
-                          kind={resolveSystemNewsKind(pinnedMsg)}
-                          className={`w-4 h-4 ${getSystemNewsIconColorClass(resolveSystemNewsKind(pinnedMsg), 'dark')}`}
-                        />
+                        <SystemNewsIcon kind={pinnedMsg.systemKind} className="w-4 h-4 text-parchment/80" />
                       ) : (
                         <ChatAvatar
                           photoUrl={pinnedMsg.authorPhotoUrl}
@@ -2579,11 +2586,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                                 uiState.setLeaderboardOpen(true);
                               }
                             }}
-                            className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words transition-colors cursor-pointer ${
-                              pinnedMsg.systemKind === 'donation'
-                                ? 'font-medium text-white hover:text-white'
-                                : 'text-cream/95 hover:text-paper'
-                            } hover:underline decoration-white/35 underline-offset-2 ${
+                            className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words transition-colors cursor-pointer text-cream/95 hover:text-paper hover:underline decoration-white/35 underline-offset-2 ${
                               pinnedExpanded || liveMsg
                                 ? 'whitespace-pre-wrap'
                                 : 'line-clamp-3 whitespace-pre-wrap'
@@ -2649,7 +2652,9 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               </div>
               <p className="text-sm font-semibold text-paper">Поки немає повідомлень</p>
               <p className="text-xs text-parchment/80 max-w-xs leading-relaxed">
-                Напишіть першим, щоб почати розмову з читачами сайту.
+                {messages.length > 0
+                  ? 'Сповіщення приховані фільтрами. Напишіть повідомлення або змініть налаштування в меню.'
+                  : 'Напишіть першим, щоб почати розмову з читачами сайту.'}
               </p>
             </div>
           ) : (
@@ -2661,7 +2666,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               rowProps={chatRowProps}
               overscanCount={6}
               onScroll={handleScroll}
-              className={`h-full w-full overflow-x-hidden ${inline ? 'px-1.5 pt-1.5' : 'px-1.5 sm:px-3 pt-2 sm:pt-3'} [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`}
+              className="h-full w-full overflow-x-hidden px-1.5 sm:px-3 pt-2 sm:pt-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             />
           )}
 
@@ -2685,7 +2690,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
         {/* Typing indicator bar */}
         {typingLabel && (
-          <div className={`px-4 sm:px-5 py-1.5 text-xs text-parchment/90 flex items-center gap-2 shrink-0 bg-transparent ${inline ? '' : 'border-t border-white/[0.06]'}`}>
+          <div className="px-4 sm:px-5 py-1.5 text-xs text-parchment/90 flex items-center gap-2 shrink-0 bg-transparent border-t border-white/[0.06]">
             <span className="inline-flex gap-0.5" aria-hidden="true">
               <span className="w-1 h-1 rounded-full bg-silver animate-bounce" />
               <span className="w-1 h-1 rounded-full bg-silver animate-bounce [animation-delay:120ms]" />
@@ -2716,7 +2721,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         )}
 
         {/* Composer */}
-        <div className={`relative ${inline ? 'px-2 pt-2 pb-2 sm:px-4' : 'px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3.5'} bg-transparent shrink-0 space-y-2`}>
+        <div className="relative px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-3.5 bg-transparent shrink-0 space-y-2">
           {guestUser ? (
             isUserMutedActive ? (
               <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200 flex items-center gap-2.5">
@@ -2843,7 +2848,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                         : 'Повідомлення...'
                     }
                     rows={1}
-                    className="flex-1 min-w-0 max-h-32 px-2 py-2.5 text-sm text-paper placeholder:text-ink-subtle bg-transparent border-0 shadow-none appearance-none outline-none focus:outline-none focus-visible:outline-none resize-none overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden leading-snug"
+                    className="flex-1 min-w-0 max-h-32 px-2 py-2.5 text-sm text-paper placeholder:text-ink-subtle bg-transparent focus:outline-none resize-none leading-snug"
                   />
                   <button
                     type="submit"
@@ -2851,15 +2856,15 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                       !draft.trim() ||
                       (slowModeCooldownSec > 0 && !isAdmin)
                     }
-                    aria-label="Відправити повідомлення"
-                    className="inline-flex items-center justify-center gap-1 h-10 px-2 sm:px-2.5 bg-transparent border-0 shadow-none ring-0 outline-none focus:outline-none focus-visible:outline-none text-ink dark:text-paper hover:opacity-80 active:scale-[0.95] transition-all shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none text-xs font-medium tabular-nums whitespace-nowrap"
+                    aria-label="Надіслати повідомлення"
+                    className="inline-flex items-center justify-center gap-1.5 min-w-[64px] sm:min-w-[116px] h-10 px-5 rounded-xl bg-silver text-night hover:opacity-95 transition-opacity shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none text-xs font-semibold tabular-nums whitespace-nowrap"
                   >
                     {slowModeCooldownSec > 0 && !isAdmin ? (
                       <span>{slowModeCooldownSec} с</span>
                     ) : (
                       <>
-                        <span>Відправити</span>
-                        <SocialPlatformIcon platform="telegram" className="w-3.5 h-3.5 shrink-0" />
+                        <Send className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Надіслати</span>
                       </>
                     )}
                   </button>

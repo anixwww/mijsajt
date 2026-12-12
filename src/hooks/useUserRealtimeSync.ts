@@ -2,14 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from '
 import { getOrCreateFeedbackClientId, useAuthStore } from '../store/useAuthStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import type {
+  AdminNotificationsResponse,
   FeedbackRecord,
   GlobalChatMessage,
+  UserNotificationsResponse,
 } from '../types.ts';
 import { countUserMentionsInText } from '../utils/chatMentions.ts';
-import {
-  CHAT_CACHE_UPDATED_EVENT,
-  getCachedGlobalChatState,
-} from '../utils/chatFirestore.ts';
+import { CHAT_MESSAGES_SYNCED_EVENT, isChatWsActive } from '../utils/chatSyncBridge.ts';
+import { fetchLeaderboardShared, LEADERBOARD_DATA_EVENT } from '../utils/leaderboardSync.ts';
 
 function mergeSiteFeedbackLists(
   primary: FeedbackRecord[],
@@ -67,11 +67,13 @@ function mergeSiteFeedbackLists(
 
 interface UseUserRealtimeSyncOptions {
   getGuestToken: (forceRefresh?: boolean) => Promise<string | null>;
+  getAdminToken: (forceRefresh?: boolean) => Promise<string | null>;
   guestSessionTokenRef: MutableRefObject<string | null>;
 }
 
 export function useUserRealtimeSync({
   getGuestToken,
+  getAdminToken,
   guestSessionTokenRef,
 }: UseUserRealtimeSyncOptions) {
   const guestUser = useAuthStore((s) => s.guestUser);
@@ -81,7 +83,6 @@ export function useUserRealtimeSync({
   const setUnreadChatMentionsCount = useAuthStore((s) => s.setUnreadChatMentionsCount);
   const setMySiteFeedback = useAuthStore((s) => s.setMySiteFeedback);
 
-  const activeSection = useUiStore((s) => s.activeSection);
   const chatOpen = useUiStore((s) => s.chatOpen);
   const setChatOpen = useUiStore((s) => s.setChatOpen);
   const ghostDismissTimerRef = useRef<number | null>(null);
@@ -196,15 +197,8 @@ export function useUserRealtimeSync({
         }
       };
 
-      const checkCachedMessages = () => {
-        if (!active) return;
-        const cached = getCachedGlobalChatState();
-        if (cached.messages.length > 0) {
-          evaluateMessages(cached.messages);
-        }
-      };
-
       const checkApiMessages = async () => {
+        if (isChatWsActive()) return;
         try {
           const token =
             guestSessionTokenRef.current || (await getGuestToken().catch(() => null));
@@ -222,42 +216,45 @@ export function useUserRealtimeSync({
         }
       };
 
-      checkCachedMessages();
+      const onWsChatSynced = (e: Event) => {
+        const detail = (e as CustomEvent<{ messages?: GlobalChatMessage[] }>).detail;
+        if (active && Array.isArray(detail?.messages) && detail.messages.length > 0) {
+          evaluateMessages(detail.messages);
+        }
+      };
+      window.addEventListener(CHAT_MESSAGES_SYNCED_EVENT, onWsChatSynced);
 
-      if (activeSection === 'home') {
-        // HeroCommunityHub already maintains /ws/chat and writes CHAT_CACHE_UPDATED_EVENT
-        window.addEventListener(CHAT_CACHE_UPDATED_EVENT, checkCachedMessages);
-        return () => {
-          window.removeEventListener(CHAT_CACHE_UPDATED_EVENT, checkCachedMessages);
-        };
+      if (!isChatWsActive()) {
+        void checkApiMessages();
       }
-
-      void checkApiMessages();
       pollTimer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') {
+        if (document.visibilityState === 'visible' && !isChatWsActive()) {
           void checkApiMessages();
         }
-      }, 15000);
-      return undefined;
+      }, 45000);
+
+      return () => {
+        window.removeEventListener(CHAT_MESSAGES_SYNCED_EVENT, onWsChatSynced);
+      };
     };
 
-    let cleanupChatListener: (() => void) | undefined;
+    let cleanupChatSub: (() => void) | undefined;
     if (typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function') {
       idleHandle = (window as any).requestIdleCallback(
         () => {
-          if (active) cleanupChatListener = runChatSub();
+          if (active) cleanupChatSub = runChatSub();
         },
         { timeout: 4000 }
       );
     } else {
       idleHandle = window.setTimeout(() => {
-        if (active) cleanupChatListener = runChatSub();
+        if (active) cleanupChatSub = runChatSub();
       }, 1500) as any;
     }
 
     return () => {
       active = false;
-      cleanupChatListener?.();
+      cleanupChatSub?.();
       if (
         typeof window !== 'undefined' &&
         typeof (window as any).cancelIdleCallback === 'function' &&
@@ -276,7 +273,6 @@ export function useUserRealtimeSync({
       }
     };
   }, [
-    activeSection,
     guestUser?.uid,
     guestUser?.firebaseUid,
     guestUser?.displayName,
@@ -286,6 +282,12 @@ export function useUserRealtimeSync({
     setHasUnreadReply,
     setUnreadChatMentionsCount,
   ]);
+
+  useEffect(() => {
+    if (!guestUser?.uid && chatOpen) {
+      setChatOpen(false);
+    }
+  }, [guestUser?.uid, chatOpen, setChatOpen]);
 
   const handleOpenChatModal = useCallback(() => {
     if (!guestUser?.uid) {
@@ -302,8 +304,10 @@ export function useUserRealtimeSync({
   // Sync user's own site feedback & unread admin replies (REST API polling)
   useEffect(() => {
     let active = true;
+    let lastFeedbackSyncAt = 0;
 
     const syncFromApi = async () => {
+      lastFeedbackSyncAt = Date.now();
       try {
         const token = guestUser?.uid ? await getGuestToken() : null;
         const headers: Record<string, string> = {
@@ -324,51 +328,22 @@ export function useUserRealtimeSync({
       }
     };
 
-    let feedbackIdleId: number | null = null;
-    let feedbackTimerId: number | null = null;
-    const w =
-      typeof window !== 'undefined'
-        ? (window as unknown as {
-            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-            cancelIdleCallback?: (id: number) => void;
-          })
-        : null;
-    if (w?.requestIdleCallback) {
-      feedbackIdleId = w.requestIdleCallback(
-        () => {
-          feedbackIdleId = null;
-          if (active) void syncFromApi();
-        },
-        { timeout: 2500 }
-      );
-    } else {
-      feedbackTimerId = window.setTimeout(() => {
-        feedbackTimerId = null;
-        if (active) void syncFromApi();
-      }, 2000);
-    }
+    void syncFromApi();
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && Date.now() - lastFeedbackSyncAt >= 15000) {
         void syncFromApi();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     const interval = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
       if (document.visibilityState === 'visible') {
         void syncFromApi();
       }
-    }, 90000);
+    }, 45000);
 
     return () => {
       active = false;
-      if (feedbackTimerId !== null) {
-        window.clearTimeout(feedbackTimerId);
-      }
-      if (feedbackIdleId !== null) {
-        w?.cancelIdleCallback?.(feedbackIdleId);
-      }
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(interval);
     };
@@ -381,6 +356,237 @@ export function useUserRealtimeSync({
       ).length,
     [mySiteFeedback]
   );
+
+  const isAdmin = useAuthStore((s) => s.isAdmin);
+  const setAdminDonationNotification = useUiStore((s) => s.setAdminDonationNotification);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setAdminDonationNotification(null);
+      return;
+    }
+    let active = true;
+
+    const processDonorsPayload = (
+      donors?: Array<{
+        id: string;
+        displayName: string;
+        amountUah?: number;
+        totalAmountUah?: number;
+        message?: string;
+        donatedAt?: string;
+        lastDonatedAt?: string;
+      }>
+    ) => {
+      if (!active || !Array.isArray(donors) || donors.length === 0) return;
+      const latest = donors[0];
+      const lastSeenId = localStorage.getItem('dankiv_last_seen_donation_id');
+
+      if (!lastSeenId) {
+        localStorage.setItem('dankiv_last_seen_donation_id', latest.id);
+        return;
+      }
+
+      if (latest.id !== lastSeenId) {
+        let unreadCount = 0;
+        for (const d of donors) {
+          if (d.id === lastSeenId) break;
+          unreadCount++;
+        }
+        if (unreadCount > 0) {
+          const notifiedId = localStorage.getItem('dankiv_notified_donation_id');
+          if (latest.id !== notifiedId) {
+            localStorage.setItem('dankiv_notified_donation_id', latest.id);
+            const resolvedAmountUah = latest.amountUah ?? latest.totalAmountUah ?? 0;
+            setAdminDonationNotification({
+              id: latest.id,
+              donorName: latest.displayName,
+              amountUah: resolvedAmountUah,
+              message: latest.message,
+              donatedAt: latest.donatedAt || latest.lastDonatedAt || new Date().toISOString(),
+            });
+            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+              try {
+                new Notification('Новий донат! ☕', {
+                  body: `${latest.displayName} підтримав(ла) проєкт на ${resolvedAmountUah} ₴`,
+                  icon: '/pwa-192x192.png',
+                });
+              } catch {}
+            }
+          }
+        }
+      }
+    };
+
+    const checkDonations = async (force = false) => {
+      try {
+        const data = await fetchLeaderboardShared({ force });
+        if (active && data) {
+          processDonorsPayload(data.donors);
+        }
+      } catch {}
+    };
+
+    const onLeaderboardUpdated = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          donors?: Array<{
+            id: string;
+            displayName: string;
+            amountUah?: number;
+            totalAmountUah?: number;
+            message?: string;
+            donatedAt?: string;
+            lastDonatedAt?: string;
+          }>;
+        }>
+      ).detail;
+      if (detail?.donors) {
+        processDonorsPayload(detail.donors);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkDonations(false);
+      }
+    };
+
+    window.addEventListener(LEADERBOARD_DATA_EVENT, onLeaderboardUpdated);
+    document.addEventListener('visibilitychange', onVisibility);
+    void checkDonations(false);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void checkDonations(true);
+      }
+    }, 30000);
+    return () => {
+      active = false;
+      window.removeEventListener(LEADERBOARD_DATA_EVENT, onLeaderboardUpdated);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(interval);
+    };
+  }, [isAdmin, setAdminDonationNotification]);
+
+  // Admin notification bell polling (Prose = yellow, Store = red, Submissions = white)
+  useEffect(() => {
+    const {
+      setAdminNotificationsState,
+      clearAdminNotificationsState,
+    } = useUiStore.getState();
+
+    if (!isAdmin) {
+      clearAdminNotificationsState();
+      return;
+    }
+
+    let active = true;
+    let lastAdminNotifSyncAt = 0;
+    const syncAdminNotifications = async () => {
+      lastAdminNotifSyncAt = Date.now();
+      try {
+        const token = await getAdminToken().catch(() => null);
+        if (!active || !token) return;
+        const res = await fetch('/api/author/notifications', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as AdminNotificationsResponse;
+        if (active && Array.isArray(data.notifications)) {
+          setAdminNotificationsState(data);
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    };
+
+    void syncAdminNotifications();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastAdminNotifSyncAt >= 15000) {
+        void syncAdminNotifications();
+      }
+    };
+    const onCustomRefresh = () => {
+      void syncAdminNotifications();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('dankiv:refresh-notifications', onCustomRefresh);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncAdminNotifications();
+      }
+    }, 20000);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('dankiv:refresh-notifications', onCustomRefresh);
+      window.clearInterval(interval);
+    };
+  }, [isAdmin, getAdminToken]);
+
+  // User notification bell polling (Admin replies on submitted works & feedback proposals)
+  useEffect(() => {
+    const {
+      setUserNotificationsState,
+      clearUserNotificationsState,
+    } = useUiStore.getState();
+
+    if (isAdmin) {
+      clearUserNotificationsState();
+      return;
+    }
+
+    let active = true;
+    let lastUserNotifSyncAt = 0;
+    const syncUserNotifications = async () => {
+      lastUserNotifSyncAt = Date.now();
+      try {
+        const token = guestUser?.uid ? await getGuestToken().catch(() => null) : null;
+        const headers: Record<string, string> = {
+          'X-Feedback-Client-Id': getOrCreateFeedbackClientId(),
+        };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+        const res = await fetch('/api/user/notifications', {
+          credentials: 'include',
+          headers,
+          cache: 'no-store',
+        });
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as UserNotificationsResponse;
+        if (active && Array.isArray(data.notifications)) {
+          setUserNotificationsState(data);
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    };
+
+    void syncUserNotifications();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastUserNotifSyncAt >= 15000) {
+        void syncUserNotifications();
+      }
+    };
+    const onCustomRefresh = () => {
+      void syncUserNotifications();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('dankiv:refresh-notifications', onCustomRefresh);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncUserNotifications();
+      }
+    }, 25000);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('dankiv:refresh-notifications', onCustomRefresh);
+      window.clearInterval(interval);
+    };
+  }, [isAdmin, guestUser?.uid, guestUser?.firebaseUid, getGuestToken]);
 
   useEffect(() => {
     if (!guestUser?.uid) return;

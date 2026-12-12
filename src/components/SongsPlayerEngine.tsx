@@ -16,7 +16,7 @@ import {
   getLoadedSoundCloudWidgetApi,
   getSoundCloudPlayerSrc,
   loadSoundCloudWidgetApi,
-  unwrapSoundCloudTrackUrl,
+  preloadSoundCloudWidgetApi,
   type SCWidgetInstance,
   type SCWidgetNamespace,
 } from '../utils/soundcloudWidget.ts';
@@ -89,13 +89,8 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
   const loopVerifyTimerRef = useRef<number | null>(null);
   const loopPlayTimerRef = useRef<number | null>(null);
   const pauseDeferTimerRef = useRef<number | null>(null);
-  const loadCallbackRetryTimerRef = useRef<number | null>(null);
-  const switchingClearTimerRef = useRef<number | null>(null);
-  const playRetryTimersRef = useRef<number[]>([]);
   const loadedEmbedUrlRef = useRef<string>('');
-  const autoReloadAttemptedUrlRef = useRef<string>('');
   const syncHandledRef = useRef<{ url: string; ts: number } | null>(null);
-  const lastFinishRef = useRef<{ key: string; ts: number } | null>(null);
 
   const activeSongRef = useRef(activeSong);
   const isPlayingRef = useRef(isPlaying);
@@ -121,16 +116,13 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
   onPauseRef.current = onPause;
   onStopRef.current = onStop;
 
+  useEffect(() => {
+    preloadSoundCloudWidgetApi();
+  }, []);
+
   const activeIndex = useMemo(() => {
     if (!activeSong) return -1;
-    const byRef = playlist.indexOf(activeSong);
-    if (byRef >= 0) return byRef;
-    const byId = playlist.findIndex((s) => s.id === activeSong.id);
-    if (byId >= 0) return byId;
-    if (activeSong.soundcloudUrl) {
-      return playlist.findIndex((s) => s.soundcloudUrl === activeSong.soundcloudUrl);
-    }
-    return -1;
+    return playlist.findIndex((s) => s.id === activeSong.id);
   }, [activeSong, playlist]);
 
   const activeIndexRef = useRef(activeIndex);
@@ -173,19 +165,6 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
 
   const iframeSrc = initialIframeSrcRef.current;
 
-  const clearPlayRetryTimers = useCallback(() => {
-    if (loadCallbackRetryTimerRef.current !== null) {
-      window.clearTimeout(loadCallbackRetryTimerRef.current);
-      loadCallbackRetryTimerRef.current = null;
-    }
-    if (playRetryTimersRef.current.length > 0) {
-      for (const id of playRetryTimersRef.current) {
-        window.clearTimeout(id);
-      }
-      playRetryTimersRef.current = [];
-    }
-  }, []);
-
   const clearTimers = useCallback(() => {
     if (playCheckTimerRef.current !== null) {
       window.clearTimeout(playCheckTimerRef.current);
@@ -207,12 +186,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       window.clearTimeout(pauseDeferTimerRef.current);
       pauseDeferTimerRef.current = null;
     }
-    if (switchingClearTimerRef.current !== null) {
-      window.clearTimeout(switchingClearTimerRef.current);
-      switchingClearTimerRef.current = null;
-    }
-    clearPlayRetryTimers();
-  }, [clearPlayRetryTimers]);
+  }, []);
 
   const scheduleAutoplayVerification = useCallback(
     (widget: SCWidgetInstance, delayMs = AUTOPLAY_VERIFY_MS) => {
@@ -221,75 +195,27 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       }
       playCheckTimerRef.current = window.setTimeout(() => {
         playCheckTimerRef.current = null;
-        if (!isPlayingRef.current || widgetRef.current !== widget || confirmedPlayingRef.current) return;
-        const triggerFallbackOrReload = () => {
-          if (!isPlayingRef.current || widgetRef.current !== widget || confirmedPlayingRef.current) return;
-          switchingTrackRef.current = false;
-          const activeUrl = targetEmbedUrlRef.current || loadedEmbedUrlRef.current;
-          if (activeUrl && autoReloadAttemptedUrlRef.current !== activeUrl) {
-            autoReloadAttemptedUrlRef.current = activeUrl;
-            setReloadNonce((n) => n + 1);
-            return;
-          }
-          setNeedsManualPlay(true);
-        };
+        if (!isPlayingRef.current || widgetRef.current !== widget) return;
         try {
           widget.isPaused((stillPaused) => {
-            if (stillPaused && isPlayingRef.current && widgetRef.current === widget && !confirmedPlayingRef.current) {
-              triggerFallbackOrReload();
+            if (stillPaused && isPlayingRef.current && widgetRef.current === widget) {
+              switchingTrackRef.current = false;
+              setNeedsManualPlay(true);
             }
           });
         } catch {
-          triggerFallbackOrReload();
+          if (isPlayingRef.current) {
+            switchingTrackRef.current = false;
+            setNeedsManualPlay(true);
+          }
         }
       }, delayMs);
     },
     []
   );
 
-  const scheduleProgressivePlayRetries = useCallback(
-    (widget: SCWidgetInstance, expectedUrl: string) => {
-      clearPlayRetryTimers();
-      for (const delay of [250, 700, 1350, 2200]) {
-        const timerId = window.setTimeout(() => {
-          if (
-            widgetRef.current !== widget ||
-            !isPlayingRef.current ||
-            loadedEmbedUrlRef.current !== expectedUrl ||
-            confirmedPlayingRef.current
-          ) {
-            return;
-          }
-          try {
-            widget.isPaused((paused) => {
-              if (
-                paused &&
-                widgetRef.current === widget &&
-                isPlayingRef.current &&
-                loadedEmbedUrlRef.current === expectedUrl &&
-                !confirmedPlayingRef.current
-              ) {
-                widget.setVolume(90);
-                widget.play();
-              }
-            });
-          } catch {
-            // Ignore transient retry errors
-          }
-        }, delay);
-        playRetryTimersRef.current.push(timerId);
-      }
-    },
-    [clearPlayRetryTimers]
-  );
-
   const loadAndPlayTrack = useCallback(
     (widget: SCWidgetInstance, nextUrl: string, shouldAutoPlay: boolean) => {
-      clearPlayRetryTimers();
-      if (switchingClearTimerRef.current !== null) {
-        window.clearTimeout(switchingClearTimerRef.current);
-        switchingClearTimerRef.current = null;
-      }
       switchingTrackRef.current = true;
       loopRestartingRef.current = false;
       hasPlayedOnceRef.current = false;
@@ -297,35 +223,24 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       lastPositionMsRef.current = 0;
       loadedEmbedUrlRef.current = nextUrl;
       setConfirmedPlaying(false);
-      confirmedPlayingRef.current = false;
       setLoadError(null);
       setNeedsManualPlay(false);
 
-      switchingClearTimerRef.current = window.setTimeout(() => {
-        switchingClearTimerRef.current = null;
-        if (widgetRef.current === widget) {
-          switchingTrackRef.current = false;
-        }
-      }, 4500);
-
-      if (shouldAutoPlay && isPlayingRef.current) {
-        scheduleAutoplayVerification(widget, AUTOPLAY_VERIFY_MS);
-      }
-
-      const resolvedLoadUrl = unwrapSoundCloudTrackUrl(nextUrl) || nextUrl;
-
       try {
-        widget.load(resolvedLoadUrl, {
+        widget.load(nextUrl, {
           ...WIDGET_LOAD_OPTIONS,
           auto_play: shouldAutoPlay,
           callback: () => {
             if (widgetRef.current !== widget) return;
+            window.setTimeout(() => {
+              if (widgetRef.current === widget) {
+                switchingTrackRef.current = false;
+              }
+            }, 350);
             try {
               widget.setVolume(90);
-              if (isPlayingRef.current && loadedEmbedUrlRef.current === nextUrl) {
+              if (isPlayingRef.current && targetEmbedUrlRef.current === nextUrl) {
                 widget.play();
-                scheduleAutoplayVerification(widget, AUTOPLAY_VERIFY_MS);
-                scheduleProgressivePlayRetries(widget, nextUrl);
               } else if (!isPlayingRef.current) {
                 widget.pause();
               }
@@ -341,7 +256,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         }
       }
     },
-    [clearPlayRetryTimers, scheduleAutoplayVerification, scheduleProgressivePlayRetries]
+    []
   );
 
   useEffect(() => {
@@ -357,32 +272,18 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       playUrl: (embedUrl: string) => {
         if (!embedUrl) return false;
         clearTimers();
-        autoReloadAttemptedUrlRef.current = '';
         setLoadError(null);
         setNeedsManualPlay(false);
         const w = widgetRef.current;
         if (!w || !widgetReadyRef.current) {
           return false;
         }
-        isPlayingRef.current = true;
-        targetEmbedUrlRef.current = embedUrl;
         syncHandledRef.current = { url: embedUrl, ts: Date.now() };
         try {
           if (loadedEmbedUrlRef.current === embedUrl) {
             switchingTrackRef.current = false;
-            const dur = durationMsRef.current;
-            const pos = lastPositionMsRef.current;
-            if (dur > 2500 && pos >= dur - 2000) {
-              try {
-                w.seekTo(0);
-              } catch {
-                // Ignore seek error
-              }
-              lastPositionMsRef.current = 0;
-            }
             w.setVolume(90);
             w.play();
-            scheduleProgressivePlayRetries(w, embedUrl);
           } else {
             loadAndPlayTrack(w, embedUrl, true);
           }
@@ -409,7 +310,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         return false;
       },
     });
-  }, [clearTimers, loadAndPlayTrack, scheduleAutoplayVerification, scheduleProgressivePlayRetries]);
+  }, [clearTimers, loadAndPlayTrack, scheduleAutoplayVerification]);
 
   // Bind persistent SoundCloud Widget once per iframe lifecycle (reloadNonce)
   useEffect(() => {
@@ -477,7 +378,6 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       try {
         if (loadedEmbedUrlRef.current === desiredUrl) {
           targetWidget.play();
-          scheduleProgressivePlayRetries(targetWidget, desiredUrl);
         } else {
           loadAndPlayTrack(targetWidget, desiredUrl, true);
         }
@@ -644,15 +544,12 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         if (cancelled) return;
         if (!loopRestartingRef.current) {
           clearTimers();
-        } else {
-          clearPlayRetryTimers();
         }
         clearProbeTimers();
         widgetReadyRef.current = true;
         if (!loopRestartingRef.current) {
           switchingTrackRef.current = false;
         }
-        autoReloadAttemptedUrlRef.current = '';
         hasPlayedOnceRef.current = true;
         confirmedPlayingRef.current = true;
         setConfirmedPlaying(true);
@@ -706,53 +603,6 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         }
       });
 
-      const advanceOrPauseOnFinish = () => {
-        if (cancelled) return;
-        if (isLoopingRef.current && widget) {
-          restartLoopedTrack(widget);
-          return;
-        }
-        const currentSongId = activeSongRef.current?.id || '';
-        const currentUrl = targetEmbedUrlRef.current || loadedEmbedUrlRef.current;
-        const finishKey = `${currentSongId}:${currentUrl}`;
-        const now = Date.now();
-        if (
-          lastFinishRef.current &&
-          lastFinishRef.current.key === finishKey &&
-          now - lastFinishRef.current.ts < 1500
-        ) {
-          return;
-        }
-        lastFinishRef.current = { key: finishKey, ts: now };
-
-        clearTimers();
-        switchingTrackRef.current = false;
-        loopRestartingRef.current = false;
-        confirmedPlayingRef.current = false;
-        setConfirmedPlaying(false);
-
-        const currentPlaylist = playlistRef.current;
-        let currentIdx = activeIndexRef.current;
-        if (currentIdx < 0 && activeSongRef.current) {
-          const song = activeSongRef.current;
-          currentIdx = currentPlaylist.indexOf(song);
-          if (currentIdx < 0) {
-            currentIdx = currentPlaylist.findIndex((s) => s.id === song.id);
-          }
-          if (currentIdx < 0 && song.soundcloudUrl) {
-            currentIdx = currentPlaylist.findIndex((s) => s.soundcloudUrl === song.soundcloudUrl);
-          }
-        }
-        if (currentPlaylist.length > 1) {
-          const safeIdx = currentIdx >= 0 ? currentIdx : 0;
-          const nextIdx = (safeIdx + 1) % currentPlaylist.length;
-          const nextSong = currentPlaylist[nextIdx];
-          onPlaySongRef.current(nextSong, currentPlaylist);
-        } else {
-          onPauseRef.current();
-        }
-      };
-
       widget.bind(WidgetFactory.Events.PAUSE, () => {
         if (
           cancelled ||
@@ -764,9 +614,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         }
 
         const commitPause = () => {
-          if (cancelled || unmountingRef.current || loopRestartingRef.current || switchingTrackRef.current) {
-            return;
-          }
+          if (cancelled || unmountingRef.current || loopRestartingRef.current) return;
           confirmedPlayingRef.current = false;
           setConfirmedPlaying(false);
           notifyAudioPlaybackStopped('songs_player');
@@ -775,60 +623,37 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
           }
         };
 
-        if (isPlayingRef.current && widget) {
+        if (isLoopingRef.current && isPlayingRef.current && widget) {
           const checkEofAndDeferPause = (dur: number, pos: number) => {
-            if (cancelled || unmountingRef.current || loopRestartingRef.current || switchingTrackRef.current) {
-              return;
-            }
+            if (cancelled || unmountingRef.current || loopRestartingRef.current) return;
             const effectivePos = Number.isFinite(pos) ? pos : lastPositionMsRef.current;
-            const nearEof = dur > 2500 && Number.isFinite(effectivePos) && effectivePos >= dur - 2500;
-            if (isLoopingRef.current && nearEof) {
+            if (dur > 3000 && Number.isFinite(effectivePos) && effectivePos >= dur - 2200) {
               if (widget) restartLoopedTrack(widget);
               return;
             }
             if (pauseDeferTimerRef.current !== null) {
               window.clearTimeout(pauseDeferTimerRef.current);
             }
-            // SoundCloud often emits PAUSE right before FINISH; defer so FINISH cancels pause cleanly
+            // Give FINISH event a brief window if SoundCloud emits PAUSE right before FINISH
             pauseDeferTimerRef.current = window.setTimeout(() => {
               pauseDeferTimerRef.current = null;
               if (
                 cancelled ||
                 unmountingRef.current ||
                 loopRestartingRef.current ||
-                switchingTrackRef.current ||
                 !isPlayingRef.current
               ) {
                 return;
               }
-              if (nearEof && effectivePos >= dur - 2500) {
-                try {
-                  widget?.isPaused((paused) => {
-                    if (
-                      paused &&
-                      !cancelled &&
-                      !unmountingRef.current &&
-                      !switchingTrackRef.current &&
-                      isPlayingRef.current
-                    ) {
-                      advanceOrPauseOnFinish();
-                    }
-                  });
-                  return;
-                } catch {
-                  advanceOrPauseOnFinish();
-                  return;
-                }
-              }
               commitPause();
-            }, nearEof ? 350 : 180);
+            }, 250);
           };
 
           try {
             widget.getPosition((pos) => {
               if (cancelled || unmountingRef.current || loopRestartingRef.current) return;
               const cachedDur = durationMsRef.current;
-              if (cachedDur > 2500) {
+              if (cachedDur > 3000) {
                 checkEofAndDeferPause(cachedDur, pos);
                 return;
               }
@@ -851,7 +676,25 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         commitPause();
       });
 
-      widget.bind(WidgetFactory.Events.FINISH, advanceOrPauseOnFinish);
+      widget.bind(WidgetFactory.Events.FINISH, () => {
+        if (cancelled) return;
+        if (isLoopingRef.current && widget) {
+          restartLoopedTrack(widget);
+          return;
+        }
+        clearTimers();
+        switchingTrackRef.current = false;
+        loopRestartingRef.current = false;
+        setConfirmedPlaying(false);
+        const currentIdx = activeIndexRef.current;
+        const currentPlaylist = playlistRef.current;
+        if (currentIdx >= 0 && currentIdx + 1 < currentPlaylist.length) {
+          const nextSong = currentPlaylist[currentIdx + 1];
+          onPlaySongRef.current(nextSong, currentPlaylist);
+        } else {
+          onPauseRef.current();
+        }
+      });
 
       widget.bind(WidgetFactory.Events.ERROR, () => {
         if (cancelled) return;
@@ -901,7 +744,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       widgetRef.current = null;
       notifyAudioPlaybackStopped('songs_player');
     };
-    }, [clearPlayRetryTimers, clearTimers, iframeSrc, loadAndPlayTrack, reloadNonce, scheduleAutoplayVerification, scheduleProgressivePlayRetries]);
+  }, [clearTimers, iframeSrc, loadAndPlayTrack, reloadNonce, scheduleAutoplayVerification]);
 
   // Synchronize non-click state changes (e.g. FINISH auto-advance, MediaSession, audio bus pause)
   useEffect(() => {
@@ -909,7 +752,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
     const w = widgetRef.current;
 
     const handled = syncHandledRef.current;
-    if (handled && handled.url === targetEmbedUrl && Date.now() - handled.ts < 1500 && isPlaying) {
+    if (handled && handled.url === targetEmbedUrl && Date.now() - handled.ts < 450 && isPlaying) {
       syncHandledRef.current = null;
       return;
     }
@@ -934,7 +777,6 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
           switchingTrackRef.current = false;
           w.setVolume(90);
           w.play();
-          scheduleProgressivePlayRetries(w, targetEmbedUrl);
         } else {
           loadAndPlayTrack(w, targetEmbedUrl, true);
         }
@@ -951,7 +793,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         setNeedsManualPlay(true);
       }
     }
-  }, [activeSong?.id, clearTimers, isPlaying, loadAndPlayTrack, scheduleAutoplayVerification, scheduleProgressivePlayRetries, targetEmbedUrl]);
+  }, [activeSong?.id, clearTimers, isPlaying, loadAndPlayTrack, scheduleAutoplayVerification, targetEmbedUrl]);
 
   // Media Session API for mobile lockscreen, tablets, laptops & PWA
   useEffect(() => {
@@ -1086,7 +928,6 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
   };
 
   const showFloatingBar = Boolean(activeSong) && (!hideFloatingBar || widgetVisible);
-  const showFullFloatingControls = Boolean(activeSong) && !hideFloatingBar;
 
   return (
     <aside
@@ -1094,31 +935,12 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       aria-label={activeSong ? `Аудіоплеєр: ${activeSong.title}` : undefined}
       className={
         activeSong && showFloatingBar
-          ? hideFloatingBar && widgetVisible
-            ? 'fixed top-14 left-3 sm:left-6 z-45 w-[320px] max-w-[calc(100vw-1.5rem)] rounded-2xl bg-night-panel/95 border border-white/10 shadow-2xl overflow-hidden transition-all duration-200'
-            : 'fixed bottom-[70px] sm:bottom-[76px] right-3 sm:right-6 z-45 w-[344px] max-w-[calc(100vw-1.5rem)] bg-transparent overflow-hidden transition-all duration-200'
-          : 'fixed bottom-0 right-0 w-[1px] h-[1px] overflow-hidden opacity-100 pointer-events-none z-0'
+          ? 'fixed bottom-[70px] sm:bottom-[76px] right-3 sm:right-6 z-45 w-[344px] max-w-[calc(100vw-1.5rem)] bg-transparent overflow-hidden transition-all duration-200'
+          : 'fixed bottom-0 right-0 w-[1px] h-[1px] overflow-hidden opacity-[0.01] pointer-events-none z-0'
       }
     >
-      {hideFloatingBar && widgetVisible && activeSong && (
-        <div className="relative z-20 flex items-center justify-between gap-2 px-3 pt-2 pb-1">
-          <p className="text-[11px] text-parchment/80 truncate">
-            {loadError || 'Натисніть ▶ нижче для запуску'}
-          </p>
-          <button
-            type="button"
-            onClick={handleClosePlayer}
-            aria-label="Закрити"
-            title="Закрити"
-            className="w-6 h-6 bg-transparent text-parchment/75 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Compact Header Controls Bar (rendered only when not superseded by headphones mini-player) */}
-      {showFullFloatingControls && activeSong && (
+      {/* Compact Header Controls Bar (rendered only when a track is selected and not superseded by header mini-player) */}
+      {showFloatingBar && activeSong && (
         <div className="relative z-20 flex items-center gap-2 px-2 py-1 bg-transparent">
           <div className="relative w-9 h-9 rounded-xl bg-white/10 overflow-hidden flex items-center justify-center shrink-0">
             {activeSong.artworkUrl ? (
@@ -1155,7 +977,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
                 title="Попередня"
                 className="w-7 h-7 bg-transparent text-parchment/75 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
               >
-                <SkipBack className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                <SkipBack className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -1172,9 +994,9 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
               }`}
             >
               {isPlaying && !needsManualPlay ? (
-                <Pause className="w-[18px] h-[18px] fill-current" strokeWidth={1.9} />
+                <Pause className="w-3.5 h-3.5 fill-current" />
               ) : (
-                <Play className="w-[18px] h-[18px] fill-current" strokeWidth={1.9} />
+                <Play className="w-3.5 h-3.5 fill-current" />
               )}
             </button>
 
@@ -1186,7 +1008,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
                 title="Наступна"
                 className="w-7 h-7 bg-transparent text-parchment/75 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
               >
-                <SkipForward className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                <SkipForward className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -1209,8 +1031,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
                 }`}
               >
                 <Heart
-                  className={`w-[18px] h-[18px] ${activeSong.likedByMe ? 'fill-current' : ''}`}
-                  strokeWidth={1.9}
+                  className={`w-3.5 h-3.5 ${activeSong.likedByMe ? 'fill-current' : ''}`}
                 />
               </button>
             )}
@@ -1232,9 +1053,9 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
                 }`}
               >
                 {isLooping ? (
-                  <Repeat1 className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                  <Repeat1 className="w-3.5 h-3.5" />
                 ) : (
-                  <Repeat className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                  <Repeat className="w-3.5 h-3.5" />
                 )}
               </button>
             )}
@@ -1246,7 +1067,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
               title="Закрити"
               className="w-7 h-7 bg-transparent text-parchment/75 hover:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
             >
-              <X className="w-[18px] h-[18px]" strokeWidth={1.9} />
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -1258,7 +1079,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
           widgetVisible
             ? 'relative z-20 px-2.5 pb-2.5 pt-0.5 bg-night-panel/95'
             : activeSong
-              ? 'relative z-10 h-[1px] overflow-hidden opacity-100 pointer-events-none'
+              ? 'relative z-10 h-[1px] overflow-hidden opacity-[0.01] pointer-events-none'
               : 'w-[300px] h-[116px]'
         }
       >

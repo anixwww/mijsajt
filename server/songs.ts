@@ -22,36 +22,23 @@ import type {
 } from './seedData.ts';
 import {
   checkRateLimit,
-  clearFlushedPendingFirestoreSync,
-  consumePendingCloudSyncSlices,
-  enqueuePendingFirestoreSync,
   ensureDatabase,
   getCatalogRevision,
   getClientIpHash,
-  recordDeletedEntityId,
   saveDatabase,
+  triggerImmediateGcsBackup,
   verifySameOrigin,
-  type CloudSyncSlice,
 } from './db.ts';
-import { isPostgresActiveRuntime } from './postgresStore.ts';
 import {
   authenticateGuestRequest,
   ensureAllPublicStateHydrated,
-  extractBearerToken,
   getCachedAdminToken,
   tryAuthenticateOptionalGuest,
 } from './auth.ts';
 import {
   buildCollectionTrackLikeKey,
-  deleteSongSubmissionInFirestore,
-  getServerFirestoreAccessToken,
-  hydrateAdminSongSubmissionsFromFirestore,
-  hydrateUserSongSubmissionsFromFirestore,
-  isFirestorePersistenceActive,
-  syncDatabaseToFirestoreDetailed,
   syncGuestLikesToFirestore,
   syncSingleSongLikesToFirestore,
-  syncSongSubmissionToFirestore,
 } from './firestoreSync.ts';
 
 export { buildCollectionTrackLikeKey };
@@ -78,81 +65,13 @@ export const MAX_LIKES_PER_SONG = 20_000;
 
 let songsResponseVersion = 1;
 
-interface CachedSerializedSongsEntry {
-  etag: string;
-  dbRef: SiteDatabase;
-  songsRef: unknown;
-  songsLen: number;
-  collectionsRef: unknown;
-  collectionsLen: number;
-  songLikesRef: unknown;
-  json: string;
-}
-
-let cachedPublicCollectionsResponse: CachedSerializedSongsEntry | null = null;
-const cachedPublicSongsListResponses = new Map<string, CachedSerializedSongsEntry>();
-
-export function clearPublicSongsSerializedCache(): void {
-  cachedPublicCollectionsResponse = null;
-  cachedPublicSongsListResponses.clear();
-}
-
 export function bumpSongsResponseVersion(): number {
   songsResponseVersion += 1;
-  clearPublicSongsSerializedCache();
   return songsResponseVersion;
 }
 
 export function resetSongsResponseCache(): void {
   songsResponseVersion += 1;
-  clearPublicSongsSerializedCache();
-}
-
-async function persistSongsMutationToFirestore(
-  req: Request,
-  res: Response,
-  db: SiteDatabase,
-  targetSlices: CloudSyncSlice[],
-  requiredGroups: string[]
-): Promise<{ ok: boolean; error?: string }> {
-  res.locals.skipAutoCloudSync = true;
-  consumePendingCloudSyncSlices();
-  if (!isFirestorePersistenceActive() || isPostgresActiveRuntime()) {
-    return { ok: true };
-  }
-  const token =
-    (await getServerFirestoreAccessToken().catch(() => '')) ||
-    getCachedAdminToken()?.token ||
-    extractBearerToken(req) ||
-    '';
-  const adminUid =
-    (typeof res.locals.adminUid === 'string' && res.locals.adminUid) ||
-    getCachedAdminToken()?.uid ||
-    '';
-  if (!token) {
-    return { ok: false, error: 'Не вдалося авторизувати запис у Firestore.' };
-  }
-  try {
-    const syncRes = await syncDatabaseToFirestoreDetailed(db, token, adminUid, targetSlices, {
-      forceRefreshCollections: true,
-    });
-    const failedRequired =
-      !syncRes.ok &&
-      (syncRes.failedGroups.length === 0 ||
-        syncRes.failedGroups.some((fg) =>
-          requiredGroups.some((g) => fg === g || fg.startsWith(`${g}(`))
-        ));
-    if (failedRequired) {
-      return { ok: false, error: syncRes.error || 'Помилка збереження у Firestore.' };
-    }
-    clearFlushedPendingFirestoreSync(db, { slices: targetSlices });
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Помилка збереження у Firestore.',
-    };
-  }
 }
 
 function stripControlChars(value: string): string {
@@ -779,21 +698,6 @@ export function registerSongsRoutes(app: express.Express): void {
     }
 
     const fbUid = auth.firebaseClaims?.uid || auth.account.googleUid || '';
-    if (!isPostgresActiveRuntime() && auth.firebaseIdToken) {
-      const hydrated = await hydrateUserSongSubmissionsFromFirestore(
-        db,
-        fbUid,
-        auth.firebaseIdToken
-      ).catch(() => false);
-      if (hydrated) {
-        saveDatabase(db, {
-          bumpCatalogRevision: false,
-          flushDelayMs: 3500,
-          slices: ['songs'],
-        });
-      }
-    }
-
     const items = (db.songSubmissions || [])
       .filter((sub) => sub && isSongSubmissionOwnedBy(sub, fbUid, auth.account.uid))
       .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
@@ -1041,37 +945,10 @@ export function registerSongsRoutes(app: express.Express): void {
     }
 
     db.songSubmissions = [...created, ...db.songSubmissions];
-    const shouldQueuePending = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
-    if (shouldQueuePending) {
-      enqueuePendingFirestoreSync(
-        db,
-        { songSubmissionIds: created.map((s) => s.id) },
-        { persistMeta: false }
-      );
-    }
     saveDatabase(db, {
-      slices: shouldQueuePending ? ['songs', 'meta'] : ['songs'],
+      slices: ['songs'],
       bumpCatalogRevision: false,
     });
-
-    if (shouldQueuePending) {
-      const cachedAdmin = getCachedAdminToken();
-      const userFbToken = auth.firebaseClaims?.uid ? auth.firebaseIdToken || '' : '';
-      const syncToken = userFbToken || cachedAdmin?.token || '';
-      const useAdminMode = !userFbToken && Boolean(cachedAdmin?.token);
-      if (syncToken) {
-        const syncedIds: string[] = [];
-        for (const sub of created) {
-          const ok = await syncSongSubmissionToFirestore(sub, syncToken, {
-            isAdmin: useAdminMode,
-          }).catch(() => false);
-          if (ok) syncedIds.push(sub.id);
-        }
-        if (syncedIds.length > 0) {
-          clearFlushedPendingFirestoreSync(db, { songSubmissionIds: syncedIds });
-        }
-      }
-    }
 
     res.status(201).json({
       added: created.length,
@@ -1099,51 +976,24 @@ export function registerSongsRoutes(app: express.Express): void {
     }
 
     const fbUid = auth.firebaseClaims?.uid || auth.account.googleUid || '';
-    const toRemove = (db.songSubmissions || []).filter(
+    const before = (db.songSubmissions || []).length;
+    db.songSubmissions = (db.songSubmissions || []).filter(
       (sub) =>
-        sub &&
-        sub.status === 'rejected' &&
-        isSongSubmissionOwnedBy(sub, fbUid, auth.account.uid)
+        !(
+          sub &&
+          sub.status === 'rejected' &&
+          isSongSubmissionOwnedBy(sub, fbUid, auth.account.uid)
+        )
     );
-    const removedIds = toRemove.map((s) => s.id);
-    if (removedIds.length > 0) {
-      const removeSet = new Set(removedIds);
-      db.songSubmissions = (db.songSubmissions || []).filter((sub) => sub && !removeSet.has(sub.id));
-      for (const subId of removedIds) {
-        recordDeletedEntityId(db, 'songSubmission', subId);
-      }
-      const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
-      if (shouldSyncCloud) {
-        enqueuePendingFirestoreSync(
-          db,
-          { deletedSongSubmissionIds: removedIds, slices: ['meta'] },
-          { persistMeta: false }
-        );
-      }
+    const deletedCount = before - db.songSubmissions.length;
+    if (deletedCount > 0) {
       saveDatabase(db, {
-        slices: ['songs', 'meta'],
+        slices: ['songs'],
         bumpCatalogRevision: false,
       });
-
-      if (shouldSyncCloud) {
-        const delToken =
-          (auth.firebaseClaims?.uid ? auth.firebaseIdToken || '' : '') ||
-          getCachedAdminToken()?.token ||
-          '';
-        if (delToken) {
-          const flushedDel: string[] = [];
-          for (const subId of removedIds) {
-            const ok = await deleteSongSubmissionInFirestore(subId, delToken).catch(() => false);
-            if (ok) flushedDel.push(subId);
-          }
-          if (flushedDel.length > 0) {
-            clearFlushedPendingFirestoreSync(db, { deletedSongSubmissionIds: flushedDel });
-          }
-        }
-      }
     }
 
-    res.json({ ok: true, deletedCount: removedIds.length });
+    res.json({ ok: true, deletedCount });
   });
 
   app.delete('/api/songs/submissions/:id', async (req: Request, res: Response) => {
@@ -1185,32 +1035,10 @@ export function registerSongsRoutes(app: express.Express): void {
     }
 
     db.songSubmissions.splice(idx, 1);
-    recordDeletedEntityId(db, 'songSubmission', subId);
-    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
-    if (shouldSyncCloud) {
-      enqueuePendingFirestoreSync(
-        db,
-        { deletedSongSubmissionIds: [subId], slices: ['meta'] },
-        { persistMeta: false }
-      );
-    }
     saveDatabase(db, {
-      slices: ['songs', 'meta'],
+      slices: ['songs'],
       bumpCatalogRevision: false,
     });
-
-    if (shouldSyncCloud) {
-      const delToken =
-        (auth.firebaseClaims?.uid ? auth.firebaseIdToken || '' : '') ||
-        getCachedAdminToken()?.token ||
-        '';
-      if (delToken) {
-        const ok = await deleteSongSubmissionInFirestore(subId, delToken).catch(() => false);
-        if (ok) {
-          clearFlushedPendingFirestoreSync(db, { deletedSongSubmissionIds: [subId] });
-        }
-      }
-    }
 
     res.json({ deletedId: subId });
   });
@@ -1244,39 +1072,9 @@ export function registerSongsRoutes(app: express.Express): void {
       return;
     }
 
-    if (
-      !viewerUid &&
-      cachedPublicCollectionsResponse &&
-      cachedPublicCollectionsResponse.etag === etag &&
-      cachedPublicCollectionsResponse.dbRef === db &&
-      cachedPublicCollectionsResponse.songsRef === db.songs &&
-      cachedPublicCollectionsResponse.songsLen === (db.songs?.length ?? 0) &&
-      cachedPublicCollectionsResponse.collectionsRef === db.songCollections &&
-      cachedPublicCollectionsResponse.collectionsLen === (db.songCollections?.length ?? 0) &&
-      cachedPublicCollectionsResponse.songLikesRef === db.songLikes
-    ) {
-      res.type('application/json').send(cachedPublicCollectionsResponse.json);
-      return;
-    }
-
     const payload: SongCollectionsListResponse = {
       collections: getAllEnrichedCollections(db, viewerUid),
     };
-    if (!viewerUid) {
-      const serialized = JSON.stringify(payload);
-      cachedPublicCollectionsResponse = {
-        etag,
-        dbRef: db,
-        songsRef: db.songs,
-        songsLen: db.songs?.length ?? 0,
-        collectionsRef: db.songCollections,
-        collectionsLen: db.songCollections?.length ?? 0,
-        songLikesRef: db.songLikes,
-        json: serialized,
-      };
-      res.type('application/json').send(serialized);
-      return;
-    }
     res.json(payload);
   });
 
@@ -1408,22 +1206,6 @@ export function registerSongsRoutes(app: express.Express): void {
       return;
     }
 
-    if (!viewerUid) {
-      const cached = cachedPublicSongsListResponses.get(etag);
-      if (
-        cached &&
-        cached.dbRef === db &&
-        cached.songsRef === db.songs &&
-        cached.songsLen === (db.songs?.length ?? 0) &&
-        cached.collectionsRef === db.songCollections &&
-        cached.collectionsLen === (db.songCollections?.length ?? 0) &&
-        cached.songLikesRef === db.songLikes
-      ) {
-        res.type('application/json').send(cached.json);
-        return;
-      }
-    }
-
     const rawSongs = Array.isArray(db.songs) ? db.songs : [];
     const enriched = rawSongs
       .filter((item): item is RawSong => Boolean(item && item.id && item.soundcloudUrl))
@@ -1449,24 +1231,6 @@ export function registerSongsRoutes(app: express.Express): void {
       totalCount,
       sort,
     };
-    if (!viewerUid) {
-      const serialized = JSON.stringify(payload);
-      if (cachedPublicSongsListResponses.size >= 16) {
-        cachedPublicSongsListResponses.clear();
-      }
-      cachedPublicSongsListResponses.set(etag, {
-        etag,
-        dbRef: db,
-        songsRef: db.songs,
-        songsLen: db.songs?.length ?? 0,
-        collectionsRef: db.songCollections,
-        collectionsLen: db.songCollections?.length ?? 0,
-        songLikesRef: db.songLikes,
-        json: serialized,
-      });
-      res.type('application/json').send(serialized);
-      return;
-    }
     res.json(payload);
   });
 
@@ -2257,23 +2021,18 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     }
 
     if (addedSongsRaw.length > 0) {
-      const prevSongs = [...db.songs];
-      const prevSongLikes = { ...db.songLikes };
-      const prevGuestAccounts = (db.guestAccounts || []).map((acc) =>
-        acc ? { ...acc, likedSongIds: acc.likedSongIds ? [...acc.likedSongIds] : undefined } : acc
-      );
       db.songs = [...addedSongsRaw, ...db.songs];
 
       // Migrate any pre-existing standalone collection-track likes onto the newly promoted catalog song IDs
       let migratedAccountLikes = false;
-      const migratedCtrkKeys: string[] = [];
+      const adminToken = getCachedAdminToken()?.token || '';
       for (const addedSong of addedSongsRaw) {
         const legacyCtrkKey = buildCollectionTrackLikeKey(addedSong.soundcloudUrl);
         const legacyUids = getCombinedLikeUidsForKeys(db, [legacyCtrkKey]);
         if (legacyUids.length > 0) {
           db.songLikes[addedSong.id] = legacyUids;
           delete db.songLikes[legacyCtrkKey];
-          migratedCtrkKeys.push(legacyCtrkKey);
+          void syncSingleSongLikesToFirestore(legacyCtrkKey, [], adminToken);
         }
         for (const acc of db.guestAccounts || []) {
           if (!acc || !Array.isArray(acc.likedSongIds)) continue;
@@ -2287,37 +2046,12 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
         }
       }
 
-      const targetSlices: CloudSyncSlice[] = migratedAccountLikes ? ['songs', 'community'] : ['songs'];
-      const fsRes = await persistSongsMutationToFirestore(req, res, db, targetSlices, [
-        'siteConfig',
-        'songs',
-      ]);
-      if (!fsRes.ok) {
-        db.songs = prevSongs;
-        db.songLikes = prevSongLikes;
-        db.guestAccounts = prevGuestAccounts;
-        res.status(503).json({ error: fsRes.error || 'Не вдалося зберегти пісні у Firestore.' });
-        return;
-      }
-
-      if (migratedCtrkKeys.length > 0) {
-        const likeSyncToken =
-          extractBearerToken(req) ||
-          getCachedAdminToken()?.token ||
-          (await getServerFirestoreAccessToken().catch(() => '')) ||
-          '';
-        if (likeSyncToken) {
-          for (const legacyCtrkKey of migratedCtrkKeys) {
-            await syncSingleSongLikesToFirestore(legacyCtrkKey, [], likeSyncToken).catch(() => false);
-          }
-        }
-      }
-
       bumpSongsResponseVersion();
       saveDatabase(db, {
         flushDelayMs: 0,
-        slices: targetSlices,
+        slices: migratedAccountLikes ? ['songs', 'community'] : ['songs'],
       });
+      void triggerImmediateGcsBackup('songs_updated');
       const firstSong = addedSongsRaw[0];
       const newsText =
         addedSongsRaw.length === 1
@@ -2341,7 +2075,6 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
             }
           : {}),
       });
-      consumePendingCloudSyncSlices();
     }
 
     const allEnriched = db.songs
@@ -2358,7 +2091,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     res.status(addedSongsRaw.length > 0 ? 201 : 200).json(payload);
   });
 
-  app.put('/api/author/songs/:id', async (req: Request, res: Response) => {
+  app.put('/api/author/songs/:id', (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -2397,30 +2130,22 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       return;
     }
 
-    const prevSong = db.songs[index];
     db.songs[index] = {
-      ...prevSong,
+      ...db.songs[index],
       title: nextTitle,
       artist: nextArtist,
     };
-    const fsRes = await persistSongsMutationToFirestore(req, res, db, ['songs'], ['songs']);
-    if (!fsRes.ok) {
-      db.songs[index] = prevSong;
-      res.status(503).json({ error: fsRes.error || 'Не вдалося оновити пісню у Firestore.' });
-      return;
-    }
-
     bumpSongsResponseVersion();
     saveDatabase(db, {
       flushDelayMs: 0,
       slices: ['songs'],
     });
-    consumePendingCloudSyncSlices();
+    void triggerImmediateGcsBackup('songs_updated');
 
     res.json({ song: enrichSongForViewer(db.songs[index], db) });
   });
 
-  app.delete('/api/author/songs/:id', async (req: Request, res: Response) => {
+  app.delete('/api/author/songs/:id', (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -2434,39 +2159,23 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
 
     const db = ensureDatabase();
     if (!Array.isArray(db.songs)) db.songs = [];
-    if (!db.songs.some((s) => s.id === songId)) {
+    const beforeLen = db.songs.length;
+    db.songs = db.songs.filter((s) => s.id !== songId);
+    if (db.songs.length === beforeLen) {
       res.status(404).json({ error: 'Пісню не знайдено.' });
       return;
     }
 
-    const prevSongs = [...db.songs];
-    const prevSongLikes = db.songLikes && typeof db.songLikes === 'object' ? { ...db.songLikes } : {};
-    const prevDeletedSongIds = [...(db.deletedSongIds || [])];
-
-    db.songs = db.songs.filter((s) => s.id !== songId);
     if (db.songLikes && typeof db.songLikes === 'object') {
       delete db.songLikes[songId];
-    }
-    recordDeletedEntityId(db, 'song', songId);
-
-    const fsRes = await persistSongsMutationToFirestore(req, res, db, ['songs', 'meta'], [
-      'siteConfig',
-      'songs',
-    ]);
-    if (!fsRes.ok) {
-      db.songs = prevSongs;
-      db.songLikes = prevSongLikes;
-      db.deletedSongIds = prevDeletedSongIds;
-      res.status(503).json({ error: fsRes.error || 'Не вдалося видалити пісню у Firestore.' });
-      return;
     }
 
     bumpSongsResponseVersion();
     saveDatabase(db, {
       flushDelayMs: 0,
-      slices: ['songs', 'meta'],
+      slices: ['songs'],
     });
-    consumePendingCloudSyncSlices();
+    void triggerImmediateGcsBackup('songs_updated');
 
     res.json({ deletedId: songId });
   });
@@ -2698,24 +2407,13 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       createdAt: nowIso,
     };
 
-    const prevCollections = [...db.songCollections];
     db.songCollections = [record, ...db.songCollections];
-
-    const fsRes = await persistSongsMutationToFirestore(req, res, db, ['songs'], [
-      'siteConfig',
-      'songCollections',
-    ]);
-    if (!fsRes.ok) {
-      db.songCollections = prevCollections;
-      res.status(503).json({ error: fsRes.error || 'Не вдалося зберегти підбірку у Firestore.' });
-      return;
-    }
-
     bumpSongsResponseVersion();
     saveDatabase(db, {
       flushDelayMs: 0,
       slices: ['songs'],
     });
+    void triggerImmediateGcsBackup('songs_updated');
 
     const formatTrackCountUk = (count: number): string => {
       const mod100 = count % 100;
@@ -2744,7 +2442,6 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
         ...(collectionArtwork ? { artworkUrl: collectionArtwork } : {}),
       },
     });
-    consumePendingCloudSyncSlices();
 
     res.status(201).json({
       collection: enrichSongCollectionForViewer(record, db),
@@ -2836,23 +2533,13 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       delete updated.title;
     }
 
-    const prevCollection = db.songCollections[index];
     db.songCollections[index] = updated;
-    const fsRes = await persistSongsMutationToFirestore(req, res, db, ['songs'], [
-      'songCollections',
-    ]);
-    if (!fsRes.ok) {
-      db.songCollections[index] = prevCollection;
-      res.status(503).json({ error: fsRes.error || 'Не вдалося оновити підбірку у Firestore.' });
-      return;
-    }
-
     bumpSongsResponseVersion();
     saveDatabase(db, {
       flushDelayMs: 0,
       slices: ['songs'],
     });
-    consumePendingCloudSyncSlices();
+    void triggerImmediateGcsBackup('songs_updated');
 
     res.json({
       collection: enrichSongCollectionForViewer(updated, db),
@@ -2860,7 +2547,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     });
   });
 
-  app.delete('/api/author/song-collections/:id', async (req: Request, res: Response) => {
+  app.delete('/api/author/song-collections/:id', (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -2874,33 +2561,19 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
 
     const db = ensureDatabase();
     if (!Array.isArray(db.songCollections)) db.songCollections = [];
-    if (!db.songCollections.some((c) => c.id === collectionId)) {
-      res.status(404).json({ error: 'Підбірку не знайдено.' });
-      return;
-    }
-
-    const prevCollections = [...db.songCollections];
-    const prevDeletedCollectionIds = [...(db.deletedSongCollectionIds || [])];
+    const beforeLen = db.songCollections.length;
     db.songCollections = db.songCollections.filter((c) => c.id !== collectionId);
-    recordDeletedEntityId(db, 'songCollection', collectionId);
-
-    const fsRes = await persistSongsMutationToFirestore(req, res, db, ['songs', 'meta'], [
-      'siteConfig',
-      'songCollections',
-    ]);
-    if (!fsRes.ok) {
-      db.songCollections = prevCollections;
-      db.deletedSongCollectionIds = prevDeletedCollectionIds;
-      res.status(503).json({ error: fsRes.error || 'Не вдалося видалити підбірку у Firestore.' });
+    if (db.songCollections.length === beforeLen) {
+      res.status(404).json({ error: 'Підбірку не знайдено.' });
       return;
     }
 
     bumpSongsResponseVersion();
     saveDatabase(db, {
       flushDelayMs: 0,
-      slices: ['songs', 'meta'],
+      slices: ['songs'],
     });
-    consumePendingCloudSyncSlices();
+    void triggerImmediateGcsBackup('songs_updated');
 
     res.json({
       deletedId: collectionId,
@@ -2908,21 +2581,8 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     });
   });
 
-  app.get('/api/author/song-submissions', async (req: Request, res: Response) => {
+  app.get('/api/author/song-submissions', (_req: Request, res: Response) => {
     const db = ensureDatabase();
-    const adminToken =
-      extractBearerToken(req) ||
-      getCachedAdminToken()?.token ||
-      (await getServerFirestoreAccessToken().catch(() => '')) ||
-      '';
-    if (!isPostgresActiveRuntime() && adminToken) {
-      const hydrated = await hydrateAdminSongSubmissionsFromFirestore(db, adminToken).catch(
-        () => false
-      );
-      if (hydrated) {
-        saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['songs'] });
-      }
-    }
     const submissions = [...(db.songSubmissions || [])]
       .filter((s): s is SongSubmissionRecord => Boolean(s && s.id))
       .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
@@ -2930,7 +2590,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     res.json({ submissions });
   });
 
-  app.post('/api/author/song-submissions/:id/approve', async (req: Request, res: Response) => {
+  app.post('/api/author/song-submissions/:id/approve', (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -2978,17 +2638,9 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       (s) => s?.id && s?.soundcloudUrl && canonicalizeSongDedupeKey(s.soundcloudUrl) === dedupeKey
     );
 
-    const prevSongs = [...db.songs];
-    const prevSubmissions = [...db.songSubmissions];
-    const prevSongLikes = { ...db.songLikes };
-    const prevGuestAccounts = (db.guestAccounts || []).map((acc) =>
-      acc ? { ...acc, likedSongIds: acc.likedSongIds ? [...acc.likedSongIds] : undefined } : acc
-    );
-
     const nowIso = new Date().toISOString();
     let migratedAccountLikes = false;
     let promotedNewSong = false;
-    let migratedCtrkKey = '';
 
     if (!targetSong) {
       const safeArtwork = sanitizeSongArtworkUrl(sub.artworkUrl);
@@ -3007,12 +2659,13 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
       db.songs = [targetSong, ...db.songs];
       promotedNewSong = true;
 
+      const adminToken = getCachedAdminToken()?.token || '';
       const legacyCtrkKey = buildCollectionTrackLikeKey(targetSong.soundcloudUrl);
       const legacyUids = getCombinedLikeUidsForKeys(db, [legacyCtrkKey]);
       if (legacyUids.length > 0) {
         db.songLikes[targetSong.id] = legacyUids;
         delete db.songLikes[legacyCtrkKey];
-        migratedCtrkKey = legacyCtrkKey;
+        void syncSingleSongLikesToFirestore(legacyCtrkKey, [], adminToken);
       }
       for (const acc of db.guestAccounts || []) {
         if (!acc || !Array.isArray(acc.likedSongIds)) continue;
@@ -3042,40 +2695,14 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     }
     db.songSubmissions[idx] = updatedSub;
 
-    const targetSlices: CloudSyncSlice[] = migratedAccountLikes ? ['songs', 'community'] : ['songs'];
-    const requiredGroups = promotedNewSong
-      ? ['siteConfig', 'songs', 'songSubmissions']
-      : ['songSubmissions'];
-    const fsRes = await persistSongsMutationToFirestore(req, res, db, targetSlices, requiredGroups);
-    if (!fsRes.ok) {
-      db.songs = prevSongs;
-      db.songSubmissions = prevSubmissions;
-      db.songLikes = prevSongLikes;
-      db.guestAccounts = prevGuestAccounts;
-      res.status(503).json({
-        error: fsRes.error || 'Не вдалося підтвердити схвалення пісні у Firestore.',
-      });
-      return;
-    }
-
-    if (migratedCtrkKey) {
-      const likeSyncToken =
-        extractBearerToken(req) ||
-        getCachedAdminToken()?.token ||
-        (await getServerFirestoreAccessToken().catch(() => '')) ||
-        '';
-      if (likeSyncToken) {
-        await syncSingleSongLikesToFirestore(migratedCtrkKey, [], likeSyncToken).catch(() => false);
-      }
-    }
-
     if (promotedNewSong) {
       bumpSongsResponseVersion();
     }
     saveDatabase(db, {
       flushDelayMs: 0,
-      slices: targetSlices,
+      slices: migratedAccountLikes ? ['songs', 'community'] : ['songs'],
     });
+    void triggerImmediateGcsBackup('songs_updated');
 
     if (promotedNewSong) {
       appendSystemNewsMessage(db, {
@@ -3093,7 +2720,6 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
         },
       });
     }
-    consumePendingCloudSyncSlices();
 
     res.json({
       submission: toPublicSongSubmission(updatedSub),
@@ -3101,7 +2727,7 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     });
   });
 
-  app.post('/api/author/song-submissions/:id/reject', async (req: Request, res: Response) => {
+  app.post('/api/author/song-submissions/:id/reject', (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -3146,33 +2772,19 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
     if (!cleanNote) {
       delete updatedSub.moderationNote;
     }
-    const prevSub = db.songSubmissions[idx];
     db.songSubmissions[idx] = updatedSub;
 
-    const fsRes = await persistSongsMutationToFirestore(req, res, db, ['songs'], [
-      'songSubmissions',
-    ]);
-    if (!fsRes.ok) {
-      db.songSubmissions[idx] = prevSub;
-      res.status(503).json({
-        error: fsRes.error || 'Не вдалося зберегти відхилення у Firestore.',
-      });
-      return;
-    }
-
     saveDatabase(db, {
-      flushDelayMs: 0,
       slices: ['songs'],
       bumpCatalogRevision: false,
     });
-    consumePendingCloudSyncSlices();
 
     res.json({
       submission: toPublicSongSubmission(updatedSub),
     });
   });
 
-  app.delete('/api/author/song-submissions/:id', async (req: Request, res: Response) => {
+  app.delete('/api/author/song-submissions/:id', (req: Request, res: Response) => {
     if (!verifySameOrigin(req)) {
       res.status(403).json({ error: 'Запит із стороннього джерела заблоковано.' });
       return;
@@ -3186,35 +2798,17 @@ export function registerAuthorSongsRoutes(app: express.Express): void {
 
     const db = ensureDatabase();
     if (!Array.isArray(db.songSubmissions)) db.songSubmissions = [];
-    if (!db.songSubmissions.some((s) => s && s.id === subId)) {
+    const before = db.songSubmissions.length;
+    db.songSubmissions = db.songSubmissions.filter((s) => s && s.id !== subId);
+    if (db.songSubmissions.length === before) {
       res.status(404).json({ error: 'Пропозицію пісні не знайдено.' });
       return;
     }
 
-    const prevSubmissions = [...db.songSubmissions];
-    const prevDeletedSubIds = [...(db.deletedSongSubmissionIds || [])];
-    db.songSubmissions = db.songSubmissions.filter((s) => s && s.id !== subId);
-    recordDeletedEntityId(db, 'songSubmission', subId);
-
-    const fsRes = await persistSongsMutationToFirestore(req, res, db, ['songs', 'meta'], [
-      'siteConfig',
-      'songSubmissions',
-    ]);
-    if (!fsRes.ok) {
-      db.songSubmissions = prevSubmissions;
-      db.deletedSongSubmissionIds = prevDeletedSubIds;
-      res.status(503).json({
-        error: fsRes.error || 'Не вдалося видалити пропозицію у Firestore.',
-      });
-      return;
-    }
-
     saveDatabase(db, {
-      flushDelayMs: 0,
-      slices: ['songs', 'meta'],
+      slices: ['songs'],
       bumpCatalogRevision: false,
     });
-    consumePendingCloudSyncSlices();
 
     res.json({ deletedId: subId });
   });

@@ -11,7 +11,6 @@ import {
   UPLOADS_DIR,
   bumpCatalogRevision,
   checkRateLimit,
-  clearFlushedPendingFirestoreSync,
   createEndpointRateLimiter,
   ensureDataDirectories,
   ensureDatabase,
@@ -23,6 +22,7 @@ import {
   shouldHydrateCatalogFromFirestore,
   verifySameOrigin,
 } from './db.ts';
+import { deleteMediaFileFromGcs, uploadMediaFileToGcs } from './gcsBackup.ts';
 import {
   anonymizeUserPaymentRecordsSqlite,
   getSqliteSecret,
@@ -42,7 +42,6 @@ import { getOrCreateUser } from '../src/db/users.ts';
 import {
   cloudSyncState,
   deleteGuestAccountFromFirestore,
-  hydrateAdditiveMissingStateFromFirestore,
   hydrateAdminSecretsFromFirestore,
   hydrateCommunityStateFromFirestore,
   hydrateGuestLikesFromFirestore,
@@ -324,28 +323,7 @@ export function recordVerifiedAdminToken(token: string, claims: VerifiedFirebase
     cachedAdminSession = { token, uid: claims.uid, expiresAtMs: expMs };
     if (!isPostgresActiveRuntime()) {
       try {
-        const db = ensureDatabase();
-        void syncPendingDonationsAndOrdersToFirestore(db, token)
-          .then((res) => {
-            if (res.flushedAny) {
-              clearFlushedPendingFirestoreSync(db, {
-                slices: res.flushedSlices,
-                donationIds: res.flushedDonationIds,
-                deletedDonationIds: res.flushedDeletedDonationIds,
-                songSubmissionIds: res.flushedSongSubmissionIds,
-                deletedSongSubmissionIds: res.flushedDeletedSongSubmissionIds,
-                poemSubmissionIds: res.flushedPoemSubmissionIds,
-                deletedPoemSubmissionIds: res.flushedDeletedPoemSubmissionIds,
-                proseSubmissionIds: res.flushedProseSubmissionIds,
-                deletedProseSubmissionIds: res.flushedDeletedProseSubmissionIds,
-                feedbackIds: res.flushedFeedbackIds,
-                deletedFeedbackIds: res.flushedDeletedFeedbackIds,
-                monobankDirty: res.flushedMonobank,
-                orderCodes: res.flushedOrderCodes,
-              });
-            }
-          })
-          .catch(() => {});
+        void syncPendingDonationsAndOrdersToFirestore(ensureDatabase(), token);
       } catch {
         // Non-fatal if DB is not initialized yet
       }
@@ -763,21 +741,6 @@ export async function ensureAllPublicStateHydrated(db: SiteDatabase): Promise<bo
   }
 
   if (!shouldHydrateCatalogFromFirestore(db)) {
-    if (!cloudSyncState.publicHydrated) {
-      const added = await hydrateAdditiveMissingStateFromFirestore(db);
-      const songLikesReconciled = added ? reconcileSongLikesFromAccounts(db) : false;
-      const weeklyRollover = ensureWeeklyWinnersUpToDate(db);
-      if (added || songLikesReconciled || weeklyRollover.changed) {
-        bumpCatalogRevision();
-        saveDatabase(db, {
-          bumpCatalogRevision: false,
-          flushDelayMs: 300,
-          slices: ['meta', 'poems', 'prose', 'songs', 'community'],
-        });
-        return true;
-      }
-      return false;
-    }
     markCatalogAuthoritativeFromSqlite();
     const weeklyRollover = ensureWeeklyWinnersUpToDate(db);
     if (weeklyRollover.changed) {
@@ -793,8 +756,7 @@ export async function ensureAllPublicStateHydrated(db: SiteDatabase): Promise<bo
   }
 
   const needPublic = !cloudSyncState.publicHydrated;
-  const needCommunity =
-    !cloudSyncState.communityHydrated || Date.now() - cloudSyncState.communityHydratedAtMs > 30_000;
+  const needCommunity = !cloudSyncState.communityHydrated;
   const needLikes = !cloudPoemLikesHydrated;
   if (!needPublic && !needCommunity && !needLikes) return false;
 
@@ -1775,9 +1737,6 @@ export function registerAuthRoutes(
       }
 
       const isAdmin = isVerifiedAdminClaims(claims);
-      if (isAdmin) {
-        recordVerifiedAdminToken(token, claims);
-      }
       const sessionToken = issueGuestSessionToken(account, 'google', 'google');
       setGuestSessionCookie(req, res, sessionToken);
       res.json({
@@ -2300,23 +2259,19 @@ export function registerAuthRoutes(
     if (isPostgresActiveRuntime()) {
       cloudSynced = await saveMediaAssetPostgres('uploads', filename, processedBuffer, 'image/jpeg').catch(() => false);
     } else {
+      cloudSynced = await uploadMediaFileToGcs('uploads', filename, processedBuffer, 'image/jpeg');
       try {
         const fsToken =
           authResult.firebaseIdToken ||
           (authResult.isAdmin ? getCachedAdminToken()?.token : undefined) ||
           undefined;
-        cloudSynced = await saveMediaAssetToFirestore(filename, 'image/jpeg', processedBuffer, fsToken, {
+        const fsSynced = await saveMediaAssetToFirestore(filename, 'image/jpeg', processedBuffer, fsToken, {
           ownerUid: authResult.firebaseClaims?.uid,
         });
+        cloudSynced = cloudSynced || fsSynced;
       } catch {
-        // Non-fatal Firestore media upload failure
+        // Ignore Firestore secondary upload failure if GCS succeeded
       }
-    }
-
-    if (!cloudSynced) {
-      await fs.promises.unlink(destPath).catch(() => {});
-      res.status(503).json({ error: 'Не вдалося зберегти аватар у Firebase.' });
-      return;
     }
 
     const nextUrl = `/uploads/${filename}`;
@@ -2804,6 +2759,8 @@ export function registerAuthRoutes(
       }
       if (isPostgresActiveRuntime()) {
         void deleteMediaAssetPostgres('uploads', safeName).catch(() => false);
+      } else {
+        void deleteMediaFileFromGcs('uploads', safeName).catch(() => false);
       }
     }
 

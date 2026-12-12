@@ -3,9 +3,7 @@ import {
   BarChart3,
   BookOpen,
   ChevronDown,
-  Cloud,
   Home,
-  LayoutDashboard,
   MessageSquare,
   Mic,
   Music,
@@ -24,7 +22,6 @@ import type {
   BlogPost,
   ContactMessageRecord,
   FeedbackRecord,
-  HomeMarqueeConfig,
   HomeRepeatersConfig,
   InterviewLinkItem,
   OrderRecord,
@@ -70,6 +67,8 @@ function clearClientActivityCaches(): void {
   );
 
   const uiStore = useUiStore.getState();
+  uiStore.clearAdminNotificationsState();
+  uiStore.clearUserNotificationsState();
   uiStore.setAdminDonationNotification(null);
   uiStore.setLatestGhostMessage(null);
 
@@ -188,15 +187,12 @@ interface AuthorStudioModalProps {
   onHomeActionInterviewsUpdated: (title: string) => void;
   homeRepeaters?: HomeRepeatersConfig;
   onHomeRepeatersUpdated?: (next: HomeRepeatersConfig) => void;
-  homeMarquee?: HomeMarqueeConfig;
-  onHomeMarqueeUpdated?: (next: HomeMarqueeConfig) => void;
   showVisitorCounter?: boolean;
   onShowVisitorCounterUpdated?: (show: boolean) => void;
   uniqueVisitors: number;
 }
 
 type StudioSection =
-  | 'overview'
   | 'works'
   | 'store'
   | 'songs'
@@ -209,7 +205,6 @@ type StudioSection =
   | 'users';
 
 const SECTION_TITLES: Record<StudioSection, string> = {
-  overview: 'Огляд',
   works: 'Тексти й публікація',
   store: 'Крамниця',
   songs: 'Пісні',
@@ -260,13 +255,11 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
   onHomeActionInterviewsUpdated,
   homeRepeaters,
   onHomeRepeatersUpdated,
-  homeMarquee,
-  onHomeMarqueeUpdated,
   showVisitorCounter,
   onShowVisitorCounterUpdated,
   uniqueVisitors,
 }: AuthorStudioModalProps) {
-  const [section, setSection] = useState<StudioSection>('overview');
+  const [section, setSection] = useState<StudioSection>('works');
   const [worksSubTab, setWorksSubTab] = useState<WorksSubTab>('list');
   const [requestedSubmissionKind, setRequestedSubmissionKind] = useState<'poems' | 'prose' | null>(null);
   const [creatingProduct, setCreatingProduct] = useState(false);
@@ -295,9 +288,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
   const [launchResetConfirmed, setLaunchResetConfirmed] = useState(false);
   const [launchResetting, setLaunchResetting] = useState(false);
   const [analyticsResetVersion, setAnalyticsResetVersion] = useState(0);
-  const [firestoreSyncing, setFirestoreSyncing] = useState(false);
-  const [pendingSyncCount, setPendingSyncCount] = useState(0);
-  const [firestoreQuotaBlocked, setFirestoreQuotaBlocked] = useState(false);
 
   const getAuthHeaders = useCallback(
     async (extra?: Record<string, string>): Promise<Record<string, string> | null> => {
@@ -313,26 +303,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
     },
     [getAdminToken]
   );
-
-  const loadFirestoreStatus = useCallback(async () => {
-    if (!isAdmin) return;
-    try {
-      const headers = await getAuthHeaders();
-      if (!headers) return;
-      const res = await fetch('/api/author/firestore/status', { headers });
-      if (!res.ok) return;
-      const statusData = (await res.json()) as {
-        pendingCount?: number;
-        quotaBlocked?: boolean;
-      };
-      if (typeof statusData.pendingCount === 'number') {
-        setPendingSyncCount(statusData.pendingCount);
-      }
-      setFirestoreQuotaBlocked(Boolean(statusData.quotaBlocked));
-    } catch {
-      // Non-fatal status check
-    }
-  }, [isAdmin, getAuthHeaders]);
 
   const loadAuthorData = useCallback(async () => {
     if (!isAdmin) return;
@@ -370,21 +340,24 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
       if (typeof data.uniqueVisitors === 'number') {
         setStudioVisitors(data.uniqueVisitors);
       }
-      if (data.homeMarquee && typeof data.homeMarquee === 'object') {
-        onHomeMarqueeUpdated?.(data.homeMarquee as HomeMarqueeConfig);
-      }
-      void loadFirestoreStatus();
     } catch {
       setFeedback('Не вдалося завантажити дані автора.');
     } finally {
       setLoading(false);
+      window.dispatchEvent(new CustomEvent('dankiv:refresh-notifications'));
     }
-  }, [isAdmin, getAuthHeaders, loadFirestoreStatus]);
+  }, [isAdmin, getAuthHeaders]);
 
   useEffect(() => {
     if (!isOpen || !isAdmin) return;
     loadAuthorData();
   }, [isOpen, isAdmin, loadAuthorData]);
+
+  useEffect(() => {
+    if (!isOpen && isAdmin) {
+      window.dispatchEvent(new CustomEvent('dankiv:refresh-notifications'));
+    }
+  }, [isOpen, isAdmin]);
 
   useEffect(() => {
     if (!isOpen || !isAdmin || !authorStudioTarget) return;
@@ -477,6 +450,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
           icon: PenTool,
           attentionCount: pendingSubmissionsCount > 0 ? pendingSubmissionsCount : undefined,
         },
+        { id: 'store', label: 'Крамниця', icon: BookOpen },
         {
           id: 'songs',
           label: 'Пісні',
@@ -484,14 +458,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
           attentionCount: pendingSongSubmissionsCount > 0 ? pendingSongSubmissionsCount : undefined,
         },
         { id: 'interviews', label: 'Розмови', icon: Mic },
-      ],
-    },
-    {
-      id: 'shop',
-      title: 'Крамниця',
-      items: [
-        { id: 'store', label: 'Товари', icon: BookOpen },
-        { id: 'orders', label: 'Замовлення', icon: Package },
       ],
     },
     {
@@ -504,6 +470,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
           icon: MessageSquare,
           attentionCount: unreadSiteFeedbackCount > 0 ? unreadSiteFeedbackCount : undefined,
         },
+        { id: 'orders', label: 'Замовлення', icon: Package },
         { id: 'users', label: 'Користувачі', icon: Users },
       ],
     },
@@ -572,6 +539,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
         Promise.resolve(onCatalogUpdated()),
         loadAuthorData(),
       ]);
+      window.dispatchEvent(new CustomEvent('dankiv:refresh-notifications'));
 
       const failedCols: string[] = Array.isArray(data?.firestore?.failedCollections)
         ? data.firestore.failedCollections
@@ -592,66 +560,13 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
     }
   };
 
-  const handleManualFirestoreSync = async () => {
-    if (firestoreSyncing) return;
-    setFirestoreSyncing(true);
-    try {
-      const headers = await getAuthHeaders();
-      if (!headers) return;
-      const res = await fetch('/api/author/firestore/sync', {
-        method: 'POST',
-        headers,
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        quotaBlocked?: boolean;
-        pulledSlices?: number;
-        pushedOk?: boolean;
-        flushedPending?: number;
-        pendingCount?: number;
-        error?: string | null;
-      };
-      if (typeof data.pendingCount === 'number') {
-        setPendingSyncCount(data.pendingCount);
-      }
-      setFirestoreQuotaBlocked(Boolean(data.quotaBlocked));
-      if (!res.ok) {
-        setFeedback(data.error || 'Не вдалося оновити кеш із Firestore.');
-        return;
-      }
-      if (data.quotaBlocked) {
-        setFeedback(
-          'Денну квоту Firestore вичерпано. Повторіть синхронізацію пізніше.'
-        );
-        return;
-      }
-      if ((data.pulledSlices || 0) > 0) {
-        await Promise.allSettled([
-          Promise.resolve(onCatalogUpdated()),
-          loadAuthorData(),
-        ]);
-      }
-      setFeedback(
-        `Синхронізацію з Firestore завершено (оновлено розділів: ${data.pulledSlices || 0}, передано з черги: ${data.flushedPending || 0}).`
-      );
-    } catch {
-      setFeedback('Помилка з’єднання під час синхронізації баз даних.');
-    } finally {
-      setFirestoreSyncing(false);
-    }
-  };
-
   const totalAttentionCount =
     pendingSubmissionsCount +
     pendingSongSubmissionsCount +
     unreadMessagesCount +
     unreadSiteFeedbackCount;
   const activeNavItem =
-    navGroups.flatMap((g) => g.items).find((item) => item.id === section) ?? {
-      id: 'overview' as const,
-      label: 'Огляд',
-      icon: LayoutDashboard,
-    };
+    navGroups.flatMap((g) => g.items).find((item) => item.id === section) ?? navGroups[0].items[0];
   const ActiveSectionIcon = activeNavItem.icon;
 
   const attentionItems: {
@@ -762,14 +677,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
               aria-label="Мобільна навігація адмін-панелі"
               className="px-4 pb-3 pt-1 max-h-[55vh] overflow-y-auto space-y-3 border-t border-paper-sand/60 dark:border-night-elevated"
             >
-              <button
-                type="button"
-                onClick={() => handleSelectSection('overview')}
-                className={`w-full flex items-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium text-left transition-colors cursor-pointer ${section === 'overview' ? 'bg-white dark:bg-night-elevated text-pine-dark dark:text-silver font-semibold' : 'text-ink-muted dark:text-sandstone hover:bg-paper-sand/70 dark:hover:bg-night-elevated'}`}
-              >
-                <LayoutDashboard className="w-4 h-4" />
-                Огляд
-              </button>
               {navGroups.map((group) => (
                 <div key={group.id} className="space-y-1">
                   <p className="px-2 text-xs font-semibold text-ink-muted dark:text-sandstone">
@@ -810,20 +717,19 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   </div>
                 </div>
               ))}
-              <details className="group pt-2 border-t border-paper-sand/60 dark:border-night-elevated">
-                <summary className="px-2 pb-1 text-xs font-semibold text-ink-muted dark:text-sandstone cursor-pointer select-none list-none flex items-center justify-between">
-                  <span>Небезпечна зона</span>
-                  <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-                </summary>
+              <div className="pt-2 border-t border-paper-sand/60 dark:border-night-elevated">
+                <p className="px-2 pb-1 text-xs font-semibold text-ink-muted dark:text-sandstone">
+                  Підготовка до запуску
+                </p>
                 <button
                   type="button"
                   onClick={openLaunchResetModal}
-                  className="mt-1 w-full flex items-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/90 dark:hover:bg-rose-950/60 transition-colors cursor-pointer text-left"
+                  className="w-full flex items-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/90 dark:hover:bg-rose-950/60 transition-colors cursor-pointer text-left"
                 >
                   <RotateCcw className="w-4 h-4 shrink-0" strokeWidth={1.85} />
                   <span>Очистити дані і статистику</span>
                 </button>
-              </details>
+              </div>
             </nav>
           )}
         </aside>
@@ -847,15 +753,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
             aria-label="Розділи адмін-панелі"
             className="px-3 py-2 flex flex-col gap-4 overflow-y-auto flex-1"
           >
-            <button
-              type="button"
-              onClick={() => handleSelectSection('overview')}
-              aria-current={section === 'overview' ? 'page' : undefined}
-              className={`flex items-center gap-2.5 min-h-[40px] px-3 py-2 rounded-lg text-[13px] font-medium text-left transition-colors cursor-pointer ${section === 'overview' ? 'bg-white dark:bg-night-elevated text-pine-dark dark:text-silver font-semibold shadow-2xs' : 'text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-cream-soft hover:bg-paper-sand/70 dark:hover:bg-night-elevated'}`}
-            >
-              <LayoutDashboard className="w-4 h-4" strokeWidth={1.85} />
-              Огляд
-            </button>
             {navGroups.map((group) => (
               <div key={group.id} className="flex flex-col items-stretch gap-1 shrink-0">
                 <p className="px-3 pb-1 text-xs font-semibold text-ink-muted dark:text-sandstone whitespace-nowrap shrink-0">
@@ -897,20 +794,19 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
             ))}
           </nav>
 
-          <details className="group p-3 border-t border-paper-sand/80 dark:border-night-elevated shrink-0">
-            <summary className="px-2 py-1 text-xs font-semibold uppercase tracking-wide text-ink-muted dark:text-sandstone cursor-pointer select-none list-none flex items-center justify-between">
-              <span>Небезпечна зона</span>
-              <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-            </summary>
+          <div className="p-3 border-t border-paper-sand/80 dark:border-night-elevated shrink-0">
+            <p className="px-2 pb-1.5 text-xs font-semibold uppercase tracking-wide text-ink-muted dark:text-sandstone">
+              Підготовка до запуску
+            </p>
             <button
               type="button"
               onClick={openLaunchResetModal}
-              className="mt-2 w-full flex items-center gap-2.5 min-h-[40px] px-3 py-2 rounded-lg text-[13px] font-medium text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/90 dark:hover:bg-rose-950/60 transition-colors cursor-pointer text-left"
+              className="w-full flex items-center gap-2.5 min-h-[40px] px-3 py-2 rounded-lg text-[13px] font-medium text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/90 dark:hover:bg-rose-950/60 transition-colors cursor-pointer text-left"
             >
               <RotateCcw className="w-4 h-4 shrink-0" strokeWidth={1.85} />
               <span>Очистити дані і статистику</span>
             </button>
-          </details>
+          </div>
         </aside>
 
         {/* Main Workspace Viewport */}
@@ -945,37 +841,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   <span>Новий товар</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={handleManualFirestoreSync}
-                disabled={firestoreSyncing}
-                title={
-                  firestoreQuotaBlocked
-                    ? 'Денна квота Firestore тимчасово вичерпана (дані в черзі SQLite)'
-                    : pendingSyncCount > 0
-                      ? `Синхронізувати SQLite та Firestore (у черзі: ${pendingSyncCount})`
-                      : 'Синхронізувати SQLite та Firestore'
-                }
-                aria-label="Синхронізувати SQLite та Firestore"
-                className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50 transition-colors ${
-                  firestoreQuotaBlocked
-                    ? 'text-amber-800 dark:text-amber-200 bg-amber-100/80 dark:bg-amber-950/50 hover:bg-amber-200/80'
-                    : pendingSyncCount > 0
-                      ? 'text-pine-dark dark:text-cream bg-[#F2F6EE] dark:bg-night-elevated hover:bg-[#E7EFE0]'
-                      : 'text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-cream-soft hover:bg-paper-oat dark:hover:bg-night-elevated'
-                }`}
-              >
-                <Cloud className={`w-4 h-4 shrink-0 ${firestoreSyncing ? 'animate-pulse' : ''}`} />
-                <span className="hidden sm:inline">
-                  {firestoreSyncing ? 'Синхронізація...' : 'Синхронізувати БД'}
-                </span>
-                {pendingSyncCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full font-mono text-[11px] tabular-nums bg-pine dark:bg-silver text-white dark:text-night font-semibold">
-                    {pendingSyncCount}
-                  </span>
-                )}
-              </button>
 
               <button
                 type="button"
@@ -1019,67 +884,7 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
 
           {/* Scrollable Content Area */}
           <div className="flex-1 overflow-y-auto px-4 sm:px-7 py-4 sm:py-6">
-            {section === 'overview' ? (
-              <div className="mx-auto max-w-5xl space-y-6">
-                <section className="rounded-2xl bg-paper-oat dark:bg-night-card p-5 sm:p-7">
-                  <p className="text-sm font-medium text-pine dark:text-silver">Кабінет автора</p>
-                  <h2 className="mt-1 text-2xl sm:text-3xl font-semibold text-ink dark:text-cream-soft">Що зробимо сьогодні?</h2>
-                  <p className="mt-2 text-sm text-ink-muted dark:text-sandstone">Оберіть дію — одразу відкриється потрібне місце.</p>
-                  <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                    <button type="button" onClick={() => { handleSelectSection('works'); setWorksSubTab('compose'); }} className="flex items-center gap-3 rounded-xl bg-white dark:bg-night-panel p-4 text-left hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer">
-                      <span className="grid place-items-center w-10 h-10 rounded-xl bg-[#F2F6EE] dark:bg-night-elevated text-pine-dark dark:text-silver"><Plus className="w-5 h-5" /></span>
-                      <span><span className="block text-sm font-semibold text-ink dark:text-cream-soft">Новий текст</span><span className="block mt-0.5 text-xs text-ink-muted dark:text-sandstone">Створити й опублікувати</span></span>
-                    </button>
-                    <button type="button" onClick={() => { handleSelectSection('store'); setCreatingProduct(true); }} className="flex items-center gap-3 rounded-xl bg-white dark:bg-night-panel p-4 text-left hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer">
-                      <span className="grid place-items-center w-10 h-10 rounded-xl bg-[#F2F6EE] dark:bg-night-elevated text-pine-dark dark:text-silver"><Package className="w-5 h-5" /></span>
-                      <span><span className="block text-sm font-semibold text-ink dark:text-cream-soft">Новий товар</span><span className="block mt-0.5 text-xs text-ink-muted dark:text-sandstone">Додати до крамниці</span></span>
-                    </button>
-                    <button type="button" onClick={() => { handleSelectSection('home'); setRequestedHomeSubTab('messages'); }} className="flex items-center gap-3 rounded-xl bg-white dark:bg-night-panel p-4 text-left hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer">
-                      <span className="grid place-items-center w-10 h-10 rounded-xl bg-[#F2F6EE] dark:bg-night-elevated text-pine-dark dark:text-silver"><MessageSquare className="w-5 h-5" /></span>
-                      <span><span className="block text-sm font-semibold text-ink dark:text-cream-soft">Повідомлення</span><span className="block mt-0.5 text-xs text-ink-muted dark:text-sandstone">Перейти до звернень</span></span>
-                    </button>
-                    <button type="button" onClick={() => handleSelectSection('analytics')} className="flex items-center gap-3 rounded-xl bg-white dark:bg-night-panel p-4 text-left hover:-translate-y-0.5 hover:shadow-md transition-all cursor-pointer">
-                      <span className="grid place-items-center w-10 h-10 rounded-xl bg-[#F2F6EE] dark:bg-night-elevated text-pine-dark dark:text-silver"><BarChart3 className="w-5 h-5" /></span>
-                      <span><span className="block text-sm font-semibold text-ink dark:text-cream-soft">Аналітика</span><span className="block mt-0.5 text-xs text-ink-muted dark:text-sandstone">Переглянути активність</span></span>
-                    </button>
-                  </div>
-                </section>
-
-                <section>
-                  <div className="flex items-end justify-between gap-3 mb-3">
-                    <div><h3 className="text-base font-semibold text-ink dark:text-cream-soft">Потребує уваги</h3><p className="mt-0.5 text-sm text-ink-muted dark:text-sandstone">Натисніть, щоб перейти прямо до черги.</p></div>
-                    <span className="rounded-full bg-paper-oat dark:bg-night-card px-3 py-1 text-sm font-semibold tabular-nums text-ink dark:text-cream-soft">{totalAttentionCount}</span>
-                  </div>
-                  {attentionItems.length > 0 ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {attentionItems.map((item) => (
-                        <button key={item.id} type="button" onClick={item.onClick} className="flex items-center justify-between gap-4 rounded-xl border border-paper-sand dark:border-night-elevated p-4 text-left hover:border-pine/40 hover:bg-paper/50 dark:hover:bg-night-card transition-colors cursor-pointer">
-                          <span><span className="block text-sm font-semibold text-ink dark:text-cream-soft">{item.label}</span><span className="block mt-1 text-xs text-ink-muted dark:text-sandstone">Відкрити й опрацювати</span></span>
-                          <span className="min-w-9 h-9 grid place-items-center rounded-full bg-red-700 px-2 text-sm font-bold tabular-nums text-white">{item.count}</span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="rounded-xl border border-paper-sand dark:border-night-elevated p-5 text-sm text-ink-muted dark:text-sandstone">Усе опрацьовано — нових заявок і повідомлень немає.</div>
-                  )}
-                </section>
-
-                <section className="flex flex-wrap items-center gap-2">
-                  <span className="mr-1 text-sm font-semibold text-ink dark:text-cream-soft">Розділи:</span>
-                  {[
-                    { id: 'works' as const, label: 'Тексти', icon: PenTool },
-                    { id: 'store' as const, label: 'Крамниця', icon: BookOpen },
-                    { id: 'orders' as const, label: 'Замовлення', icon: Package },
-                    { id: 'feedback' as const, label: 'Відгуки', icon: MessageSquare },
-                    { id: 'home' as const, label: 'Сайт', icon: Home },
-                    { id: 'telegram' as const, label: 'Telegram', icon: Send },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    return <button key={item.id} type="button" onClick={() => handleSelectSection(item.id)} className="inline-flex items-center gap-2 min-h-10 rounded-lg bg-paper-oat dark:bg-night-card px-3 text-sm font-medium text-ink dark:text-cream-soft hover:bg-paper-warm dark:hover:bg-night-elevated transition-colors cursor-pointer"><Icon className="w-4 h-4" />{item.label}</button>;
-                  })}
-                </section>
-              </div>
-            ) : attentionItems.length > 0 && (
+            {attentionItems.length > 0 && (
               <div
                 aria-label="Потребує уваги"
                 className="mb-5 px-4 py-3 rounded-xl bg-paper dark:bg-night-card flex flex-wrap items-center gap-2.5"
@@ -1191,7 +996,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   getAuthHeaders={getAuthHeaders}
                   setFeedback={setFeedback}
                   requestedSubTab="interviews"
-                  visibleSections={['interviews']}
                 />
               )}
 
@@ -1227,8 +1031,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   homeActionInterviewsTitle={homeActionInterviewsTitle}
                   homeRepeaters={homeRepeaters}
                   onHomeRepeatersUpdated={onHomeRepeatersUpdated}
-                  homeMarquee={homeMarquee}
-                  onHomeMarqueeUpdated={onHomeMarqueeUpdated}
                   showVisitorCounter={showVisitorCounter}
                   onShowVisitorCounterUpdated={onShowVisitorCounterUpdated}
                   onHeroLeadUpdated={onHeroLeadUpdated}
@@ -1248,7 +1050,6 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                   setFeedback={setFeedback}
                   requestedSubTab={requestedHomeSubTab}
                   onSubTabHandled={() => setRequestedHomeSubTab(null)}
-                  visibleSections={['texts', 'marquee', 'repeaters', 'profile', 'contacts', 'socials', 'messages']}
                 />
               )}
 

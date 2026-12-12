@@ -1,4 +1,3 @@
-import type { DatabaseSync } from 'node:sqlite';
 import type { ClientRateLimitInfo, IncrementResponse, Options, Store } from 'express-rate-limit';
 import { getSqliteDb } from './sqliteStore.ts';
 import {
@@ -13,33 +12,6 @@ import {
 
 const memorySlidingWindows = new Map<string, number[]>();
 
-export function consumeMemoryRateLimit(
-  bucketKey: string,
-  maxRequests: number,
-  windowMs: number,
-  now = Date.now()
-): { allowed: boolean; retryAfterSec: number } {
-  const fresh = (memorySlidingWindows.get(bucketKey) || []).filter((ts) => ts > now - windowMs);
-  if (fresh.length >= maxRequests) {
-    const oldest = fresh[0] ?? now;
-    memorySlidingWindows.set(bucketKey, fresh);
-    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000)) };
-  }
-  fresh.push(now);
-  memorySlidingWindows.set(bucketKey, fresh);
-  if (memorySlidingWindows.size > 5000) {
-    for (const [key, timestamps] of memorySlidingWindows) {
-      if (!timestamps.some((ts) => ts > now - windowMs)) memorySlidingWindows.delete(key);
-    }
-    while (memorySlidingWindows.size > 5000) {
-      const oldestKey = memorySlidingWindows.keys().next().value;
-      if (oldestKey === undefined) break;
-      memorySlidingWindows.delete(oldestKey);
-    }
-  }
-  return { allowed: true, retryAfterSec: 0 };
-}
-
 export function checkPersistentRateLimit(
   bucketKey: string,
   maxRequests: number,
@@ -48,15 +20,27 @@ export function checkPersistentRateLimit(
   const now = Date.now();
 
   if (isPostgresActiveRuntime()) {
-    const localResult = consumeMemoryRateLimit(bucketKey, maxRequests, windowMs, now);
-    void checkRateLimitPostgres(bucketKey, maxRequests, windowMs).catch(() => undefined);
-    return localResult;
+    const existing = memorySlidingWindows.get(bucketKey) || [];
+    const fresh = existing.filter((ts) => ts > now - windowMs);
+    if (fresh.length >= maxRequests) {
+      const oldest = fresh[0] ?? now;
+      const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+      memorySlidingWindows.set(bucketKey, fresh);
+      return { allowed: false, retryAfterSec };
+    }
+    fresh.push(now);
+    memorySlidingWindows.set(bucketKey, fresh);
+    if (memorySlidingWindows.size > 5000) {
+      memorySlidingWindows.clear();
+    }
+    void checkRateLimitPostgres(bucketKey, maxRequests, windowMs);
+    return { allowed: true, retryAfterSec: 0 };
   }
 
-  let db: DatabaseSync | undefined;
+  const db = getSqliteDb();
+
+  db.exec('BEGIN IMMEDIATE');
   try {
-    db = getSqliteDb();
-    db.exec('BEGIN IMMEDIATE');
     const selectStmt = db.prepare('SELECT count, reset_at_ms, timestamps_json FROM rate_limits WHERE bucket_key = ?');
     const row = selectStmt.get(bucketKey) as { count: number; reset_at_ms: number; timestamps_json: string } | undefined;
 
@@ -88,8 +72,8 @@ export function checkPersistentRateLimit(
     db.exec('COMMIT');
     return { allowed: true, retryAfterSec: 0 };
   } catch {
-    try { db?.exec('ROLLBACK'); } catch { /* SQLite may be unavailable */ }
-    return consumeMemoryRateLimit(bucketKey, maxRequests, windowMs, now);
+    db.exec('ROLLBACK');
+    return { allowed: true, retryAfterSec: 0 };
   }
 }
 

@@ -9,22 +9,19 @@ import test from 'node:test';
 import express, { type Request } from 'express';
 import {
   checkRateLimit,
-  enqueuePendingFirestoreSync,
   ensureDatabase,
   getClientIpHash,
   saveDatabase,
+  triggerImmediateGcsBackup,
   verifySameOrigin,
 } from './db.ts';
 import { decodeBase64UrlJson } from './auth.ts';
 import { setReceiptMailerTestTransport, type ReceiptDispatchPayload } from './mailer.ts';
 import {
-  cloudSyncState,
-  resetFirestoreSyncStateForTest,
-  setFirestoreSyncFetchForTest,
-  syncAdminMonobankStateToFirestore,
-  syncDonationToFirestore,
-  syncPendingDonationsAndOrdersToFirestore,
-} from './firestoreSync.ts';
+  getGcsBackupStatus,
+  setGcsBackupHooksForTest,
+  waitForGcsBackupsForTest,
+} from './gcsBackup.ts';
 import {
   finalizePendingStoreOrder,
   finalizeProsePaidOrder,
@@ -1284,7 +1281,7 @@ test('Direct deposit with missing watermark credits /api/leaderboard once as Д�
       donors: Array<{ displayName: string; totalAmountUah: number }>;
     };
     assert.strictEqual(lb1.donors.length, 1);
-    assert.strictEqual(lb1.donors[0].displayName, 'Анонім');
+    assert.strictEqual(lb1.donors[0].displayName, 'Добродій');
     assert.strictEqual(lb1.donors[0].totalAmountUah, 50);
     assert.strictEqual(monobankFetchCount, 1);
 
@@ -2202,7 +2199,7 @@ test('Unlinked Добродій jar donation captured during leaderboard polling
       donors: Array<{ displayName: string; totalAmountUah: number }>;
     };
     assert.strictEqual(lbBefore.donors.length, 1);
-    assert.strictEqual(lbBefore.donors[0].displayName, 'Анонім');
+    assert.strictEqual(lbBefore.donors[0].displayName, 'Добродій');
     assert.strictEqual(lbBefore.donors[0].totalAmountUah, 150);
 
     // 3. Donor returns and frontend calls /api/monobank/jar/check -> upgrades Добродій in-place
@@ -3012,10 +3009,10 @@ test('Authenticated donor can choose anonymous (Добродій) or site nickna
       donorName: string;
       isAnonymous: boolean;
     };
-    assert.strictEqual(anonIntentJson.donorName, 'Анонім');
+    assert.strictEqual(anonIntentJson.donorName, 'Добродій');
     assert.strictEqual(anonIntentJson.isAnonymous, true);
 
-    // 3. Donation arrives and /api/leaderboard runs BEFORE /check -> must credit Анонім (not Старий Донатер!)
+    // 3. Donation arrives and /api/leaderboard runs BEFORE /check -> must credit Добродій (not Старий Донатер!)
     simulatedJarAmountKopecks += 10_000; // +100 UAH
     const lbAnonRes = await realFetch(`${baseUrl}/api/leaderboard`);
     assert.strictEqual(lbAnonRes.status, 200);
@@ -3023,12 +3020,12 @@ test('Authenticated donor can choose anonymous (Добродій) or site nickna
       donors: Array<{ guestUid?: string; displayName: string; isAnonymous?: boolean; totalAmountUah: number }>;
     };
     assert.strictEqual(lbAnon.donors.length, 1);
-    assert.strictEqual(lbAnon.donors[0].displayName, 'Анонім');
+    assert.strictEqual(lbAnon.donors[0].displayName, 'Добродій');
     assert.strictEqual(lbAnon.donors[0].isAnonymous, true);
     assert.strictEqual(lbAnon.donors[0].guestUid, undefined);
     assert.strictEqual(lbAnon.donors[0].totalAmountUah, 100);
 
-    // Polling /check as authenticated user while isAnonymous: true MUST NOT upgrade Анонім to user's name
+    // Polling /check as authenticated user while isAnonymous: true MUST NOT upgrade Добродій to user's name
     const anonCheckRes = await realFetch(`${baseUrl}/api/monobank/jar/check`, {
       method: 'POST',
       headers: {
@@ -3050,7 +3047,7 @@ test('Authenticated donor can choose anonymous (Добродій) or site nickna
       donation?: { displayName: string; isAnonymous?: boolean; guestUid?: string };
     };
     assert.strictEqual(anonCheckJson.status, 'credited');
-    assert.strictEqual(anonCheckJson.donation?.displayName, 'Анонім');
+    assert.strictEqual(anonCheckJson.donation?.displayName, 'Добродій');
     assert.strictEqual(anonCheckJson.donation?.isAnonymous, true);
     assert.strictEqual(anonCheckJson.donation?.guestUid, undefined);
 
@@ -3126,7 +3123,7 @@ test('Authenticated donor can choose anonymous (Добродій) or site nickna
     const lbFinal = (await lbFinalRes.json()) as {
       donors: Array<{ guestUid?: string; displayName: string; totalAmountUah: number }>;
     };
-    assert.ok(lbFinal.donors.some((d) => d.displayName === 'Анонім' && d.totalAmountUah === 100));
+    assert.ok(lbFinal.donors.some((d) => d.displayName === 'Добродій' && d.totalAmountUah === 100));
     assert.ok(
       lbFinal.donors.some(
         (d) =>
@@ -3147,7 +3144,7 @@ test('Authenticated donor can choose anonymous (Добродій) or site nickna
   }
 });
 
-test('Paid store and prose orders persist cleanly into SQLite cache', async () => {
+test('Paid store and prose orders trigger immediate GCS SQLite backup with retry on transient failure', async () => {
   const db = ensureDatabase();
   const originalProducts = [...db.products];
   const originalProse = [...db.prose];
@@ -3155,9 +3152,9 @@ test('Paid store and prose orders persist cleanly into SQLite cache', async () =
 
   db.products = [
     {
-      id: 'ebook-cache-test',
+      id: 'ebook-gcs-test',
       type: 'ebook',
-      title: 'Електронна книга для тесту кешу',
+      title: 'Електронна книга для GCS-тесту',
       subtitle: 'Тест',
       priceUah: 190,
       coverImage: '/cover.jpg',
@@ -3170,8 +3167,8 @@ test('Paid store and prose orders persist cleanly into SQLite cache', async () =
   ];
   db.prose = [
     {
-      id: 'prose-cache-test',
-      title: 'Платна проза для тесту кешу',
+      id: 'prose-gcs-test',
+      title: 'Платна проза для GCS-тесту',
       genre: 'Новела',
       pages: 10,
       publishedAt: '2026-03-01',
@@ -3185,38 +3182,66 @@ test('Paid store and prose orders persist cleanly into SQLite cache', async () =
     ...originalProse,
   ];
 
+  const uploadCalls: Array<{ reason: string; attempt: number; bytesLen: number }> = [];
+  setGcsBackupHooksForTest({
+    retryDelaysMs: [0, 0, 0],
+    resetStatus: true,
+    uploadHook: async ({ reason, attempt, bytes }) => {
+      uploadCalls.push({ reason, attempt, bytesLen: bytes.length });
+      if (uploadCalls.length === 1 && attempt === 1) {
+        return { ok: false, status: 503, errorMessage: 'HTTP 503' };
+      }
+      return { ok: true };
+    },
+  });
+
   try {
-    const orderCode = `AD-CACHE-${Date.now()}`;
+    const orderCode = `AD-GCS-${Date.now()}`;
     const { orderRecord } = finalizePendingStoreOrder(db, {
-      invoiceId: 'inv-cache-1',
+      invoiceId: 'inv-gcs-1',
       orderCode,
-      productIds: ['ebook-cache-test'],
+      productIds: ['ebook-gcs-test'],
       amountUah: 190,
       buyerName: 'Тест Покупець',
-      buyerEmail: 'cache-buyer@example.com',
+      buyerEmail: 'gcs-buyer@example.com',
       status: 'pending',
       createdAtMs: Date.now(),
       expiresAtMs: Date.now() + 60_000,
     });
     assert.strictEqual(orderRecord.payment?.status, 'paid');
 
-    const proseOrderCode = `AD-CACHE-PR-${Date.now()}`;
+    await waitForGcsBackupsForTest();
+
+    assert.strictEqual(uploadCalls.length, 2);
+    assert.strictEqual(uploadCalls[0].reason, 'paid_store_order');
+    assert.strictEqual(uploadCalls[0].attempt, 1);
+    assert.strictEqual(uploadCalls[1].attempt, 2);
+    assert.ok(uploadCalls[1].bytesLen > 100);
+
+    const proseOrderCode = `AD-GCS-PR-${Date.now()}`;
     const proseFinal = finalizeProsePaidOrder(db, db.prose[0], {
       cleanName: 'Читач',
-      cleanEmail: 'prose-cache@example.com',
+      cleanEmail: 'prose-gcs@example.com',
       effectivePriceUah: 110,
       providerLabel: 'monobank',
-      transactionId: 'tx-prose-cache-1',
+      transactionId: 'tx-prose-gcs-1',
       orderCode: proseOrderCode,
     });
     assert.strictEqual(proseFinal.orderRecord.payment?.status, 'paid');
 
-    const sqlite = getSqliteDb();
-    const rows = sqlite
-      .prepare('SELECT order_code FROM orders_records WHERE order_code IN (?, ?)')
-      .all(orderCode, proseOrderCode) as Array<{ order_code: string }>;
-    assert.strictEqual(rows.length, 2);
+    await waitForGcsBackupsForTest();
+
+    assert.strictEqual(uploadCalls.length, 3);
+    assert.strictEqual(uploadCalls[2].reason, 'paid_prose_order');
+
+    const status = getGcsBackupStatus();
+    assert.strictEqual(status.configured, true);
+    assert.strictEqual(status.lastOk, true);
+    assert.strictEqual(status.lastError, null);
+    assert.strictEqual(status.consecutiveFailures, 0);
+    assert.ok(status.lastSuccessAt);
   } finally {
+    setGcsBackupHooksForTest({ uploadHook: null, retryDelaysMs: null, resetStatus: true });
     db.products = originalProducts;
     db.prose = originalProse;
     db.orders = originalOrders;
@@ -3341,212 +3366,266 @@ test('/api/orders/restore restores all order item types by order code and blocks
   }
 });
 
-test('reconcileMonobankJarIfConfigured hydrates Firestore watermark and processedMonobankTxIds before reconciling cold-start jar balance', async () => {
-  const prevEnable = process.env.ENABLE_FIRESTORE_IN_TESTS;
-  const prevFsToken = process.env.FIRESTORE_ACCESS_TOKEN;
-  process.env.ENABLE_FIRESTORE_IN_TESTS = '1';
-  process.env.FIRESTORE_ACCESS_TOKEN = 'server-fs-token';
-  resetFirestoreSyncStateForTest();
-  resetMonobankJarCacheForTest();
-
+test('GCS HTTP 412 conflict merges concurrent container orders/payments, hands off generation, and exposes admin warning', async () => {
   const db = ensureDatabase();
-  const savedSnapshot = JSON.stringify(db);
-  const jarShortId = 'jarColdStart1';
-  const jarLongId = 'longJarIdCold1';
-  const docRoot =
-    'projects/awesome-ripsaw-nlxdt/databases/ai-studio-4cf756a5-3cad-4969-b2c6-f7bf0abf804f/documents';
+  const originalProducts = [...db.products];
+  const originalOrders = [...db.orders];
 
-  const mockFetch: typeof fetch = async (input) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.includes(`${docRoot}/adminSecrets/monobank`)) {
-      return new Response(
-        JSON.stringify({
-          name: `${docRoot}/adminSecrets/monobank`,
-          fields: {
-            monobankJarWatermark: {
-              mapValue: {
-                fields: {
-                  jarId: { stringValue: jarShortId },
-                  extJarId: { stringValue: jarLongId },
-                  lastAmountKopecks: { integerValue: '50000' },
-                  reconciledAt: { stringValue: '2026-04-01T12:00:00.000Z' },
-                  updatedAt: { stringValue: '2026-04-01T12:00:00.000Z' },
-                },
-              },
-            },
-            processedMonobankTxIds: {
-              arrayValue: { values: [{ stringValue: 'tx_already_deleted_1' }] },
-            },
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-    if (url.includes(':runQuery')) {
-      return new Response(JSON.stringify([]), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-    if (url.includes(`${docRoot}/donations`) || url.includes(`${docRoot}/paymentIntents`)) {
-      return new Response(JSON.stringify({ documents: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-    if (url.includes(':commit')) {
-      return new Response(JSON.stringify({ writeResults: [{}] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-    if (url.includes('send.monobank.ua/api/handler')) {
-      return new Response(
-        JSON.stringify({
-          extJarId: jarLongId,
-          jarAmount: 50000,
-          jarGoal: 100000,
-          name: 'Тестова банка',
-          jarStatus: 'ACTIVE',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-    return new Response(JSON.stringify({}), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  };
+  db.products = [
+    {
+      id: 'ebook-412-test',
+      type: 'ebook',
+      title: 'Книга для тесту 412',
+      subtitle: 'Тест',
+      priceUah: 210,
+      coverImage: '/cover.jpg',
+      description: 'Опис',
+      sampleExcerpt: 'Уривок',
+      formats: 'EPUB',
+      ebookFullText: 'Текст книги.',
+    },
+    ...originalProducts,
+  ];
+  saveDatabase(db, { flushDelayMs: 0, slices: ['products'] });
 
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = mockFetch;
-  setFirestoreSyncFetchForTest(mockFetch);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dankiv-412-test-'));
+  const remoteSnapshotPath = path.join(tmpDir, 'remote-g11.db');
+  const verifySnapshotPath = path.join(tmpDir, 'uploaded-verify.db');
+
+  const remoteOrderCode = `ORD-REMOTE-412-${Date.now()}`;
+  const localOrderCode1 = `ORD-LOCAL1-412-${Date.now()}`;
+  const localOrderCode2 = `ORD-LOCAL2-412-${Date.now()}`;
+  const remoteInvoiceId = `inv-remote-412-${Date.now()}`;
+  const remoteIntentId = `intent-remote-412-${Date.now()}`;
+
+  // Build a realistic remote GCS snapshot (generation 11) from another container during redeploy
+  const sqlite = getSqliteDb();
+  const escapedRemotePath = remoteSnapshotPath.replace(/'/g, "''");
+  sqlite.exec(`VACUUM INTO '${escapedRemotePath}';`);
+
+  const remoteDb = new DatabaseSync(remoteSnapshotPath);
+  try {
+    const remoteOrder = {
+      orderCode: remoteOrderCode,
+      createdAt: new Date().toISOString(),
+      buyerName: 'Покупець Іншого Контейнера',
+      buyerEmail: 'remote-412@example.com',
+      items: [
+        {
+          productId: 'ebook-412-test',
+          type: 'ebook',
+          title: 'Книга для тесту 412',
+          priceUah: 210,
+        },
+      ],
+      totalUah: 210,
+      payment: {
+        provider: 'monobank',
+        status: 'paid',
+        paidAt: new Date().toISOString(),
+        transactionId: `tx-remote-${Date.now()}`,
+      },
+    };
+    const nowMs = Date.now();
+    remoteDb
+      .prepare(
+        `INSERT INTO orders_records (
+          order_code, guest_uid, buyer_email_hash, payment_status, transaction_id, payload_json, created_at, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        remoteOrderCode,
+        null,
+        null,
+        'paid',
+        remoteOrder.payment.transactionId,
+        JSON.stringify(remoteOrder),
+        remoteOrder.createdAt,
+        nowMs
+      );
+
+    remoteDb
+      .prepare(
+        `INSERT INTO monobank_invoices (
+          invoice_id, kind, order_code, prose_id, product_ids_json, amount_uah, buyer_name, buyer_email, shipping_json, guest_uid, status, failure_reason, finalized_order_code, created_at_ms, expires_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        remoteInvoiceId,
+        'store',
+        remoteOrderCode,
+        null,
+        JSON.stringify(['ebook-412-test']),
+        210,
+        'Покупець Іншого Контейнера',
+        'remote-412@example.com',
+        null,
+        null,
+        'paid',
+        null,
+        remoteOrderCode,
+        nowMs,
+        nowMs + 3600_000,
+        nowMs
+      );
+
+    remoteDb
+      .prepare(
+        `INSERT INTO monobank_jar_intents (
+          intent_id, kind, jar_id, baseline_kopecks, prose_id, product_ids_json,
+          expected_amount_uah, expected_amount_kopecks,
+          order_code, buyer_name, buyer_email, guest_uid, display_name, photo_url, is_anonymous, ip_hash, check_token_hash,
+          status, credited_amount_uah, donation_id, finalized_order_code,
+          created_at_ms, expires_at_ms, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        remoteIntentId,
+        'store',
+        'jar-412',
+        10000,
+        null,
+        JSON.stringify(['ebook-412-test']),
+        210,
+        21000,
+        remoteOrderCode,
+        'Покупець Іншого Контейнера',
+        'remote-412@example.com',
+        null,
+        null,
+        null,
+        0,
+        'iphash-remote',
+        null,
+        'paid',
+        210,
+        null,
+        remoteOrderCode,
+        nowMs,
+        nowMs + 3600_000,
+        nowMs
+      );
+  } finally {
+    remoteDb.close();
+  }
+
+  const remoteBytes = fs.readFileSync(remoteSnapshotPath);
+  const uploadCalls: Array<{ ifGenerationMatch: string; reason: string; bytes: Buffer }> = [];
+  let currentRemoteGeneration = '11';
+
+  setGcsBackupHooksForTest({
+    retryDelaysMs: [0, 0, 0],
+    initialKnownGeneration: '10',
+    resetStatus: true,
+    restoreHook: async () => ({
+      outcome: 'restored',
+      bytes: remoteBytes,
+      generation: '11',
+    }),
+    uploadHook: async ({ ifGenerationMatch, reason, bytes }) => {
+      uploadCalls.push({ ifGenerationMatch, reason, bytes });
+      if (ifGenerationMatch !== currentRemoteGeneration) {
+        return { ok: false, status: 412, errorMessage: 'Precondition Failed' };
+      }
+      const nextGen = String(Number(currentRemoteGeneration) + 1);
+      currentRemoteGeneration = nextGen;
+      return { ok: true, generation: nextGen };
+    },
+  });
 
   try {
-    db.monobankJarUrl = `https://send.monobank.ua/jar/${jarShortId}`;
-    db.monobankJarWatermark = undefined;
-    db.processedMonobankTxIds = [];
-    db.donations = [];
-    cloudSyncState.adminSecretsHydrated = false;
-    cloudSyncState.communityHydrated = false;
-
-    const result = await reconcileMonobankJarIfConfigured(db, {
-      forceFresh: true,
-      autoCreditDonations: true,
+    // 1. Local container writes an order while holding stale generation '10' -> triggers 412 -> merges G11 -> retries with '11' -> succeeds with G12
+    finalizePendingStoreOrder(db, {
+      invoiceId: `inv-local1-${Date.now()}`,
+      orderCode: localOrderCode1,
+      productIds: ['ebook-412-test'],
+      amountUah: 210,
+      buyerName: 'Локальний Покупець',
+      buyerEmail: 'local-412@example.com',
+      status: 'pending',
+      createdAtMs: Date.now(),
+      expiresAtMs: Date.now() + 60_000,
     });
-    assert.ok(result);
-    assert.strictEqual(result.creditedDonationsCount, 0);
-    assert.strictEqual(db.donations.length, 0);
-    const hydratedWatermark = (db as { monobankJarWatermark?: { lastAmountKopecks?: number } }).monobankJarWatermark;
-    assert.strictEqual(hydratedWatermark?.lastAmountKopecks, 50000);
-    assert.ok(db.processedMonobankTxIds?.includes('tx_already_deleted_1'));
+
+    await waitForGcsBackupsForTest();
+
+    assert.strictEqual(uploadCalls.length, 2);
+    assert.strictEqual(uploadCalls[0].ifGenerationMatch, '10');
+    assert.strictEqual(uploadCalls[1].ifGenerationMatch, '11');
+
+    // Verify in-memory db has BOTH local and remote orders
+    assert.ok(db.orders.some((o) => o.orderCode === localOrderCode1));
+    assert.ok(db.orders.some((o) => o.orderCode === remoteOrderCode));
+
+    // Verify uploaded SQLite bytes contain BOTH orders + remote invoice + remote jar intent
+    fs.writeFileSync(verifySnapshotPath, uploadCalls[1].bytes);
+    const uploadedDb = new DatabaseSync(verifySnapshotPath, { readOnly: true });
+    try {
+      const orderCodes = (
+        uploadedDb.prepare('SELECT order_code FROM orders_records').all() as Array<{ order_code: string }>
+      ).map((r) => r.order_code);
+      assert.ok(orderCodes.includes(localOrderCode1));
+      assert.ok(orderCodes.includes(remoteOrderCode));
+
+      const remoteInvRow = uploadedDb
+        .prepare('SELECT status, finalized_order_code FROM monobank_invoices WHERE invoice_id = ?')
+        .get(remoteInvoiceId) as { status?: string; finalized_order_code?: string } | undefined;
+      assert.strictEqual(remoteInvRow?.status, 'paid');
+      assert.strictEqual(remoteInvRow?.finalized_order_code, remoteOrderCode);
+
+      const remoteIntentRow = uploadedDb
+        .prepare('SELECT status, finalized_order_code FROM monobank_jar_intents WHERE intent_id = ?')
+        .get(remoteIntentId) as { status?: string; finalized_order_code?: string } | undefined;
+      assert.strictEqual(remoteIntentRow?.status, 'paid');
+      assert.strictEqual(remoteIntentRow?.finalized_order_code, remoteOrderCode);
+    } finally {
+      uploadedDb.close();
+    }
+
+    assert.ok(listMonobankInvoicesSqlite().some((inv) => inv.invoiceId === remoteInvoiceId));
+    assert.strictEqual(getMonobankJarIntentSqlite(remoteIntentId)?.status, 'paid');
+
+    // 2. Subsequent backup uses handed-off generation '12' and succeeds without being permanently blocked
+    finalizePendingStoreOrder(db, {
+      invoiceId: `inv-local2-${Date.now()}`,
+      orderCode: localOrderCode2,
+      productIds: ['ebook-412-test'],
+      amountUah: 210,
+      buyerName: 'Наступний Покупець',
+      buyerEmail: 'next-412@example.com',
+      status: 'pending',
+      createdAtMs: Date.now(),
+      expiresAtMs: Date.now() + 60_000,
+    });
+
+    await waitForGcsBackupsForTest();
+    const ok2 = await triggerImmediateGcsBackup('followup_412_check');
+    assert.strictEqual(ok2, true);
+    assert.strictEqual(uploadCalls[2].ifGenerationMatch, '12');
+
+    const status = getGcsBackupStatus();
+    assert.strictEqual(status.lastOk, true);
+    assert.strictEqual(status.consecutiveFailures, 0);
+    assert.strictEqual(status.conflictCount, 1);
+    assert.ok(status.lastConflictAt);
+    assert.ok(status.lastConflictMessage && status.lastConflictMessage.includes('412'));
   } finally {
-    globalThis.fetch = originalFetch;
-    setFirestoreSyncFetchForTest(null);
-    Object.assign(db, JSON.parse(savedSnapshot));
-    saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'community'], ordersDirty: true });
-    resetFirestoreSyncStateForTest();
-    resetMonobankJarCacheForTest();
-    if (prevEnable === undefined) delete process.env.ENABLE_FIRESTORE_IN_TESTS;
-    else process.env.ENABLE_FIRESTORE_IN_TESTS = prevEnable;
-    if (prevFsToken === undefined) delete process.env.FIRESTORE_ACCESS_TOKEN;
-    else process.env.FIRESTORE_ACCESS_TOKEN = prevFsToken;
+    setGcsBackupHooksForTest({
+      uploadHook: null,
+      restoreHook: null,
+      retryDelaysMs: null,
+      initialKnownGeneration: null,
+      resetStatus: true,
+    });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    sqlite
+      .prepare('DELETE FROM orders_records WHERE order_code IN (?, ?, ?)')
+      .run(remoteOrderCode, localOrderCode1, localOrderCode2);
+    sqlite.prepare('DELETE FROM monobank_invoices WHERE invoice_id = ?').run(remoteInvoiceId);
+    sqlite.prepare('DELETE FROM monobank_jar_intents WHERE intent_id = ?').run(remoteIntentId);
+    db.products = originalProducts;
+    db.orders = originalOrders;
+    saveDatabase(db, { flushDelayMs: 0, slices: ['products'], ordersDirty: true });
   }
 });
-
-test('syncAdminMonobankStateToFirestore and syncDonationToFirestore fall back to adminToken when server token gets 403', async () => {
-  const prevEnable = process.env.ENABLE_FIRESTORE_IN_TESTS;
-  const prevFsToken = process.env.FIRESTORE_ACCESS_TOKEN;
-  process.env.ENABLE_FIRESTORE_IN_TESTS = '1';
-  process.env.FIRESTORE_ACCESS_TOKEN = 'forbidden-sa-token';
-  resetFirestoreSyncStateForTest();
-
-  const db = ensureDatabase();
-  const savedSnapshot = JSON.stringify(db);
-  const authHeadersSeen: Array<{ url: string; auth: string }> = [];
-
-  const mockFetch: typeof fetch = async (input, init) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    const headers = init?.headers as Record<string, string> | undefined;
-    const auth = headers?.Authorization || headers?.authorization || '';
-    authHeadersSeen.push({ url, auth });
-
-    if (auth === 'Bearer forbidden-sa-token') {
-      return new Response(
-        JSON.stringify({ error: { code: 403, message: 'Missing or insufficient permissions.' } }),
-        { status: 403, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (url.includes('/donations/')) {
-      return new Response(JSON.stringify({ error: { code: 404, message: 'Not found' } }), {
-        status: 404,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    if (url.includes(':commit')) {
-      return new Response(JSON.stringify({ writeResults: [{}] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    return new Response(JSON.stringify({}), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  };
-
-  setFirestoreSyncFetchForTest(mockFetch);
-
-  try {
-    db.monobankJarWatermark = {
-      jarId: 'jarFallbackTest1',
-      lastAmountKopecks: 12000,
-      reconciledAt: '2026-04-10T10:00:00.000Z',
-      updatedAt: '2026-04-10T10:00:00.000Z',
-    };
-    db.processedMonobankTxIds = ['tx_fallback_1'];
-
-    const monobankOk = await syncAdminMonobankStateToFirestore(db, 'admin-id-token');
-    assert.strictEqual(monobankOk, true);
-
-    const testDonation = {
-      id: 'don_fallback_1',
-      displayName: 'Тестовий Добродій',
-      amountUah: 120,
-      note: 'Донат у банку Монобанку',
-      donatedAt: '2026-04-10T10:00:00.000Z',
-      monobankTxId: 'tx_fallback_1',
-    };
-    const donationOk = await syncDonationToFirestore(testDonation, 'admin-id-token');
-    assert.strictEqual(donationOk, true);
-
-    db.donations = [testDonation, ...db.donations.filter((d) => d.id !== testDonation.id)];
-    enqueuePendingFirestoreSync(db, { donationIds: [testDonation.id], monobankDirty: true });
-    const flushRes = await syncPendingDonationsAndOrdersToFirestore(db, 'admin-id-token');
-    assert.strictEqual(flushRes.flushedMonobank, true);
-    assert.ok(flushRes.flushedDonationIds.includes(testDonation.id));
-
-    assert.ok(
-      authHeadersSeen.filter((h) => h.auth === 'Bearer forbidden-sa-token').length === 1,
-      'forbidden server token should only be attempted once before falling back'
-    );
-    assert.ok(
-      authHeadersSeen.some((h) => h.auth === 'Bearer admin-id-token' && h.url.includes(':commit')),
-      'admin override token should perform the Firestore commits'
-    );
-  } finally {
-    setFirestoreSyncFetchForTest(null);
-    Object.assign(db, JSON.parse(savedSnapshot));
-    saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'community'], ordersDirty: true });
-    resetFirestoreSyncStateForTest();
-    if (prevEnable === undefined) delete process.env.ENABLE_FIRESTORE_IN_TESTS;
-    else process.env.ENABLE_FIRESTORE_IN_TESTS = prevEnable;
-    if (prevFsToken === undefined) delete process.env.FIRESTORE_ACCESS_TOKEN;
-    else process.env.FIRESTORE_ACCESS_TOKEN = prevFsToken;
-  }
-});
-
 

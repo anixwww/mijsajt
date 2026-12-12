@@ -1,8 +1,13 @@
 import { create } from 'zustand';
 import type {
+  AdminNotificationItem,
+  AdminNotificationsResponse,
   ChatUserWorksTarget,
   SectionId,
   SongsSortMode,
+  UserNotificationIndicator,
+  UserNotificationItem,
+  UserNotificationsResponse,
 } from '../types.ts';
 
 export type SongsWindowTab = 'all' | 'liked' | 'collections' | 'propose';
@@ -59,14 +64,41 @@ export interface PoetryBackdropStyle {
 
 const SNOWFALL_STORAGE_KEY = 'dankiv_snowfall_enabled';
 const SNOWFALL_EVENT = 'dankiv:snowfall-changed';
+const SITE_THEME_STORAGE_KEY = 'dankiv_site_theme';
 const HOME_COMMUNITY_HUB_STORAGE_KEY = 'dankiv_home_community_hub_enabled';
 const HERO_CHAT_MINIMIZED_STORAGE_KEY = 'dankiv_hero_chat_minimized';
-const HERO_NEWS_VISIBLE_STORAGE_KEY = 'dankiv_hero_news_visible';
-const HOME_CHAT_VISIBLE_STORAGE_KEY = 'dankiv_home_chat_visible';
-const HOME_CHAT_EXPANDED_STORAGE_KEY = 'dankiv_home_chat_expanded_v1';
 const HOME_SONGS_MINIMIZED_STORAGE_KEY = 'dankiv_home_songs_minimized_v2';
 const HERO_MARQUEE_VISIBLE_STORAGE_KEY = 'dankiv_hero_marquee_visible';
 const SONGS_WINDOW_TAB_STORAGE_KEY = 'dankiv_songs_window_tab';
+
+export type SiteTheme = 'default' | 'aurora';
+
+export function applyDocumentSiteTheme(theme: SiteTheme): void {
+  if (typeof document === 'undefined') return;
+  if (theme === 'aurora') {
+    document.documentElement.setAttribute('data-site-theme', 'aurora');
+  } else {
+    document.documentElement.removeAttribute('data-site-theme');
+  }
+  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    themeColorMeta.setAttribute('content', theme === 'aurora' ? '#040911' : '#181818');
+  }
+}
+
+function readInitialSiteTheme(): SiteTheme {
+  if (typeof window === 'undefined') return 'default';
+  let resolved: SiteTheme = 'default';
+  try {
+    if (localStorage.getItem(SITE_THEME_STORAGE_KEY) === 'aurora') {
+      resolved = 'aurora';
+    }
+  } catch {
+    // Ignore storage error
+  }
+  applyDocumentSiteTheme(resolved);
+  return resolved;
+}
 
 function readInitialSongsWindowTab(): SongsWindowTab {
   if (typeof window === 'undefined') return 'all';
@@ -90,10 +122,6 @@ function readInitialBooleanFlag(key: string, defaultValue: boolean): boolean {
   } catch {
     return defaultValue;
   }
-}
-
-export function readInitialHomeChatExpanded(): boolean {
-  return readInitialBooleanFlag(HOME_CHAT_EXPANDED_STORAGE_KEY, true);
 }
 
 function readInitialSnowfallEnabled(): boolean {
@@ -123,11 +151,10 @@ interface UiState {
   proseHomeBackdrop: boolean;
   poetryImmersionMode: boolean;
   poetrySpaceState: PoetrySpaceState;
+  siteTheme: SiteTheme;
   snowfallEnabled: boolean;
   homeCommunityHubEnabled: boolean;
   heroChatMinimized: boolean;
-  heroNewsVisible: boolean;
-  homeChatVisible: boolean;
   homeSongsMinimized: boolean;
   songsWindowTab: SongsWindowTab;
   songsSortMode: SongsSortMode;
@@ -139,6 +166,16 @@ interface UiState {
   adminDonationNotification: AdminDonationNotification | null;
   latestGhostMessage: GhostMessageState | null;
   newSectionCounts: NewSectionCounts;
+  adminNotifications: AdminNotificationItem[];
+  adminUnreadNotificationsCount: number;
+  adminUnreadIndicators: { yellow: boolean; red: boolean; white: boolean };
+  userNotifications: UserNotificationItem[];
+  userUnreadNotificationsCount: number;
+  userUnreadIndicators: {
+    submission: boolean;
+    feedback: boolean;
+    colors: UserNotificationIndicator[];
+  };
   setActiveSection: (section: SectionId) => void;
   setDeepLinkItemId: (itemId: string | null) => void;
   setDrawerOpen: (open: boolean) => void;
@@ -151,19 +188,18 @@ interface UiState {
   setFeedbackModalOpen: (open: boolean) => void;
   setTelegramModalOpen: (telegramModalOpen: boolean) => void;
   setLeaderboardOpen: (open: boolean) => void;
-  setChatOpen: (open: boolean, persist?: boolean) => void;
+  setChatOpen: (open: boolean) => void;
   setChatFullscreen: (fullscreen: boolean | ((prev: boolean) => boolean)) => void;
   setUserWorksTarget: (target: ChatUserWorksTarget | null) => void;
   setPoetryBackdropStyle: (style: PoetryBackdropStyle | null) => void;
   setProseHomeBackdrop: (active: boolean) => void;
   setPoetryImmersionMode: (active: boolean | ((prev: boolean) => boolean)) => void;
   setPoetrySpaceState: (state: PoetrySpaceState) => void;
+  setSiteTheme: (theme: SiteTheme) => void;
   setSnowfallEnabled: (enabled: boolean | ((prev: boolean) => boolean)) => void;
   setHomeCommunityHubEnabled: (enabled: boolean | ((prev: boolean) => boolean)) => void;
   setHeroChatMinimized: (minimized: boolean | ((prev: boolean) => boolean)) => void;
   toggleHeroChatMinimized: () => void;
-  setHeroNewsVisible: (visible: boolean | ((prev: boolean) => boolean)) => void;
-  setHomeChatVisible: (visible: boolean | ((prev: boolean) => boolean)) => void;
   setHomeSongsMinimized: (minimized: boolean | ((prev: boolean) => boolean)) => void;
   toggleHomeSongsMinimized: () => void;
   setSongsWindowTab: (tab: SongsWindowTab) => void;
@@ -177,6 +213,12 @@ interface UiState {
   markDonationsSeen: (latestId?: string) => void;
   setLatestGhostMessage: (msg: GhostMessageState | null) => void;
   setNewSectionCounts: (counts: NewSectionCounts) => void;
+  setAdminNotificationsState: (payload: AdminNotificationsResponse) => void;
+  removeAdminNotifications: (ids?: string[], deleteAll?: boolean) => void;
+  clearAdminNotificationsState: () => void;
+  setUserNotificationsState: (payload: UserNotificationsResponse) => void;
+  removeUserNotifications: (ids?: string[], deleteAll?: boolean) => void;
+  clearUserNotificationsState: () => void;
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -191,18 +233,17 @@ export const useUiStore = create<UiState>((set) => ({
   feedbackModalOpen: false,
   telegramModalOpen: false,
   leaderboardOpen: false,
-  chatOpen: readInitialHomeChatExpanded(),
+  chatOpen: false,
   chatFullscreen: false,
   userWorksTarget: null,
   poetryBackdropStyle: null,
   proseHomeBackdrop: false,
   poetryImmersionMode: false,
   poetrySpaceState: { swipeDirection: 1 },
+  siteTheme: readInitialSiteTheme(),
   snowfallEnabled: readInitialSnowfallEnabled(),
   homeCommunityHubEnabled: readInitialHomeCommunityHubEnabled(),
   heroChatMinimized: readInitialBooleanFlag(HERO_CHAT_MINIMIZED_STORAGE_KEY, false),
-  heroNewsVisible: readInitialBooleanFlag(HERO_NEWS_VISIBLE_STORAGE_KEY, true),
-  homeChatVisible: readInitialBooleanFlag(HOME_CHAT_VISIBLE_STORAGE_KEY, true),
   homeSongsMinimized: readInitialBooleanFlag(HOME_SONGS_MINIMIZED_STORAGE_KEY, true),
   songsWindowTab: readInitialSongsWindowTab(),
   songsSortMode: 'new',
@@ -214,6 +255,12 @@ export const useUiStore = create<UiState>((set) => ({
   adminDonationNotification: null,
   latestGhostMessage: null,
   newSectionCounts: EMPTY_NEW_SECTION_COUNTS,
+  adminNotifications: [],
+  adminUnreadNotificationsCount: 0,
+  adminUnreadIndicators: { yellow: false, red: false, white: false },
+  userNotifications: [],
+  userUnreadNotificationsCount: 0,
+  userUnreadIndicators: { submission: false, feedback: false, colors: [] },
 
   setActiveSection: (activeSection) => set({ activeSection }),
   setDeepLinkItemId: (deepLinkItemId) => set({ deepLinkItemId }),
@@ -234,20 +281,11 @@ export const useUiStore = create<UiState>((set) => ({
   setFeedbackModalOpen: (feedbackModalOpen) => set({ feedbackModalOpen }),
   setTelegramModalOpen: (telegramModalOpen) => set({ telegramModalOpen }),
   setLeaderboardOpen: (leaderboardOpen) => set({ leaderboardOpen }),
-  setChatOpen: (chatOpen, persist = false) =>
-    set((state) => {
-      if (persist && typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(HOME_CHAT_EXPANDED_STORAGE_KEY, chatOpen ? 'true' : 'false');
-        } catch {
-          // Ignore storage error
-        }
-      }
-      return {
-        chatOpen,
-        chatFullscreen: chatOpen ? state.chatFullscreen : false,
-      };
-    }),
+  setChatOpen: (chatOpen) =>
+    set((state) => ({
+      chatOpen,
+      chatFullscreen: chatOpen ? state.chatFullscreen : false,
+    })),
   setChatFullscreen: (fullscreen) =>
     set((state) => ({
       chatFullscreen:
@@ -262,6 +300,17 @@ export const useUiStore = create<UiState>((set) => ({
         typeof active === 'function' ? active(state.poetryImmersionMode) : active,
     })),
   setPoetrySpaceState: (poetrySpaceState) => set({ poetrySpaceState }),
+  setSiteTheme: (siteTheme) => {
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(SITE_THEME_STORAGE_KEY, siteTheme);
+      } catch {
+        // Ignore storage error
+      }
+      applyDocumentSiteTheme(siteTheme);
+    }
+    set({ siteTheme });
+  },
   setSnowfallEnabled: (enabled) =>
     set((state) => {
       const next = typeof enabled === 'function' ? enabled(state.snowfallEnabled) : enabled;
@@ -317,30 +366,6 @@ export const useUiStore = create<UiState>((set) => ({
         heroChatMinimized: next,
         ...(next ? {} : { heroChatUnreadPing: false }),
       };
-    }),
-  setHeroNewsVisible: (visible) =>
-    set((state) => {
-      const next = typeof visible === 'function' ? visible(state.heroNewsVisible) : visible;
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(HERO_NEWS_VISIBLE_STORAGE_KEY, next ? 'true' : 'false');
-        } catch {
-          // Ignore storage error
-        }
-      }
-      return { heroNewsVisible: next };
-    }),
-  setHomeChatVisible: (visible) =>
-    set((state) => {
-      const next = typeof visible === 'function' ? visible(state.homeChatVisible) : visible;
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(HOME_CHAT_VISIBLE_STORAGE_KEY, next ? 'true' : 'false');
-        } catch {
-          // Ignore storage error
-        }
-      }
-      return { homeChatVisible: next };
     }),
   setHomeSongsMinimized: (minimized) =>
     set((state) => {
@@ -406,4 +431,67 @@ export const useUiStore = create<UiState>((set) => ({
   },
   setLatestGhostMessage: (latestGhostMessage) => set({ latestGhostMessage }),
   setNewSectionCounts: (newSectionCounts) => set({ newSectionCounts }),
+  setAdminNotificationsState: (payload) =>
+    set({
+      adminNotifications: payload.notifications,
+      adminUnreadNotificationsCount: payload.unreadCount,
+      adminUnreadIndicators: payload.unreadIndicators,
+    }),
+  removeAdminNotifications: (ids, deleteAll = false) =>
+    set((state) => {
+      const idSet = new Set(ids || []);
+      const nextList = deleteAll
+        ? []
+        : state.adminNotifications.filter((item) => !idSet.has(item.id));
+      const nextUnread = nextList.filter((item) => item.unread);
+      return {
+        adminNotifications: nextList,
+        adminUnreadNotificationsCount: nextUnread.length,
+        adminUnreadIndicators: {
+          yellow: nextUnread.some((item) => item.indicatorColor === 'yellow'),
+          red: nextUnread.some((item) => item.indicatorColor === 'red'),
+          white: nextUnread.some((item) => item.indicatorColor === 'white'),
+        },
+      };
+    }),
+  clearAdminNotificationsState: () =>
+    set({
+      adminNotifications: [],
+      adminUnreadNotificationsCount: 0,
+      adminUnreadIndicators: { yellow: false, red: false, white: false },
+    }),
+  setUserNotificationsState: (payload) =>
+    set({
+      userNotifications: payload.notifications,
+      userUnreadNotificationsCount: payload.unreadCount,
+      userUnreadIndicators: payload.unreadIndicators,
+    }),
+  removeUserNotifications: (ids, deleteAll = false) =>
+    set((state) => {
+      const idSet = new Set(ids || []);
+      const nextList = deleteAll
+        ? []
+        : state.userNotifications.filter((item) => !idSet.has(item.id));
+      const nextUnread = nextList.filter((item) => item.unread);
+      return {
+        userNotifications: nextList,
+        userUnreadNotificationsCount: nextUnread.length,
+        userUnreadIndicators: {
+          submission: nextUnread.some(
+            (item) =>
+              item.kind === 'poem_reply' ||
+              item.kind === 'prose_reply' ||
+              item.kind === 'song_reply'
+          ),
+          feedback: nextUnread.some((item) => item.kind === 'feedback_reply'),
+          colors: Array.from(new Set(nextUnread.map((item) => item.indicatorColor))),
+        },
+      };
+    }),
+  clearUserNotificationsState: () =>
+    set({
+      userNotifications: [],
+      userUnreadNotificationsCount: 0,
+      userUnreadIndicators: { submission: false, feedback: false, colors: [] },
+    }),
 }));

@@ -97,18 +97,16 @@ export function ProseWeeklyShowcase({
   );
 
   const currentWeekLeaderProse = useMemo(() => {
-    const rated = communityProse.filter((w) => {
-      const date = w.publishedAt?.slice(0, 10);
-      return w.ratingCount > 0 && date && weeklyCurrentPeriod &&
-        date >= weeklyCurrentPeriod.periodStart && date <= weeklyCurrentPeriod.periodEnd;
-    });
+    const rated = communityProse.filter((w) => w.ratingCount > 0);
     if (rated.length === 0) return null;
     return [...rated].sort((a, b) => {
       const avgDiff = (b.ratingAverage || 0) - (a.ratingAverage || 0);
-      if (avgDiff !== 0) return avgDiff;
-      return (b.viewsCount || 0) - (a.viewsCount || 0);
+      if (Math.abs(avgDiff) > 0.001) return avgDiff;
+      const countDiff = (b.ratingCount || 0) - (a.ratingCount || 0);
+      if (countDiff !== 0) return countDiff;
+      return b.reviews.length - a.reviews.length;
     })[0];
-  }, [communityProse, weeklyCurrentPeriod]);
+  }, [communityProse]);
 
   if (weeklySorted.length > 0) {
     return (

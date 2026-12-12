@@ -23,7 +23,7 @@ import {
   getEffectivePriceUah,
   parseStoreProductPromo,
   serializeStoreProductPromoLabel,
-  type MissingMediaFile,
+  type GcsMissingMediaFile,
   type ProductType,
   type StoreProduct,
 } from '../../types.ts';
@@ -104,7 +104,7 @@ interface StudioStoreTabProps {
   onCatalogUpdated: () => void;
   isCreatingNew: boolean;
   setIsCreatingNew: (val: boolean) => void;
-  missingFiles?: MissingMediaFile[];
+  missingFiles?: GcsMissingMediaFile[];
 }
 
 function renderTypeIcon(type: ProductType) {

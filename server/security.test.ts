@@ -5,20 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 import express from 'express';
 import { checkRateLimit, createEndpointRateLimiter } from './db.ts';
-import { consumeMemoryRateLimit } from './persistentRateLimit.ts';
 import { emitProductionAlert, parseSentryDsn } from './monitoring.ts';
 import { buildCspDirectives, createSecurityMiddleware } from './security.ts';
 import { getSqliteDb } from './sqliteStore.ts';
-
-test('In-memory rate limit fallback continues throttling and expires old hits', () => {
-  const key = `fallback-${Date.now()}-${Math.random()}`;
-  assert.strictEqual(consumeMemoryRateLimit(key, 2, 1000, 1000).allowed, true);
-  assert.strictEqual(consumeMemoryRateLimit(key, 2, 1000, 1100).allowed, true);
-  const blocked = consumeMemoryRateLimit(key, 2, 1000, 1200);
-  assert.strictEqual(blocked.allowed, false);
-  assert.ok(blocked.retryAfterSec >= 1);
-  assert.strictEqual(consumeMemoryRateLimit(key, 2, 1000, 2101).allowed, true);
-});
 
 test('buildCspDirectives enforces strict production script-src without unsafe-inline or wildcards', () => {
   const prod = buildCspDirectives(true);

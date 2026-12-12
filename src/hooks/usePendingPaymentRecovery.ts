@@ -34,19 +34,8 @@ function hasAnyPendingPayment(): boolean {
   );
 }
 
-function hasPaymentQueryReturnParams(): boolean {
-  if (typeof window === 'undefined') return false;
-  const params = new URLSearchParams(window.location.search);
-  return (
-    params.has('payment') ||
-    params.has('order') ||
-    params.has('orderCode') ||
-    params.has('invoiceId')
-  );
-}
-
 export function usePendingPaymentRecovery({ getGuestToken }: UsePendingPaymentRecoveryOptions) {
-  const [hasPending, setHasPending] = useState<boolean>(false);
+  const [hasPending, setHasPending] = useState<boolean>(() => hasAnyPendingPayment());
   const inFlightRef = useRef(false);
   const getGuestTokenRef = useRef(getGuestToken);
   getGuestTokenRef.current = getGuestToken;
@@ -291,28 +280,7 @@ export function usePendingPaymentRecovery({ getGuestToken }: UsePendingPaymentRe
 
     window.addEventListener(PENDING_PAYMENT_CHANGED_EVENT, syncPendingState);
     window.addEventListener('storage', onStorage);
-
-    let idleId: number | null = null;
-    let timerId: number | null = null;
-    const w =
-      typeof window !== 'undefined'
-        ? (window as unknown as {
-            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-            cancelIdleCallback?: (id: number) => void;
-          })
-        : null;
-
-    if (hasPaymentQueryReturnParams()) {
-      syncPendingState();
-    } else if (w?.requestIdleCallback) {
-      idleId = w.requestIdleCallback(syncPendingState, { timeout: 1500 });
-    } else if (typeof window !== 'undefined') {
-      timerId = window.setTimeout(syncPendingState, 120);
-    }
-
     return () => {
-      if (idleId !== null) w?.cancelIdleCallback?.(idleId);
-      if (timerId !== null) window.clearTimeout(timerId);
       window.removeEventListener(PENDING_PAYMENT_CHANGED_EVENT, syncPendingState);
       window.removeEventListener('storage', onStorage);
     };

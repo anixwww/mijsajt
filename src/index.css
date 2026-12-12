@@ -192,6 +192,15 @@ html.dark {
   --hero-gradient: linear-gradient(155deg, #181818 0%, #222222 52%, #2A2A2A 100%);
 }
 
+html[data-site-theme="aurora"] {
+  --surface-canvas: #040911;
+  --hero-gradient: none;
+}
+
+html[data-site-theme="aurora"] body {
+  background-color: var(--surface-canvas);
+}
+
 @layer base {
   html,
   body,
@@ -238,7 +247,7 @@ html.dark {
 
 @layer components {
   .btn-editorial-primary {
-    @apply inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-semibold tracking-[0.01em] text-white active:scale-[0.97] rounded-lg shadow-[0_6px_16px_-8px_rgba(30,58,41,0.5)] hover:shadow-[0_8px_22px_-8px_rgba(49,94,60,0.62)] dark:shadow-[0_6px_16px_-8px_rgba(0,0,0,0.65)] dark:hover:shadow-[0_8px_22px_-8px_rgba(0,0,0,0.8)] transition-[transform,box-shadow,opacity] duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-semibold tracking-[0.01em] text-white active:scale-[0.97] rounded-lg shadow-[0_6px_16px_-8px_rgba(30,58,41,0.5)] hover:shadow-[0_8px_22px_-8px_rgba(49,94,60,0.62)] dark:shadow-[0_6px_16px_-8px_rgba(0,0,0,0.65)] dark:hover:shadow-[0_8px_22px_-8px_rgba(0,0,0,0.8)] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none;
     background-image: var(--accent-gradient);
   }
 
@@ -247,7 +256,7 @@ html.dark {
   }
 
   .btn-editorial-ink {
-    @apply inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-semibold tracking-[0.01em] text-white bg-ink dark:bg-cream dark:text-night hover:text-white dark:hover:text-white active:scale-[0.97] rounded-lg shadow-[0_6px_16px_-10px_rgba(20,20,19,0.5)] transition-[transform,background-color,color,opacity] duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-semibold tracking-[0.01em] text-white bg-ink dark:bg-cream dark:text-night hover:text-white dark:hover:text-white active:scale-[0.97] rounded-lg shadow-[0_6px_16px_-10px_rgba(20,20,19,0.5)] transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none;
   }
 
   .btn-editorial-ink:hover {
@@ -263,7 +272,7 @@ html.dark {
   }
 
   .btn-editorial-secondary {
-    @apply inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-medium text-ink dark:text-cream bg-paper-warm/70 dark:bg-night-surface ring-1 ring-inset ring-stone-warm/45 dark:ring-white/15 hover:bg-paper-sand dark:hover:bg-night-soft active:scale-[0.97] rounded-lg transition-[transform,background-color,color,opacity] duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 text-xs font-medium text-ink dark:text-cream bg-paper-warm/70 dark:bg-night-surface ring-1 ring-inset ring-stone-warm/45 dark:ring-white/15 hover:bg-paper-sand dark:hover:bg-night-soft active:scale-[0.97] rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55 disabled:pointer-events-none;
   }
 
   .btn-editorial-ghost {
@@ -271,7 +280,7 @@ html.dark {
   }
 
   .btn-editorial-icon {
-    @apply inline-flex items-center justify-center w-10 h-10 text-ink dark:text-cream bg-paper-warm dark:bg-night-surface hover:bg-ink dark:hover:bg-cream hover:text-white dark:hover:text-night active:scale-[0.94] rounded-xl transition-[transform,background-color,color] duration-150 shrink-0 cursor-pointer;
+    @apply inline-flex items-center justify-center w-10 h-10 text-ink dark:text-cream bg-paper-warm dark:bg-night-surface hover:bg-ink dark:hover:bg-cream hover:text-white dark:hover:text-night active:scale-[0.94] rounded-xl transition-all duration-150 shrink-0 cursor-pointer;
   }
 
   .input-editorial {
@@ -289,6 +298,7 @@ html.dark {
 .touch-card {
   touch-action: pan-y manipulation;
   transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 200ms ease, box-shadow 200ms ease;
+  will-change: transform;
 }
 .touch-card[data-touch-active="true"],
 .touch-card:active {
@@ -706,15 +716,6 @@ html.dark .prose-quote-marker:hover {
   }
 }
 
-@keyframes heroDonorMarqueeRight {
-  0% {
-    transform: translate3d(-50%, 0, 0);
-  }
-  100% {
-    transform: translate3d(0, 0, 0);
-  }
-}
-
 .hero-donor-marquee {
   display: flex;
   flex-wrap: nowrap;
@@ -722,10 +723,6 @@ html.dark .prose-quote-marker:hover {
   animation: heroDonorMarquee var(--donor-marquee-duration, 26s) linear infinite;
   will-change: transform;
   transform: translate3d(0, 0, 0);
-}
-
-.hero-donor-marquee-right {
-  animation-name: heroDonorMarqueeRight;
 }
 
 .hero-donor-marquee-dup {
@@ -747,8 +744,7 @@ html.dark .prose-quote-marker:hover {
   .heart-bloom-petal,
   .counter-pop-bump,
   .vitrine-poem-scroll,
-  .hero-donor-marquee,
-  .hero-donor-marquee-right {
+  .hero-donor-marquee {
     animation: none;
     transform: none;
   }

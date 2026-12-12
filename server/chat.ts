@@ -5,7 +5,6 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { type GuestAccountRecord, type SiteDatabase } from './seedData.ts';
 import {
   CHAT_REACTION_EMOJIS,
-  normalizeHomeMarqueeConfig,
   type ChatAttachmentType,
   type ChatMessageAttachment,
   type ChatMetaState,
@@ -18,13 +17,10 @@ import {
 import {
   cloudSyncState,
   deleteChatMessageInFirestore,
-  getServerFirestoreAccessToken,
-  isFirestorePersistenceActive,
   purgeChatMessagesInFirestore,
   syncChatMessageToFirestore,
   syncDatabaseToFirestore,
   syncPublicUserProfileToFirestore,
-  updateChatMessageInFirestore,
 } from './firestoreSync.ts';
 import {
   checkRateLimit,
@@ -32,8 +28,8 @@ import {
   ensurePostgresDatabaseHydrated,
   getClientIpHash,
   getTrustedWsIp,
-  recordDeletedEntityId,
   saveDatabase,
+  triggerImmediateGcsBackup,
   verifySameOrigin,
 } from './db.ts';
 import { isPostgresActiveRuntime } from './postgresStore.ts';
@@ -60,41 +56,7 @@ import {
 export const CHAT_EDIT_WINDOW_MS = 5 * 60 * 1000;
 export const MAX_STORED_CHAT_MESSAGES = 1000;
 export const DEFAULT_CHAT_PAGE_LIMIT = 100;
-export const CHAT_WS_MAX_CONNECTIONS_PER_IP = 5;
-export const CHAT_WS_CONNECTION_RATE = 20;
-export const CHAT_WS_CONNECTION_WINDOW_MS = 60 * 1000;
 export const SYSTEM_NEWS_AUTHOR_UID = 'system_news';
-
-export function isAllowedChatWebSocketOrigin(origin: string | undefined, host: string | undefined): boolean {
-  if (!origin) return true;
-  if (!host) return false;
-  try {
-    const parsed = new URL(origin);
-    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
-      parsed.host.toLowerCase() === host.split(',')[0].trim().toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
-export function canOpenChatWebSocket(
-  ip: string,
-  activeConnections: number,
-  consumeRateLimit: (key: string, max: number, windowMs: number) => { allowed: boolean }
-): boolean {
-  if (activeConnections >= CHAT_WS_MAX_CONNECTIONS_PER_IP) return false;
-  return consumeRateLimit(`chat-ws-connect:${ip}`, CHAT_WS_CONNECTION_RATE, CHAT_WS_CONNECTION_WINDOW_MS).allowed;
-}
-function trimStoredChatMessages(messages: GlobalChatMessage[]): GlobalChatMessage[] {
-  if (messages.length <= MAX_STORED_CHAT_MESSAGES) return messages;
-  const news = messages.filter((message) => message.isSystem || message.authorUid === SYSTEM_NEWS_AUTHOR_UID);
-  const regular = messages.filter((message) => !message.isSystem && message.authorUid !== SYSTEM_NEWS_AUTHOR_UID);
-  const retainedNews = news.slice(-MAX_STORED_CHAT_MESSAGES);
-  const retainedRegular = regular.slice(-Math.max(0, MAX_STORED_CHAT_MESSAGES - retainedNews.length));
-  return [...retainedRegular, ...retainedNews].sort(
-    (a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)
-  );
-}
 export const SYSTEM_NEWS_AUTHOR_NAME = 'Новини сайту';
 const VALID_ATTACHMENT_TYPES = new Set<ChatAttachmentType>([
   'poem',
@@ -107,7 +69,6 @@ const VALID_ATTACHMENT_TYPES = new Set<ChatAttachmentType>([
 const VALID_REACTION_SET = new Set<string>(CHAT_REACTION_EMOJIS);
 
 interface ChatClientMeta {
-  ip: string;
   uid?: string;
   firebaseUid?: string;
   displayName?: string;
@@ -122,7 +83,7 @@ const chatClients = new Map<WebSocket, ChatClientMeta>();
 const lastChatSentAtByUid = new Map<string, number>();
 const recentSystemNewsByKey = new Map<string, number>();
 
-export function broadcastChatEvent(payload: unknown): void {
+function broadcastChatEvent(payload: unknown): void {
   const encoded = JSON.stringify(payload);
   for (const [client] of chatClients.entries()) {
     if (client.readyState === WebSocket.OPEN) {
@@ -612,7 +573,9 @@ export function appendSystemNewsMessage(
     db.chatMessages = [];
   }
   db.chatMessages.push(record);
-  db.chatMessages = trimStoredChatMessages(db.chatMessages);
+  if (db.chatMessages.length > MAX_STORED_CHAT_MESSAGES) {
+    db.chatMessages = db.chatMessages.slice(-MAX_STORED_CHAT_MESSAGES);
+  }
 
   saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 1500, slices: ['community'] });
   broadcastChatEvent({
@@ -622,7 +585,7 @@ export function appendSystemNewsMessage(
   return record;
 }
 
-export async function appendChatMessage(
+export function appendChatMessage(
   db: SiteDatabase,
   account: GuestAccountRecord,
   rawText: string,
@@ -633,8 +596,9 @@ export async function appendChatMessage(
     attachment?: unknown;
     firebaseUid?: string;
     firebaseIdToken?: string;
+    skipFirestoreSync?: boolean;
   }
-): Promise<{ ok: true; message: GlobalChatMessage } | { ok: false; status: number; error: string; retryAfterSec?: number }> {
+): { ok: true; message: GlobalChatMessage } | { ok: false; status: number; error: string; retryAfterSec?: number } {
   const cleanText = typeof rawText === 'string' ? rawText.trim() : '';
   if (!cleanText) {
     return { ok: false, status: 400, error: 'Введіть текст повідомлення.' };
@@ -717,35 +681,13 @@ export async function appendChatMessage(
     createdAt: nowIso,
   };
 
-  if (process.env.NODE_ENV === 'production') {
-    if (!fbUid) {
-      return { ok: false, status: 503, error: 'Чат тимчасово недоступний: Firebase не підтвердив сеанс.' };
-    }
-    const firestoreToken =
-      (await getServerFirestoreAccessToken().catch(() => '')) || options?.firebaseIdToken;
-    if (!firestoreToken) {
-      return { ok: false, status: 503, error: 'Чат тимчасово недоступний: Firebase не підтвердив сеанс.' };
-    }
-    const synced = await syncChatMessageToFirestore({
-      id: record.id,
-      firebaseUid: fbUid,
-      authorName: record.authorName,
-      authorPhotoUrl: record.authorPhotoUrl,
-      isAdmin: isAuthorAdmin,
-      text: record.text,
-      attachment: record.attachment,
-      replyTo: record.replyTo,
-    }, firestoreToken).catch(() => false);
-    if (!synced) {
-      return { ok: false, status: 503, error: 'Повідомлення не збережене у Firebase.' };
-    }
-  }
-
   if (!Array.isArray(db.chatMessages)) {
     db.chatMessages = [];
   }
   db.chatMessages.push(record);
-  db.chatMessages = trimStoredChatMessages(db.chatMessages);
+  if (db.chatMessages.length > MAX_STORED_CHAT_MESSAGES) {
+    db.chatMessages = db.chatMessages.slice(-MAX_STORED_CHAT_MESSAGES);
+  }
   const nowMs = Date.now();
   lastChatSentAtByUid.set(account.uid, nowMs);
   if (fbUid) lastChatSentAtByUid.set(fbUid, nowMs);
@@ -763,10 +705,25 @@ export async function appendChatMessage(
     ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
   });
 
+  if (!options?.skipFirestoreSync && fbUid && options?.firebaseIdToken) {
+    void syncChatMessageToFirestore(
+      {
+        id: record.id,
+        firebaseUid: fbUid,
+        authorName: record.authorName,
+        authorPhotoUrl: record.authorPhotoUrl,
+        isAdmin: isAuthorAdmin,
+        text: record.text,
+        replyTo: record.replyTo,
+      },
+      options.firebaseIdToken
+    );
+  }
+
   return { ok: true, message: enrichedMessage };
 }
 
-export async function editChatMessage(
+export function editChatMessage(
   db: SiteDatabase,
   id: string,
   rawText: string,
@@ -774,9 +731,8 @@ export async function editChatMessage(
     uid: string;
     firebaseUid?: string;
     isAdmin: boolean;
-    idToken?: string;
   }
-): Promise<{ ok: true; message: GlobalChatMessage } | { ok: false; status: number; error: string }> {
+): { ok: true; message: GlobalChatMessage } | { ok: false; status: number; error: string } {
   const cleanText = typeof rawText === 'string' ? rawText.trim() : '';
   if (!cleanText) {
     return { ok: false, status: 400, error: 'Текст повідомлення не може бути порожнім.' };
@@ -811,17 +767,8 @@ export async function editChatMessage(
     }
   }
 
-  const editedAt = new Date().toISOString();
-  if (process.env.NODE_ENV === 'production') {
-    const userToken = actor.idToken;
-    if (!userToken) return { ok: false, status: 503, error: 'Firebase не підтвердив редагування.' };
-    const updateToken = (await getServerFirestoreAccessToken().catch(() => '')) || userToken;
-    const synced = await updateChatMessageInFirestore(target.id, { text: cleanText, editedAt }, updateToken)
-      .catch(() => false);
-    if (!synced) return { ok: false, status: 503, error: 'Редагування не збережене у Firebase.' };
-  }
   target.text = cleanText;
-  target.editedAt = editedAt;
+  target.editedAt = new Date().toISOString();
 
   const meta = ensureChatMeta(db);
   let metaChanged = false;
@@ -845,13 +792,12 @@ export async function editChatMessage(
   return { ok: true, message: enriched };
 }
 
-export async function toggleChatReaction(
+export function toggleChatReaction(
   db: SiteDatabase,
   id: string,
   rawEmoji: string,
-  actorUid: string,
-  idToken?: string
-): Promise<{ ok: true; id: string; reactions: Record<string, string[]> } | { ok: false; status: number; error: string }> {
+  actorUid: string
+): { ok: true; id: string; reactions: Record<string, string[]> } | { ok: false; status: number; error: string } {
   const emoji = typeof rawEmoji === 'string' ? rawEmoji.trim() : '';
   if (!VALID_REACTION_SET.has(emoji)) {
     return { ok: false, status: 400, error: 'Непідтримувана реакція.' };
@@ -883,14 +829,6 @@ export async function toggleChatReaction(
     }
   } else {
     nextReactions[emoji] = [...existingUsers, actorUid].slice(-200);
-  }
-
-  if (process.env.NODE_ENV === 'production') {
-    const userToken = idToken;
-    if (!userToken) return { ok: false, status: 503, error: 'Firebase не підтвердив реакцію.' };
-    const updateToken = (await getServerFirestoreAccessToken().catch(() => '')) || userToken;
-    const synced = await updateChatMessageInFirestore(target.id, { reactions: nextReactions }, updateToken).catch(() => false);
-    if (!synced) return { ok: false, status: 503, error: 'Реакція не збережена у Firebase.' };
   }
 
   if (Object.keys(nextReactions).length > 0) {
@@ -1108,7 +1046,7 @@ export function createChatReport(
   return { ok: true, report, alreadyReported: false };
 }
 
-async function removeChatMessage(
+function removeChatMessage(
   db: SiteDatabase,
   id: string,
   actor: {
@@ -1116,13 +1054,21 @@ async function removeChatMessage(
     firebaseUid?: string;
     isAdmin: boolean;
     idToken?: string;
+    skipFirestoreSync?: boolean;
   }
-): Promise<{ ok: true; deletedId: string } | { ok: false; status: number; error: string }> {
+): { ok: true; deletedId: string } | { ok: false; status: number; error: string } {
   if (!Array.isArray(db.chatMessages)) {
+    if (actor.skipFirestoreSync) {
+      return { ok: true, deletedId: id };
+    }
     return { ok: false, status: 404, error: 'Повідомлення не знайдено.' };
   }
   const index = db.chatMessages.findIndex((m) => m.id === id);
   if (index === -1) {
+    if (actor.skipFirestoreSync) {
+      broadcastChatEvent({ type: 'chat:deleted', id });
+      return { ok: true, deletedId: id };
+    }
     return { ok: false, status: 404, error: 'Повідомлення не знайдено.' };
   }
   const target = db.chatMessages[index];
@@ -1132,16 +1078,7 @@ async function removeChatMessage(
   if (!isOwner && !actor.isAdmin) {
     return { ok: false, status: 403, error: 'Ви можете видаляти лише власні повідомлення.' };
   }
-  if (isFirestorePersistenceActive()) {
-    if (process.env.NODE_ENV === 'production') {
-      const synced = await deleteChatMessageInFirestore(id, actor.idToken || '').catch(() => false);
-      if (!synced) return { ok: false, status: 503, error: 'Видалення не збережене у Firebase.' };
-    } else {
-      await deleteChatMessageInFirestore(id, actor.idToken || '').catch(() => false);
-    }
-  }
   db.chatMessages.splice(index, 1);
-  recordDeletedEntityId(db, 'chatMessage', id);
 
   const meta = ensureChatMeta(db);
   let metaChanged = false;
@@ -1150,14 +1087,13 @@ async function removeChatMessage(
     metaChanged = true;
   }
 
-  saveDatabase(db, {
-    bumpCatalogRevision: false,
-    flushDelayMs: 0,
-    slices: ['meta', 'community'],
-  });
+  saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 1500, slices: ['community'] });
   broadcastChatEvent({ type: 'chat:deleted', id });
   if (metaChanged) {
     broadcastChatEvent({ type: 'chat:meta', chatMeta: getPublicChatMeta(db) });
+  }
+  if (!actor.skipFirestoreSync && actor.idToken) {
+    void deleteChatMessageInFirestore(id, actor.idToken);
   }
   return { ok: true, deletedId: id };
 }
@@ -1190,36 +1126,6 @@ export function clearAllChatMessages(db: SiteDatabase): {
 }
 
 export function registerChatRoutes(app: express.Express): void {
-  app.post('/api/chat/news', async (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    if (!verifySameOrigin(req)) {
-      res.status(403).json({ error: 'Запит із зовнішнього джерела заблоковано.' });
-      return;
-    }
-    const db = ensureDatabase();
-    const token = extractBearerToken(req) || '';
-    const auth = await authenticateGuestTokenFast(token, db);
-    if (!auth.ok) {
-      res.status(auth.status).json({ error: auth.error });
-      return;
-    }
-    if (!auth.isAdmin) {
-      res.status(403).json({ error: 'Публікувати новини може лише адміністратор.' });
-      return;
-    }
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-    if (!text || text.length > 600) {
-      res.status(400).json({ error: 'Текст новини має містити від 1 до 600 символів.' });
-      return;
-    }
-    const message = appendSystemNewsMessage(db, { systemKind: 'literary_news', text });
-    if (!message) {
-      res.status(400).json({ error: 'Не вдалося створити новину.' });
-      return;
-    }
-    res.status(201).json({ message });
-  });
-
   app.get('/api/chat/messages', async (req: Request, res: Response) => {
     const db = ensureDatabase();
     if (!isPostgresActiveRuntime() && !cloudSyncState.communityHydrated) {
@@ -1250,7 +1156,11 @@ export function registerChatRoutes(app: express.Express): void {
     const chatClearedAt = getEffectiveChatClearedIso(db);
 
     res.setHeader('Vary', 'Authorization, Cookie');
-    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    if (optionalAuth || beforeCursor) {
+      res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=10, stale-while-revalidate=30');
+    }
 
     res.json({
       messages: page.messages,
@@ -1509,14 +1419,15 @@ export function registerChatRoutes(app: express.Express): void {
       return;
     }
 
-    const { id, text, replyToId, attachment, clientMessageId } = req.body as {
+    const { id, text, replyToId, attachment, clientMessageId, skipFirestoreSync } = req.body as {
       id?: string;
       text?: string;
       replyToId?: string;
       attachment?: unknown;
       clientMessageId?: string;
+      skipFirestoreSync?: boolean;
     };
-    const result = await appendChatMessage(db, auth.account, text || '', replyToId, {
+    const result = appendChatMessage(db, auth.account, text || '', replyToId, {
       id: typeof id === 'string' ? id.trim() : undefined,
       attachment,
       clientMessageId:
@@ -1525,6 +1436,7 @@ export function registerChatRoutes(app: express.Express): void {
           : undefined,
       firebaseUid: auth.firebaseClaims?.uid || auth.account.googleUid,
       firebaseIdToken: auth.firebaseIdToken,
+      skipFirestoreSync: Boolean(skipFirestoreSync),
     });
     if (!result.ok) {
       if (result.retryAfterSec) {
@@ -1550,11 +1462,10 @@ export function registerChatRoutes(app: express.Express): void {
       return;
     }
     const { text } = req.body as { text?: string };
-    const result = await editChatMessage(db, req.params.id, text || '', {
+    const result = editChatMessage(db, req.params.id, text || '', {
       uid: auth.account.uid,
       firebaseUid: auth.firebaseClaims?.uid || auth.account.googleUid,
       isAdmin: auth.isAdmin,
-      idToken: auth.firebaseIdToken,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
@@ -1586,7 +1497,7 @@ export function registerChatRoutes(app: express.Express): void {
 
     const { emoji } = req.body as { emoji?: string };
     const actorUid = auth.firebaseClaims?.uid || auth.account.googleUid || auth.account.uid;
-    const result = await toggleChatReaction(db, req.params.id, emoji || '', actorUid, auth.firebaseIdToken);
+    const result = toggleChatReaction(db, req.params.id, emoji || '', actorUid);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;
@@ -1785,11 +1696,16 @@ export function registerChatRoutes(app: express.Express): void {
       res.status(auth.status).json({ error: auth.error });
       return;
     }
-    const result = await removeChatMessage(db, req.params.id, {
+    const skipFirestoreSync =
+      req.query.skipFirestoreSync === '1' ||
+      req.query.skipFirestoreSync === 'true' ||
+      Boolean((req.body as { skipFirestoreSync?: boolean } | undefined)?.skipFirestoreSync);
+    const result = removeChatMessage(db, req.params.id, {
       uid: auth.account.uid,
       firebaseUid: auth.firebaseClaims?.uid || auth.account.googleUid,
       isAdmin: auth.isAdmin,
       idToken: auth.firebaseIdToken,
+      skipFirestoreSync,
     });
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
@@ -1818,17 +1734,20 @@ export function registerChatRoutes(app: express.Express): void {
       return;
     }
     const result = clearAllChatMessages(db);
-    const skipFirestoreSync = isPostgresActiveRuntime();
+    const skipFirestoreSync =
+      isPostgresActiveRuntime() ||
+      req.query.skipFirestoreSync === '1' ||
+      req.query.skipFirestoreSync === 'true' ||
+      Boolean((req.body as { skipFirestoreSync?: boolean } | undefined)?.skipFirestoreSync);
+    if (!skipFirestoreSync) {
+      void triggerImmediateGcsBackup('chat_cleared');
+    }
     const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
     let firestore: { ok: boolean; deletedDocs: number } = { ok: true, deletedDocs: 0 };
     if (!skipFirestoreSync) {
       firestore = await purgeChatMessagesInFirestore(adminToken || undefined);
-      const metaSynced = adminToken
-        ? await syncDatabaseToFirestore(db, adminToken, adminAuth.claims.uid, ['meta']).catch(() => false)
-        : false;
-      if (process.env.NODE_ENV === 'production' && (!adminToken || !firestore.ok || !metaSynced)) {
-        res.status(503).json({ error: 'Очищення чату не підтверджене Firebase.', firestore });
-        return;
+      if (adminToken) {
+        await syncDatabaseToFirestore(db, adminToken, adminAuth.claims.uid, ['meta']).catch(() => false);
       }
     }
     res.json({ ...result, firestore });
@@ -1844,16 +1763,6 @@ export function attachChatWebSocket(httpServer: http.Server): void {
       if (url.pathname !== '/ws/chat') {
         return;
       }
-      const rawIp = getTrustedWsIp(request);
-      const activeConnections = [...chatClients.values()].filter((meta) => meta.ip === rawIp).length;
-      if (
-        !isAllowedChatWebSocketOrigin(request.headers.origin, request.headers.host) ||
-        !canOpenChatWebSocket(rawIp, activeConnections, checkRateLimit)
-      ) {
-        socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
       chatWss.handleUpgrade(request, socket, head, (ws) => {
         chatWss.emit('connection', ws, request);
       });
@@ -1867,7 +1776,6 @@ export function attachChatWebSocket(httpServer: http.Server): void {
     const ipHash = crypto.createHash('sha256').update(rawIp).digest('hex');
 
     const meta: ChatClientMeta = {
-      ip: rawIp,
       ipHash,
       isAlive: true,
     };
@@ -1893,7 +1801,6 @@ export function attachChatWebSocket(httpServer: http.Server): void {
           totalCount: page.totalCount,
           onlineCount: chatClients.size,
           chatMeta: getPublicChatMeta(targetDb),
-          homeMarquee: normalizeHomeMarqueeConfig(targetDb.homeMarquee),
           ...(chatClearedAt ? { chatClearedAt } : {}),
         })
       );
@@ -1924,6 +1831,7 @@ export function attachChatWebSocket(httpServer: http.Server): void {
           replyToId?: string;
           attachment?: unknown;
           clientMessageId?: string;
+          skipFirestoreSync?: boolean;
         };
         if (!parsed || typeof parsed.type !== 'string') return;
 
@@ -2074,7 +1982,7 @@ export function attachChatWebSocket(httpServer: http.Server): void {
             return;
           }
 
-          const result = await appendChatMessage(
+          const result = appendChatMessage(
             currentDb,
             account,
             parsed.text || '',
@@ -2088,6 +1996,7 @@ export function attachChatWebSocket(httpServer: http.Server): void {
                   : undefined,
               firebaseUid: meta.firebaseUid || account.googleUid,
               firebaseIdToken: meta.firebaseIdToken,
+              skipFirestoreSync: Boolean(parsed.skipFirestoreSync),
             }
           );
           if (!result.ok) {
@@ -2123,11 +2032,10 @@ export function attachChatWebSocket(httpServer: http.Server): void {
             ws.close(4003, 'Blocked');
             return;
           }
-          const result = await editChatMessage(currentDb, parsed.id, parsed.text || '', {
+          const result = editChatMessage(currentDb, parsed.id, parsed.text || '', {
             uid: meta.uid,
             firebaseUid: meta.firebaseUid,
             isAdmin: Boolean(meta.isAdmin),
-            idToken: meta.firebaseIdToken,
           });
           if (!result.ok) {
             ws.send(JSON.stringify({ type: 'chat:error', error: result.error }));
@@ -2156,7 +2064,7 @@ export function attachChatWebSocket(httpServer: http.Server): void {
           const rate = checkRateLimit(`chat-react:${meta.uid}:${meta.ipHash}`, 60, 60 * 1000);
           if (!rate.allowed) return;
           const actorUid = meta.firebaseUid || meta.uid;
-          const result = await toggleChatReaction(currentDb, parsed.id, parsed.emoji, actorUid, meta.firebaseIdToken);
+          const result = toggleChatReaction(currentDb, parsed.id, parsed.emoji, actorUid);
           if (!result.ok) {
             ws.send(JSON.stringify({ type: 'chat:error', error: result.error }));
           }
@@ -2186,11 +2094,12 @@ export function attachChatWebSocket(httpServer: http.Server): void {
             ws.close(4003, 'Blocked');
             return;
           }
-          const result = await removeChatMessage(currentDb, parsed.id, {
+          const result = removeChatMessage(currentDb, parsed.id, {
             uid: meta.uid,
             firebaseUid: meta.firebaseUid,
             isAdmin: Boolean(meta.isAdmin),
             idToken: meta.firebaseIdToken,
+            skipFirestoreSync: Boolean(parsed.skipFirestoreSync),
           });
           if (!result.ok) {
             ws.send(JSON.stringify({ type: 'chat:error', error: result.error }));

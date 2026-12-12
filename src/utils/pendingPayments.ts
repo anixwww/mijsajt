@@ -401,7 +401,7 @@ export async function startMonobankDonationIntent(options: {
             : {}),
           createdAtMs: Date.now(),
           donorName: isAnonymous
-            ? 'Анонім'
+            ? 'Добродій'
             : typeof data.donorName === 'string' && data.donorName
               ? data.donorName
               : guestUser?.displayName,

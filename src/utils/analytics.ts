@@ -84,9 +84,7 @@ function flushQueue(useBeacon = false): void {
   if (pendingEvents.length === 0) return;
   const batch = pendingEvents;
   pendingEvents = [];
-  for (let i = 0; i < batch.length; i += 20) {
-    sendEventsPayload(batch.slice(i, i + 20), useBeacon);
-  }
+  sendEventsPayload(batch, useBeacon);
 }
 
 function scheduleFlush(): void {
@@ -94,7 +92,7 @@ function scheduleFlush(): void {
   flushTimer = window.setTimeout(() => {
     flushTimer = null;
     flushQueue(false);
-  }, 15_000);
+  }, 2500);
 }
 
 function flushCurrentDwell(resetTimer: boolean): void {
@@ -161,7 +159,6 @@ export function setActiveMoment(moment: {
 }
 
 let lastTrackedKyivDate = '';
-let sessionVisitDispatched = false;
 
 function getClientKyivDateKey(): string {
   try {
@@ -178,7 +175,6 @@ function getClientKyivDateKey(): string {
 
 function trackSessionVisit(entrySection?: string): void {
   if (typeof window === 'undefined') return;
-  sessionVisitDispatched = true;
   lastTrackedKyivDate = getClientKyivDateKey();
 
   const sessionId = getSessionId();
@@ -218,33 +214,9 @@ export function initBehaviorAnalytics(entrySection?: string): () => void {
   if (typeof window === 'undefined') return () => {};
   getSessionId();
   sessionStartMs = Date.now();
-  sessionVisitDispatched = false;
-
-  const w = window as unknown as {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-    cancelIdleCallback?: (id: number) => void;
-  };
-  let idleVisitId: number | null = null;
-  let timerVisitId: number | null = null;
-
-  const dispatchInitialVisit = () => {
-    idleVisitId = null;
-    timerVisitId = null;
-    if (!sessionVisitDispatched) {
-      trackSessionVisit(entrySection);
-    }
-  };
-
-  if (w.requestIdleCallback) {
-    idleVisitId = w.requestIdleCallback(dispatchInitialVisit, { timeout: 2200 });
-  } else {
-    timerVisitId = window.setTimeout(dispatchInitialVisit, 700);
-  }
+  trackSessionVisit(entrySection);
 
   const handleExitFlush = () => {
-    if (!sessionVisitDispatched) {
-      trackSessionVisit(entrySection);
-    }
     flushCurrentDwell(true);
     if (!exitTrackedForHide) {
       exitTrackedForHide = true;
@@ -268,7 +240,7 @@ export function initBehaviorAnalytics(entrySection?: string): () => void {
       if (currentMoment) {
         currentMoment.startedAtMs = Date.now();
       }
-      if (sessionVisitDispatched && getClientKyivDateKey() !== lastTrackedKyivDate) {
+      if (getClientKyivDateKey() !== lastTrackedKyivDate) {
         trackSessionVisit(entrySection);
       }
     }
@@ -282,8 +254,6 @@ export function initBehaviorAnalytics(entrySection?: string): () => void {
   window.addEventListener('pagehide', onPageHide);
 
   return () => {
-    if (idleVisitId !== null) w.cancelIdleCallback?.(idleVisitId);
-    if (timerVisitId !== null) window.clearTimeout(timerVisitId);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('pagehide', onPageHide);
     flushCurrentDwell(false);

@@ -169,15 +169,9 @@ export const ProductPriceDisplay = memo(function ProductPriceDisplay({
 
   const salePriceColorClass = hasCustomSurface
     ? isLightCustomSurface
-      ? 'text-[#B91C1C]'
-      : 'text-[#FECDD3]'
+      ? 'text-[#DC2626]'
+      : 'text-[#FB7185]'
     : 'text-[#E11D48] dark:text-[#FB7185]';
-
-  const discountBadgeClass = hasCustomSurface
-    ? isLightCustomSurface
-      ? 'bg-black/[0.1] text-[#991B1B]'
-      : 'bg-white/[0.16] text-[#FDFCFA]'
-    : 'bg-rose-500/14 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300';
 
   if (hasDiscount) {
     return (
@@ -197,7 +191,7 @@ export const ProductPriceDisplay = memo(function ProductPriceDisplay({
           <span className={`ml-0.5 ${size === 'modal' ? 'text-sm' : 'text-xs'}`}>₴</span>
         </span>
         {showDiscountBadge && discountPct > 0 && (
-          <span className={`self-center inline-flex items-center rounded px-1.5 py-[1px] text-xs font-semibold leading-tight tabular-nums whitespace-nowrap ${discountBadgeClass}`}>
+          <span className="self-center inline-flex items-center rounded px-1.5 py-[1px] bg-rose-500/14 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-semibold leading-tight tabular-nums whitespace-nowrap">
             −{discountPct}%
           </span>
         )}

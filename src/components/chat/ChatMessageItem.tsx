@@ -3,7 +3,6 @@ import {
   useCallback,
   useEffect,
   useRef,
-  useState,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
 } from 'react';
@@ -17,6 +16,7 @@ import {
   Pin,
   PinOff,
   Play,
+  SmilePlus,
   Trash2,
   VolumeX,
   X,
@@ -33,7 +33,6 @@ import {
   resolveMessageSongAttachment,
 } from '../../utils/chatPlayback.ts';
 import { doesMessageMentionUser } from '../../utils/chatMentions.ts';
-import { resolveSystemNewsKind } from '../../utils/chatFirestore.ts';
 import { triggerHapticFeedback } from '../../utils/haptics.ts';
 import { UserRankBadges } from '../UserRankBadges.tsx';
 import {
@@ -43,14 +42,12 @@ import {
   formatDateDivider,
   formatMessageTime,
   getDateKey,
-  getSystemNewsIconColorClass,
   renderHighlightedText,
   SystemNewsIcon,
 } from './chatHelpers.tsx';
 
 export interface ChatMessageRowData {
   messages: GlobalChatMessage[];
-  compact?: boolean;
   guestUserUid?: string;
   guestUserFirebaseUid?: string;
   guestUserDisplayName?: string;
@@ -101,7 +98,6 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   guestUserDisplayName,
   isAdmin,
   isSignedIn,
-  compact = false,
   confirmDeleteId,
   activeActionMenuId,
   activeReactionPickerId,
@@ -145,7 +141,6 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   guestUserDisplayName?: string;
   isAdmin: boolean;
   isSignedIn: boolean;
-  compact?: boolean;
   confirmDeleteId: string | null;
   activeActionMenuId: string | null;
   activeReactionPickerId: string | null;
@@ -181,7 +176,6 @@ export const ChatMessageItem = memo(function ChatMessageItem({
 }) {
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
-  const lastLongPressAtRef = useRef(0);
 
   const cancelLongPress = useCallback(() => {
     if (longPressTimerRef.current !== null) {
@@ -205,7 +199,6 @@ export const ChatMessageItem = memo(function ChatMessageItem({
       longPressTimerRef.current = window.setTimeout(() => {
         longPressTimerRef.current = null;
         longPressOriginRef.current = null;
-        lastLongPressAtRef.current = Date.now();
         triggerHapticFeedback(14);
         onLongPress(msg);
       }, 420);
@@ -240,59 +233,16 @@ export const ChatMessageItem = memo(function ChatMessageItem({
     );
   const canDelete = isOwn || isAdmin;
   const createdMs = Date.parse(msg.createdAt);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const canEdit =
+    !isSystemMsg &&
+    isOwn &&
+    (isAdmin || (Number.isFinite(createdMs) && Date.now() - createdMs <= EDIT_WINDOW_MS));
   const isConfirmingDelete = confirmDeleteId === msg.id;
   const isEditing = editingMessageId === msg.id;
   const showActionMenu = activeActionMenuId === msg.id;
   const showReactionPicker = activeReactionPickerId === msg.id;
   const showMuteMenu = activeMuteMenuId === msg.id;
   const anyTrayOpen = showActionMenu || showReactionPicker || showMuteMenu || isConfirmingDelete;
-
-  useEffect(() => {
-    if (
-      !showActionMenu ||
-      isEditing ||
-      isSystemMsg ||
-      !isOwn ||
-      !Number.isFinite(createdMs)
-    ) {
-      return;
-    }
-    const now = Date.now();
-    setNowMs(now);
-    if (now - createdMs >= EDIT_WINDOW_MS) {
-      return;
-    }
-    const intervalId = window.setInterval(() => {
-      const tickNow = Date.now();
-      setNowMs(tickNow);
-      if (tickNow - createdMs >= EDIT_WINDOW_MS) {
-        window.clearInterval(intervalId);
-      }
-    }, 500);
-    return () => window.clearInterval(intervalId);
-  }, [showActionMenu, isEditing, isSystemMsg, isOwn, createdMs]);
-
-  const effectiveNowMs = Math.max(nowMs, Date.now());
-  const remainingEditMs = Number.isFinite(createdMs)
-    ? EDIT_WINDOW_MS - (effectiveNowMs - createdMs)
-    : -1;
-  const canEdit =
-    !isSystemMsg &&
-    isOwn &&
-    (isAdmin || (Number.isFinite(createdMs) && remainingEditMs > 0));
-  const editCountdownLabel =
-    canEdit && Number.isFinite(createdMs) && remainingEditMs > 0
-      ? (() => {
-          const totalSeconds = Math.min(
-            Math.ceil(EDIT_WINDOW_MS / 1000),
-            Math.max(1, Math.ceil(remainingEditMs / 1000))
-          );
-          const minutes = Math.floor(totalSeconds / 60);
-          const seconds = totalSeconds % 60;
-          return `${minutes}:${String(seconds).padStart(2, '0')}`;
-        })()
-      : null;
 
   const isAdminMsg = Boolean(msg.isAdmin) && !isSystemMsg;
   const donorRank = !isAdminMsg && !isSystemMsg ? msg.authorBadges?.donorRank : undefined;
@@ -314,9 +264,8 @@ export const ChatMessageItem = memo(function ChatMessageItem({
 
   const outerFrameClass = 'rounded-xl';
 
-  const innerSurfaceClass = compact
-    ? 'rounded-xl bg-transparent'
-    : 'rounded-xl bg-white/[0.028] hover:bg-white/[0.045]';
+  const innerSurfaceClass =
+    'rounded-xl bg-white/[0.028] hover:bg-white/[0.045]';
 
   const avatarRingClass = '';
 
@@ -347,32 +296,21 @@ export const ChatMessageItem = memo(function ChatMessageItem({
       onPointerMove={handlePointerMove}
       onPointerUp={cancelLongPress}
       onPointerCancel={cancelLongPress}
-      onDoubleClick={(e) => {
-        if (!isSignedIn || (e.target as HTMLElement | null)?.closest('button, a, input, textarea')) {
-          return;
-        }
-        triggerHapticFeedback(8);
-        onToggleReactionPicker(msg.id);
-      }}
       onContextMenu={(e) => {
+        if (!onLongPress) return;
         const target = e.target as HTMLElement | null;
         if (target?.closest('button, a, input, textarea')) return;
         e.preventDefault();
-        if (Date.now() - lastLongPressAtRef.current < 1200) {
-          lastLongPressAtRef.current = 0;
-          return;
-        }
-        if (hasSecondaryActions) onToggleActionMenu(msg.id);
+        triggerHapticFeedback(12);
+        onLongPress(msg);
       }}
-      className={`group relative flex items-start touch-manipulation ${compact ? 'gap-2' : 'gap-2.5 sm:gap-3'} transition-colors select-text ${
+      className={`group relative flex items-start gap-2.5 sm:gap-3 transition-colors select-text ${
         hasFramedCard
-          ? `${compact ? 'px-2.5 py-2' : 'px-3 py-2.5'} ${innerSurfaceClass}`
-          : `${compact ? (isGrouped ? 'px-2 py-0.5' : 'px-2 pt-1.5 pb-1') : isGrouped ? 'px-2.5 sm:px-3 py-1' : 'px-2.5 sm:px-3 pt-2 pb-1.5'} rounded-xl ${
-              compact
-                ? 'bg-transparent'
-                : isOwn && !isAdminMsg
-                  ? 'bg-white/[0.03] hover:bg-white/[0.055]'
-                  : 'hover:bg-white/[0.035]'
+          ? `px-3 py-2.5 ${innerSurfaceClass}`
+          : `${isGrouped ? 'px-2.5 sm:px-3 py-1' : 'px-2.5 sm:px-3 pt-2 pb-1.5'} rounded-xl ${
+              isOwn && !isAdminMsg
+                ? 'bg-white/[0.03] hover:bg-white/[0.055]'
+                : 'hover:bg-white/[0.035]'
             }`
       } ${highlightSurfaceClass}`}
     >
@@ -409,10 +347,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-night-elevated ${avatarRingClass}`}
         >
           {isSystemMsg ? (
-            <SystemNewsIcon
-              kind={resolveSystemNewsKind(msg)}
-              className={`w-4 h-4 ${getSystemNewsIconColorClass(resolveSystemNewsKind(msg), 'dark')}`}
-            />
+            <SystemNewsIcon kind={msg.systemKind} className="w-4 h-4 text-parchment/80" />
           ) : (
             <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
           )}
@@ -480,31 +415,57 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           </div>
         )}
 
-        {/* Quick floating action trigger (clean icon without box/background) */}
-        {!isEditing && hasSecondaryActions && (
+        {/* Quick floating action bar (hover/focus on desktop, clean icon trigger on mobile) */}
+        {!isEditing && (
           <div
             className={`absolute ${
               isGrouped ? 'top-0.5' : 'top-1.5'
-            } right-2 z-10 flex items-center transition-opacity ${
+            } right-2 z-10 flex items-center gap-0.5 px-1 py-0.5 rounded-lg bg-night-elevated/95 border border-white/10 shadow-md transition-opacity ${
               anyTrayOpen
                 ? 'opacity-100 pointer-events-auto'
                 : 'opacity-85 md:opacity-0 md:pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:group-focus-within:opacity-100 md:group-focus-within:pointer-events-auto'
             }`}
           >
+            {isSignedIn && (
+              <button
+                type="button"
+                onClick={() => onToggleReactionPicker(msg.id)}
+                title="Додати реакцію"
+                aria-label="Додати реакцію"
+                className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                  showReactionPicker
+                    ? 'bg-white/15 text-paper'
+                    : 'text-parchment hover:text-paper hover:bg-white/10'
+                }`}
+              >
+                <SmilePlus className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onToggleActionMenu(msg.id)}
-              title="Ще дії"
-              aria-label="Додаткові дії для повідомлення"
-              aria-expanded={showActionMenu}
-              className={`w-7 h-7 flex items-center justify-center bg-transparent border-0 transition-colors cursor-pointer ${
-                showActionMenu || showMuteMenu || isConfirmingDelete
-                  ? 'text-paper'
-                  : 'text-parchment/75 hover:text-paper'
-              }`}
+              onClick={() => onReply(msg)}
+              title="Відповісти"
+              aria-label={`Відповісти ${msg.authorName}`}
+              className="w-7 h-7 rounded-md flex items-center justify-center text-parchment hover:text-paper hover:bg-white/10 transition-colors cursor-pointer"
             >
-              <MoreHorizontal className="w-4 h-4" />
+              <CornerUpLeft className="w-3.5 h-3.5" />
             </button>
+            {hasSecondaryActions && (
+              <button
+                type="button"
+                onClick={() => onToggleActionMenu(msg.id)}
+                title="Ще дії"
+                aria-label="Додаткові дії для повідомлення"
+                aria-expanded={showActionMenu}
+                className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                  showActionMenu || showMuteMenu || isConfirmingDelete
+                    ? 'bg-white/15 text-paper'
+                    : 'text-parchment hover:text-paper hover:bg-white/10'
+                }`}
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         )}
 
@@ -585,7 +546,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           if (
             isSystemMsg &&
             ((effectiveAttachment && (effectiveAttachment.type as string) !== 'radio') ||
-              resolveSystemNewsKind(msg) === 'donation')
+              msg.systemKind === 'donation')
           ) {
             if (isSongAttachment && effectiveAttachment) {
               return (
@@ -636,17 +597,13 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                     onOpenAttachment?.(effectiveAttachment);
                     return;
                   }
-                  if (resolveSystemNewsKind(msg) === 'donation') {
+                  if (msg.systemKind === 'donation') {
                     const uiState = useUiStore.getState();
                     uiState.setChatOpen(false);
                     uiState.setLeaderboardOpen(true);
                   }
                 }}
-                className={`block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap pr-10 md:pr-4 transition-colors cursor-pointer ${
-                  resolveSystemNewsKind(msg) === 'donation'
-                    ? 'font-medium text-white hover:text-white'
-                    : 'text-cream/95 hover:text-paper'
-                } hover:underline decoration-white/35 underline-offset-2`}
+                className="block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap pr-10 md:pr-4 transition-colors cursor-pointer text-cream/95 hover:text-paper hover:underline decoration-white/35 underline-offset-2"
               >
                 {renderHighlightedText(msg.text, searchQuery, guestUserDisplayName)}
                 {isGrouped && msg.editedAt && (
@@ -668,7 +625,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
 
         {/* Reactions Row */}
         {reactionEntries.length > 0 && (
-          <div className="flex items-center gap-2.5 pt-0.5 flex-wrap">
+          <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
             {reactionEntries.map(([emoji, users]) => {
               const reactedByMe = Boolean(
                 (guestUserUid && users.includes(guestUserUid)) ||
@@ -681,13 +638,13 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                   data-haptic-like="1"
                   onClick={() => onToggleReaction(msg.id, emoji)}
                   disabled={!isSignedIn}
-                  className={`inline-flex items-center gap-1 p-0 bg-transparent border-0 text-xs transition-opacity ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs border transition-colors ${
                     reactedByMe
-                      ? 'text-paper font-semibold opacity-100'
-                      : 'text-parchment/75 hover:text-paper hover:opacity-100'
+                      ? 'bg-silver/20 border-silver/50 text-paper'
+                      : 'bg-white/[0.04] border-white/10 text-parchment hover:bg-white/10'
                   } ${isSignedIn ? 'cursor-pointer active:scale-95' : 'cursor-default'}`}
                 >
-                  <span className="text-sm leading-none">{emoji}</span>
+                  <span>{emoji}</span>
                   <span className="tabular-nums font-medium">{users.length}</span>
                 </button>
               );
@@ -697,7 +654,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
 
         {/* Inline Quick Reaction Picker */}
         {showReactionPicker && (
-          <div className="flex items-center gap-2 pt-1 flex-wrap">
+          <div className="flex items-center gap-1 pt-1 flex-wrap">
             {CHAT_REACTION_EMOJIS.map((emoji) => {
               const list = msg.reactions?.[emoji];
               const reactedByMe = Boolean(
@@ -711,8 +668,10 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                   type="button"
                   data-haptic-like="1"
                   onClick={() => onToggleReaction(msg.id, emoji)}
-                  className={`inline-flex items-center justify-center p-1 bg-transparent border-0 text-base leading-none transition-transform hover:scale-110 active:scale-90 cursor-pointer ${
-                    reactedByMe ? 'opacity-100 scale-110' : 'opacity-75 hover:opacity-100'
+                  className={`min-w-[34px] h-8 px-2 rounded-lg border text-sm transition-transform active:scale-90 cursor-pointer ${
+                    reactedByMe
+                      ? 'bg-silver/20 border-silver/50'
+                      : 'bg-night-deep border-white/10 hover:bg-white/10'
                   }`}
                 >
                   {emoji}
@@ -727,19 +686,47 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           <div className="pt-1.5 flex flex-wrap items-center gap-1.5">
             {showActionMenu && !isConfirmingDelete && !showMuteMenu && (
               <>
-                {!isOwn && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onReply(msg);
-                      onToggleActionMenu(msg.id);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-xs font-medium text-paper transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <CornerUpLeft className="w-3.5 h-3.5" />
-                    <span>Відповісти</span>
-                  </button>
+                {isSignedIn && (
+                  <div className="w-full flex items-center gap-1 pb-0.5 flex-wrap">
+                    {CHAT_REACTION_EMOJIS.map((emoji) => {
+                      const list = msg.reactions?.[emoji];
+                      const reactedByMe = Boolean(
+                        list &&
+                          ((guestUserUid && list.includes(guestUserUid)) ||
+                            (guestUserFirebaseUid && list.includes(guestUserFirebaseUid)))
+                      );
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          data-haptic-like="1"
+                          onClick={() => {
+                            onToggleReaction(msg.id, emoji);
+                            onToggleActionMenu(msg.id);
+                          }}
+                          className={`min-w-[34px] h-8 px-2 rounded-lg border text-sm transition-transform active:scale-90 cursor-pointer ${
+                            reactedByMe
+                              ? 'bg-silver/20 border-silver/50'
+                              : 'bg-white/[0.06] border-white/10 hover:bg-white/12'
+                          }`}
+                        >
+                          {emoji}
+                        </button>
+                      );
+                    })}
+                  </div>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onReply(msg);
+                    onToggleActionMenu(msg.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-xs font-medium text-paper transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <CornerUpLeft className="w-3.5 h-3.5" />
+                  <span>Відповісти</span>
+                </button>
                 {canEdit && (
                   <button
                     type="button"
@@ -748,29 +735,6 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                   >
                     <Pencil className="w-3.5 h-3.5" />
                     <span>Редагувати</span>
-                    {editCountdownLabel && (
-                      <span className="tabular-nums text-parchment/80">
-                        {editCountdownLabel}
-                      </span>
-                    )}
-                  </button>
-                )}
-                {isSignedIn && !isOwn && !isSystemMsg && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onReportMessage(msg);
-                      onToggleActionMenu(msg.id);
-                    }}
-                    disabled={isReported}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap disabled:cursor-default ${
-                      isReported
-                        ? 'bg-amber-400/10 text-amber-200/70'
-                        : 'bg-white/[0.06] hover:bg-amber-500/15 text-amber-100'
-                    }`}
-                  >
-                    <Flag className="w-3.5 h-3.5" />
-                    <span>{isReported ? 'Скаргу надіслано' : 'Поскаржитись'}</span>
                   </button>
                 )}
                 {isAdmin && (
@@ -802,6 +766,24 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                   >
                     <VolumeX className="w-3.5 h-3.5" />
                     <span>Обмежити</span>
+                  </button>
+                )}
+                {isSignedIn && !isOwn && !isSystemMsg && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onReportMessage(msg);
+                      onToggleActionMenu(msg.id);
+                    }}
+                    disabled={isReported}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors whitespace-nowrap ${
+                      isReported
+                        ? 'bg-white/[0.04] text-amber-300/70 cursor-default'
+                        : 'bg-white/[0.06] hover:bg-white/12 text-parchment hover:text-amber-200 cursor-pointer'
+                    }`}
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    <span>{isReported ? 'Скаргу надіслано' : 'Поскаржитись'}</span>
                   </button>
                 )}
                 {canDelete && (
@@ -886,17 +868,17 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   );
 
   return (
-    <div className={compact ? (isLast ? 'pb-2' : 'pb-0.5') : isLast ? 'pb-3 sm:pb-4' : nextIsGrouped ? 'pb-0.5' : 'pb-2'}>
+    <div className={isLast ? 'pb-3 sm:pb-4' : nextIsGrouped ? 'pb-0.5' : 'pb-2'}>
       {showDateDivider && (
         <div
-          className={`flex items-center gap-3 py-2.5 px-1 ${compact ? 'justify-center' : ''}`}
+          className="flex items-center gap-3 py-2.5 px-1"
           aria-label={formatDateDivider(msg.createdAt)}
         >
-          <div className={`flex-1 h-px ${compact ? 'hidden' : 'bg-white/10'}`} />
+          <div className="flex-1 h-px bg-white/10" />
           <span className="text-xs font-medium text-parchment/75 tracking-wide">
             {formatDateDivider(msg.createdAt)}
           </span>
-          <div className={`flex-1 h-px ${compact ? 'hidden' : 'bg-white/10'}`} />
+          <div className="flex-1 h-px bg-white/10" />
         </div>
       )}
       {hasFramedCard ? (
@@ -920,7 +902,6 @@ export function ChatMessageRow({
   guestUserDisplayName,
   isAdmin,
   isSignedIn,
-  compact,
   confirmDeleteId,
   activeActionMenuId,
   activeReactionPickerId,
@@ -969,7 +950,6 @@ export function ChatMessageRow({
         guestUserDisplayName={guestUserDisplayName}
         isAdmin={isAdmin}
         isSignedIn={isSignedIn}
-        compact={compact}
         confirmDeleteId={confirmDeleteId}
         activeActionMenuId={activeActionMenuId}
         activeReactionPickerId={activeReactionPickerId}

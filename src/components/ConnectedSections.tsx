@@ -1,6 +1,5 @@
 import { lazy, memo } from 'react';
 import type {
-  HomeMarqueeConfig,
   HomePayload,
   HomeRepeatersConfig,
   InterviewLinkItem,
@@ -44,9 +43,8 @@ export const StoreSection = lazy(() =>
 export const TelegramVerifyModal = lazy(() =>
   import('./TelegramVerifyModal.tsx').then((mod) => ({ default: mod.TelegramVerifyModal }))
 );
-export const loadGlobalChatModal = () => import('./GlobalChatModal.tsx');
 export const GlobalChatModal = lazy(() =>
-  loadGlobalChatModal().then((mod) => ({ default: mod.GlobalChatModal }))
+  import('./GlobalChatModal.tsx').then((mod) => ({ default: mod.GlobalChatModal }))
 );
 export const UserLeaderboardModal = lazy(() =>
   import('./UserLeaderboardModal.tsx').then((mod) => ({ default: mod.UserLeaderboardModal }))
@@ -83,7 +81,6 @@ export interface AuthorStudioModalConnectedProps {
   onHomeActionMonobankUpdated: (title: string) => void;
   onHomeActionInterviewsUpdated: (title: string) => void;
   onHomeRepeatersUpdated: (nextRepeaters: HomeRepeatersConfig) => void;
-  onHomeMarqueeUpdated?: (nextMarquee: HomeMarqueeConfig) => void;
   onShowVisitorCounterUpdated?: (show: boolean) => void;
 }
 
@@ -109,7 +106,6 @@ export const AuthorStudioModalConnected = memo(function AuthorStudioModalConnect
   onHomeActionMonobankUpdated,
   onHomeActionInterviewsUpdated,
   onHomeRepeatersUpdated,
-  onHomeMarqueeUpdated,
   onShowVisitorCounterUpdated,
 }: AuthorStudioModalConnectedProps) {
   return (
@@ -155,8 +151,6 @@ export const AuthorStudioModalConnected = memo(function AuthorStudioModalConnect
       onHomeActionInterviewsUpdated={onHomeActionInterviewsUpdated}
       homeRepeaters={homeViewData?.homeRepeaters}
       onHomeRepeatersUpdated={onHomeRepeatersUpdated}
-      homeMarquee={homeViewData?.homeMarquee}
-      onHomeMarqueeUpdated={onHomeMarqueeUpdated}
       showVisitorCounter={homeViewData?.showVisitorCounter ?? false}
       onShowVisitorCounterUpdated={onShowVisitorCounterUpdated}
       uniqueVisitors={uniqueVisitors}

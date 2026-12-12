@@ -222,7 +222,7 @@ export function collectCatalogMediaUrls(catalog: CatalogResponse): string[] {
     for (const img of wProse.moodboardUrls || []) maybeAdd(img);
   }
 
-  return Array.from(urls).slice(0, 8);
+  return Array.from(urls).slice(0, 80);
 }
 
 export async function warmOfflineMediaCache(urls: string[]): Promise<void> {
@@ -234,44 +234,24 @@ export async function warmOfflineMediaCache(urls: string[]): Promise<void> {
   ) {
     return;
   }
-
-  const connection = (navigator as Navigator & {
-    connection?: { saveData?: boolean; effectiveType?: string };
-  }).connection;
-  if (
-    document.visibilityState !== 'visible' ||
-    connection?.saveData ||
-    connection?.effectiveType === 'slow-2g' ||
-    connection?.effectiveType === '2g'
-  ) {
-    return;
-  }
-
-  const warm = async () => {
-    if (!navigator.onLine || document.visibilityState !== 'visible') return;
-    try {
-      const cache = await window.caches.open('uploaded-media-cache');
-      for (const url of urls) {
-        if (!navigator.onLine || document.visibilityState !== 'visible') break;
-        try {
-          const existing = await cache.match(url);
-          if (!existing) {
-            const res = await fetch(url, { credentials: 'same-origin' });
-            if (res.ok) await cache.put(url, res);
+  try {
+    const cache = await window.caches.open('uploaded-media-cache');
+    for (const url of urls) {
+      if (!navigator.onLine) break;
+      try {
+        const existing = await cache.match(url);
+        if (!existing) {
+          const res = await fetch(url, { credentials: 'same-origin' });
+          if (res.ok) {
+            await cache.put(url, res);
           }
-        } catch {
-          // Ignore single media warm error
         }
+      } catch {
+        // Ignore single media warm error
       }
-    } catch {
-      // CacheStorage unavailable
     }
-  };
-
-  if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(() => void warm(), { timeout: 8000 });
-  } else {
-    window.setTimeout(() => void warm(), 1800);
+  } catch {
+    // CacheStorage unavailable
   }
 }
 

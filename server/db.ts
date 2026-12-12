@@ -10,15 +10,10 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type { SiteDatabase, RawProseWork } from './seedData.ts';
-import type {
-  MissingMediaFile,
-  ProseAccessMode,
-  ProseStatus,
-  ProseTagColor,
-  SiteAnalyticsData,
-} from '../src/types.ts';
+import type { ProseAccessMode, ProseStatus, ProseTagColor, SiteAnalyticsData } from '../src/types.ts';
 import {
   ALL_DB_SLICES,
+  getSqliteDb,
   loadSiteDatabaseFromSqlite,
   saveSiteDatabaseToSqlite,
   type DbSliceKey,
@@ -33,20 +28,18 @@ import {
   checkPersistentRateLimit,
   createPersistentRateLimitStore,
 } from './persistentRateLimit.ts';
-import { flushPaymentStateFirestoreSync } from './paymentState.ts';
 import {
-  cloudSyncState,
-  flushAnalyticsSync,
   flushQueuedFirestoreSync,
-  getServerFirestoreAccessToken,
-  hasPrivateMediaAssetInFirestore,
-  isFirestorePersistenceActive,
-  isFirestoreQuotaBlocked,
   loadMediaAssetFromFirestore,
-  scheduleAnalyticsSync,
-  syncDatabaseToFirestoreDetailed,
-  syncPendingDonationsAndOrdersToFirestore,
 } from './firestoreSync.ts';
+import {
+  backupSqliteToGcs,
+  downloadMediaFileFromGcs,
+  isGcsBackupConfigured,
+  registerGcsBackupLifecycleHooks,
+  uploadMediaFileToGcs,
+  wasSqliteRestoredFromGcs,
+} from './gcsBackup.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -135,16 +128,19 @@ const ALL_CLOUD_SYNC_SLICES: CloudSyncSlice[] = [
 let pendingFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingFlushImmediate: ReturnType<typeof setImmediate> | null = null;
 let pendingFlushDeadlineMs = 0;
-let backgroundFirebaseSyncTimer: ReturnType<typeof setTimeout> | null = null;
-let backgroundFirebaseSyncInProgress = false;
-let backgroundFirebaseSyncRetryMs = 2_000;
 let dirtyPendingWrite = false;
+let dirtySinceGcsBackup = false;
 let shutdownHooksRegistered = false;
 let shutdownInProgress = false;
+let gcsBackupTimer: ReturnType<typeof setInterval> | null = null;
 const pendingDirtySlices = new Set<DbSliceKey>();
 const pendingDirtyOrderCodes = new Set<string>();
 const pendingCloudSyncSlices = new Set<CloudSyncSlice>();
 let pendingAllOrdersDirty = false;
+
+export function hasPendingOrUnbackedSqliteChanges(): boolean {
+  return dirtyPendingWrite || dirtySinceGcsBackup;
+}
 
 export function isSiteDatabaseEmpty(db: SiteDatabase): boolean {
   return (
@@ -168,6 +164,7 @@ export function isSiteDatabaseEmpty(db: SiteDatabase): boolean {
 }
 
 export function shouldHydrateCatalogFromFirestore(db: SiteDatabase): boolean {
+  if (wasSqliteRestoredFromGcs()) return false;
   return isSiteDatabaseEmpty(db);
 }
 
@@ -175,277 +172,6 @@ export function consumePendingCloudSyncSlices(): CloudSyncSlice[] {
   const result = Array.from(pendingCloudSyncSlices);
   pendingCloudSyncSlices.clear();
   return result;
-}
-
-export function requeueCloudSyncSlices(slices: readonly CloudSyncSlice[]): void {
-  if (isPostgresActiveRuntime()) return;
-  for (const sk of slices) {
-    if (ALL_CLOUD_SYNC_SLICES.includes(sk)) {
-      pendingCloudSyncSlices.add(sk);
-    }
-  }
-}
-
-export type DeletedEntityKind =
-  | 'song'
-  | 'songCollection'
-  | 'donation'
-  | 'songSubmission'
-  | 'poemSubmission'
-  | 'proseSubmission'
-  | 'feedback'
-  | 'chatMessage';
-
-export function recordDeletedEntityId(
-  db: SiteDatabase,
-  kind: DeletedEntityKind,
-  id: string
-): void {
-  const cleanId = typeof id === 'string' ? id.trim() : '';
-  if (!cleanId) return;
-  const field =
-    kind === 'song'
-      ? 'deletedSongIds'
-      : kind === 'songCollection'
-        ? 'deletedSongCollectionIds'
-        : kind === 'donation'
-          ? 'deletedDonationIds'
-          : kind === 'songSubmission'
-            ? 'deletedSongSubmissionIds'
-            : kind === 'poemSubmission'
-              ? 'deletedPoemSubmissionIds'
-              : kind === 'proseSubmission'
-                ? 'deletedProseSubmissionIds'
-                : kind === 'chatMessage'
-                  ? 'deletedChatMessageIds'
-                  : 'deletedFeedbackIds';
-  const prev = Array.isArray(db[field]) ? db[field]! : [];
-  if (prev.includes(cleanId)) {
-    // Move to most recent tail and keep capped at 200
-    db[field] = [...prev.filter((item) => item !== cleanId), cleanId].slice(-200);
-    return;
-  }
-  db[field] = [...prev, cleanId].slice(-200);
-}
-
-function mergeUniqueLimited(existing: unknown, additions: readonly string[] | undefined, limit: number): string[] {
-  const base = Array.isArray(existing)
-    ? existing.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    : [];
-  if (!additions || additions.length === 0) {
-    return base.slice(-limit);
-  }
-  const set = new Set(base);
-  for (const raw of additions) {
-    const clean = typeof raw === 'string' ? raw.trim() : '';
-    if (clean) set.add(clean);
-  }
-  return Array.from(set).slice(-limit);
-}
-
-export function enqueuePendingFirestoreSync(
-  db: SiteDatabase,
-  patch: {
-    slices?: readonly CloudSyncSlice[];
-    donationIds?: readonly string[];
-    deletedDonationIds?: readonly string[];
-    songSubmissionIds?: readonly string[];
-    deletedSongSubmissionIds?: readonly string[];
-    poemSubmissionIds?: readonly string[];
-    deletedPoemSubmissionIds?: readonly string[];
-    proseSubmissionIds?: readonly string[];
-    deletedProseSubmissionIds?: readonly string[];
-    feedbackIds?: readonly string[];
-    deletedFeedbackIds?: readonly string[];
-    monobankDirty?: boolean;
-    orderCodes?: readonly string[];
-  },
-  options?: { persistMeta?: boolean; flushDelayMs?: number }
-): void {
-  if (isPostgresActiveRuntime()) return;
-  const current = db.pendingFirestoreSync && typeof db.pendingFirestoreSync === 'object'
-    ? db.pendingFirestoreSync
-    : {};
-  const nextSlices = mergeUniqueLimited(current.slices, patch.slices, 32);
-  const nextDonationIds = mergeUniqueLimited(current.donationIds, patch.donationIds, 200);
-  const nextDeletedDonationIds = mergeUniqueLimited(current.deletedDonationIds, patch.deletedDonationIds, 200);
-  const nextSongSubmissionIds = mergeUniqueLimited(current.songSubmissionIds, patch.songSubmissionIds, 200);
-  const nextDeletedSongSubmissionIds = mergeUniqueLimited(
-    current.deletedSongSubmissionIds,
-    patch.deletedSongSubmissionIds,
-    200
-  );
-  const nextPoemSubmissionIds = mergeUniqueLimited(current.poemSubmissionIds, patch.poemSubmissionIds, 200);
-  const nextDeletedPoemSubmissionIds = mergeUniqueLimited(
-    current.deletedPoemSubmissionIds,
-    patch.deletedPoemSubmissionIds,
-    200
-  );
-  const nextProseSubmissionIds = mergeUniqueLimited(current.proseSubmissionIds, patch.proseSubmissionIds, 200);
-  const nextDeletedProseSubmissionIds = mergeUniqueLimited(
-    current.deletedProseSubmissionIds,
-    patch.deletedProseSubmissionIds,
-    200
-  );
-  const nextFeedbackIds = mergeUniqueLimited(current.feedbackIds, patch.feedbackIds, 200);
-  const nextDeletedFeedbackIds = mergeUniqueLimited(
-    current.deletedFeedbackIds,
-    patch.deletedFeedbackIds,
-    200
-  );
-  const nextOrderCodes = mergeUniqueLimited(current.orderCodes, patch.orderCodes, 200);
-  const nextMonobankDirty = Boolean(current.monobankDirty || patch.monobankDirty);
-
-  const hasAny =
-    nextSlices.length > 0 ||
-    nextDonationIds.length > 0 ||
-    nextDeletedDonationIds.length > 0 ||
-    nextSongSubmissionIds.length > 0 ||
-    nextDeletedSongSubmissionIds.length > 0 ||
-    nextPoemSubmissionIds.length > 0 ||
-    nextDeletedPoemSubmissionIds.length > 0 ||
-    nextProseSubmissionIds.length > 0 ||
-    nextDeletedProseSubmissionIds.length > 0 ||
-    nextFeedbackIds.length > 0 ||
-    nextDeletedFeedbackIds.length > 0 ||
-    nextOrderCodes.length > 0 ||
-    nextMonobankDirty;
-
-  if (!hasAny) return;
-
-  db.pendingFirestoreSync = {
-    ...(nextSlices.length > 0 ? { slices: nextSlices } : {}),
-    ...(nextDonationIds.length > 0 ? { donationIds: nextDonationIds } : {}),
-    ...(nextDeletedDonationIds.length > 0 ? { deletedDonationIds: nextDeletedDonationIds } : {}),
-    ...(nextSongSubmissionIds.length > 0 ? { songSubmissionIds: nextSongSubmissionIds } : {}),
-    ...(nextDeletedSongSubmissionIds.length > 0
-      ? { deletedSongSubmissionIds: nextDeletedSongSubmissionIds }
-      : {}),
-    ...(nextPoemSubmissionIds.length > 0 ? { poemSubmissionIds: nextPoemSubmissionIds } : {}),
-    ...(nextDeletedPoemSubmissionIds.length > 0
-      ? { deletedPoemSubmissionIds: nextDeletedPoemSubmissionIds }
-      : {}),
-    ...(nextProseSubmissionIds.length > 0 ? { proseSubmissionIds: nextProseSubmissionIds } : {}),
-    ...(nextDeletedProseSubmissionIds.length > 0
-      ? { deletedProseSubmissionIds: nextDeletedProseSubmissionIds }
-      : {}),
-    ...(nextFeedbackIds.length > 0 ? { feedbackIds: nextFeedbackIds } : {}),
-    ...(nextDeletedFeedbackIds.length > 0 ? { deletedFeedbackIds: nextDeletedFeedbackIds } : {}),
-    ...(nextOrderCodes.length > 0 ? { orderCodes: nextOrderCodes } : {}),
-    ...(nextMonobankDirty ? { monobankDirty: true } : {}),
-    updatedAt: new Date().toISOString(),
-  };
-
-  if (options?.persistMeta !== false) {
-    saveDatabase(db, {
-      bumpCatalogRevision: false,
-      flushDelayMs: options?.flushDelayMs ?? 500,
-      slices: ['meta'],
-    });
-  }
-}
-
-export function clearFlushedPendingFirestoreSync(
-  db: SiteDatabase,
-  cleared: {
-    slices?: readonly string[];
-    donationIds?: readonly string[];
-    deletedDonationIds?: readonly string[];
-    songSubmissionIds?: readonly string[];
-    deletedSongSubmissionIds?: readonly string[];
-    poemSubmissionIds?: readonly string[];
-    deletedPoemSubmissionIds?: readonly string[];
-    proseSubmissionIds?: readonly string[];
-    deletedProseSubmissionIds?: readonly string[];
-    feedbackIds?: readonly string[];
-    deletedFeedbackIds?: readonly string[];
-    monobankDirty?: boolean;
-    orderCodes?: readonly string[];
-  }
-): boolean {
-  const current = db.pendingFirestoreSync;
-  if (!current || typeof current !== 'object') return false;
-
-  const removeSet = (list: unknown, toRemove?: readonly string[]): string[] => {
-    const arr = Array.isArray(list)
-      ? list.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      : [];
-    if (!toRemove || toRemove.length === 0) return arr;
-    const drop = new Set(toRemove);
-    return arr.filter((item) => !drop.has(item));
-  };
-
-  const nextSlices = removeSet(current.slices, cleared.slices);
-  const nextDonationIds = removeSet(current.donationIds, cleared.donationIds);
-  const nextDeletedDonationIds = removeSet(current.deletedDonationIds, cleared.deletedDonationIds);
-  const nextSongSubmissionIds = removeSet(current.songSubmissionIds, cleared.songSubmissionIds);
-  const nextDeletedSongSubmissionIds = removeSet(
-    current.deletedSongSubmissionIds,
-    cleared.deletedSongSubmissionIds
-  );
-  const nextPoemSubmissionIds = removeSet(current.poemSubmissionIds, cleared.poemSubmissionIds);
-  const nextDeletedPoemSubmissionIds = removeSet(
-    current.deletedPoemSubmissionIds,
-    cleared.deletedPoemSubmissionIds
-  );
-  const nextProseSubmissionIds = removeSet(current.proseSubmissionIds, cleared.proseSubmissionIds);
-  const nextDeletedProseSubmissionIds = removeSet(
-    current.deletedProseSubmissionIds,
-    cleared.deletedProseSubmissionIds
-  );
-  const nextFeedbackIds = removeSet(current.feedbackIds, cleared.feedbackIds);
-  const nextDeletedFeedbackIds = removeSet(current.deletedFeedbackIds, cleared.deletedFeedbackIds);
-  const nextOrderCodes = removeSet(current.orderCodes, cleared.orderCodes);
-  const nextMonobankDirty = cleared.monobankDirty ? false : Boolean(current.monobankDirty);
-
-  const hasRemaining =
-    nextSlices.length > 0 ||
-    nextDonationIds.length > 0 ||
-    nextDeletedDonationIds.length > 0 ||
-    nextSongSubmissionIds.length > 0 ||
-    nextDeletedSongSubmissionIds.length > 0 ||
-    nextPoemSubmissionIds.length > 0 ||
-    nextDeletedPoemSubmissionIds.length > 0 ||
-    nextProseSubmissionIds.length > 0 ||
-    nextDeletedProseSubmissionIds.length > 0 ||
-    nextFeedbackIds.length > 0 ||
-    nextDeletedFeedbackIds.length > 0 ||
-    nextOrderCodes.length > 0 ||
-    nextMonobankDirty;
-
-  if (!hasRemaining) {
-    delete db.pendingFirestoreSync;
-  } else {
-    db.pendingFirestoreSync = {
-      ...(nextSlices.length > 0 ? { slices: nextSlices } : {}),
-      ...(nextDonationIds.length > 0 ? { donationIds: nextDonationIds } : {}),
-      ...(nextDeletedDonationIds.length > 0 ? { deletedDonationIds: nextDeletedDonationIds } : {}),
-      ...(nextSongSubmissionIds.length > 0 ? { songSubmissionIds: nextSongSubmissionIds } : {}),
-      ...(nextDeletedSongSubmissionIds.length > 0
-        ? { deletedSongSubmissionIds: nextDeletedSongSubmissionIds }
-        : {}),
-      ...(nextPoemSubmissionIds.length > 0 ? { poemSubmissionIds: nextPoemSubmissionIds } : {}),
-      ...(nextDeletedPoemSubmissionIds.length > 0
-        ? { deletedPoemSubmissionIds: nextDeletedPoemSubmissionIds }
-        : {}),
-      ...(nextProseSubmissionIds.length > 0 ? { proseSubmissionIds: nextProseSubmissionIds } : {}),
-      ...(nextDeletedProseSubmissionIds.length > 0
-        ? { deletedProseSubmissionIds: nextDeletedProseSubmissionIds }
-        : {}),
-      ...(nextFeedbackIds.length > 0 ? { feedbackIds: nextFeedbackIds } : {}),
-      ...(nextDeletedFeedbackIds.length > 0 ? { deletedFeedbackIds: nextDeletedFeedbackIds } : {}),
-      ...(nextOrderCodes.length > 0 ? { orderCodes: nextOrderCodes } : {}),
-      ...(nextMonobankDirty ? { monobankDirty: true } : {}),
-      updatedAt: new Date().toISOString(),
-    };
-  }
-
-  saveDatabase(db, {
-    bumpCatalogRevision: false,
-    flushDelayMs: 500,
-    slices: ['meta'],
-  });
-  return true;
 }
 
 export function getCatalogRevision(): number {
@@ -610,6 +336,7 @@ export function flushDatabaseSync(): void {
     dirtySlices: slicesSnapshot,
     dirtyOrderCodes: ordersSnapshot,
   });
+  dirtySinceGcsBackup = true;
 }
 
 export function queueDatabaseFlush(): void {
@@ -625,6 +352,63 @@ export function queueDatabaseFlush(): void {
   });
 }
 
+export function startPeriodicGcsBackup(): void {
+  if (isPostgresActiveRuntime()) return;
+  if (gcsBackupTimer || !isGcsBackupConfigured()) return;
+  gcsBackupTimer = setInterval(() => {
+    if (dirtyPendingWrite) {
+      flushDatabaseSync();
+    }
+    if (!dirtySinceGcsBackup) return;
+    dirtySinceGcsBackup = false;
+    void backupSqliteToGcs(getSqliteDb(), DATA_DIR, {
+      reason: 'periodic',
+      maxRetries: 1,
+    }).then((ok) => {
+      if (!ok) dirtySinceGcsBackup = true;
+    });
+  }, 60 * 1000);
+  gcsBackupTimer.unref();
+}
+
+if (!isPostgresActiveRuntime()) {
+  registerGcsBackupLifecycleHooks({
+    preBackup: () => {
+      if (dirtyPendingWrite) {
+        flushDatabaseSync();
+      }
+    },
+    postMerge: () => {
+      if (!cachedDb) return;
+      const reloaded = loadSiteDatabaseFromSqlite();
+      Object.assign(cachedDb, reloaded);
+      syncRuntimeSets(cachedDb);
+      catalogRevision += 1;
+    },
+  });
+}
+
+export async function triggerImmediateGcsBackup(reason = 'paid_order'): Promise<boolean> {
+  if (isPostgresActiveRuntime()) {
+    await flushDatabaseAsync();
+    return true;
+  }
+  if (!isGcsBackupConfigured()) return false;
+  if (dirtyPendingWrite) {
+    flushDatabaseSync();
+  }
+  dirtySinceGcsBackup = false;
+  const ok = await backupSqliteToGcs(getSqliteDb(), DATA_DIR, {
+    reason,
+    maxRetries: 2,
+    timeoutMs: 12000,
+  });
+  if (!ok) {
+    dirtySinceGcsBackup = true;
+  }
+  return ok;
+}
+
 export function registerDatabaseShutdownHooks(): void {
   if (shutdownHooksRegistered) return;
   shutdownHooksRegistered = true;
@@ -638,36 +422,31 @@ export function registerDatabaseShutdownHooks(): void {
   const handleTerminationSignal = () => {
     if (shutdownInProgress) return;
     shutdownInProgress = true;
+    if (gcsBackupTimer) {
+      clearInterval(gcsBackupTimer);
+      gcsBackupTimer = null;
+    }
     flushOnExit();
     if (isPostgresActiveRuntime()) {
       void Promise.race([
         inFlightPostgresSavePromise,
-        new Promise((resolve) => setTimeout(resolve, 9000)),
+        new Promise((resolve) => setTimeout(resolve, 4800)),
       ]).finally(() => {
         process.exit(0);
       });
       return;
     }
+    const shouldGcsBackup = isGcsBackupConfigured() && dirtySinceGcsBackup;
+    if (shouldGcsBackup) {
+      dirtySinceGcsBackup = false;
+    }
     void Promise.race([
       Promise.allSettled([
-        flushQueuedFirestoreSync(8500),
-        flushDurableFirebaseSync(8500),
-        flushPaymentStateFirestoreSync(8500),
-        flushAnalyticsSync(8500),
+        flushQueuedFirestoreSync(4500),
+        shouldGcsBackup ? backupSqliteToGcs(getSqliteDb(), DATA_DIR) : Promise.resolve(),
       ]),
-      new Promise((resolve) => setTimeout(resolve, 9000)),
-    ]).then((results) => {
-      if (Array.isArray(results)) {
-        const failed = results.filter((result) =>
-          result.status === 'rejected' || result.value === false
-        ).length;
-        if (failed > 0) {
-          console.error(`[shutdown] ${failed} Firebase flush operation(s) did not complete successfully.`);
-        }
-      } else {
-        console.error('[shutdown] Firebase flush timed out before all operations completed.');
-      }
-    }).finally(() => {
+      new Promise((resolve) => setTimeout(resolve, 4800)),
+    ]).finally(() => {
       process.exit(0);
     });
   };
@@ -691,106 +470,6 @@ export function ensureDatabase(): SiteDatabase {
   return cachedDb;
 }
 
-function scheduleDurableFirebaseSync(db: SiteDatabase): void {
-  if (
-    process.env.NODE_ENV !== 'production' ||
-    isPostgresActiveRuntime() ||
-    !isFirestorePersistenceActive() ||
-    !cloudSyncState.publicHydrated ||
-    !cloudSyncState.communityHydrated
-  ) return;
-
-  if (backgroundFirebaseSyncTimer) clearTimeout(backgroundFirebaseSyncTimer);
-  backgroundFirebaseSyncTimer = setTimeout(() => {
-    backgroundFirebaseSyncTimer = null;
-    if (backgroundFirebaseSyncInProgress) {
-      scheduleDurableFirebaseSync(db);
-      return;
-    }
-    void runDurableFirebaseSync(db);
-  }, backgroundFirebaseSyncRetryMs);
-  backgroundFirebaseSyncTimer.unref();
-}
-
-async function runDurableFirebaseSync(db: SiteDatabase): Promise<boolean> {
-  if (backgroundFirebaseSyncInProgress) return false;
-  backgroundFirebaseSyncInProgress = true;
-  let syncSucceeded = false;
-  try {
-    if (isFirestoreQuotaBlocked()) throw new Error('Firestore quota cooldown active');
-    const token = await getServerFirestoreAccessToken();
-    if (!token) throw new Error('Firebase access token unavailable');
-    const result = await syncDatabaseToFirestoreDetailed(db, token, undefined, undefined, {
-      forceRefreshCollections: true,
-    });
-    if (!result.ok) throw new Error(result.error || 'Firebase database sync failed');
-
-    const pending = await syncPendingDonationsAndOrdersToFirestore(db, token);
-    if (pending.flushedAny) {
-      clearFlushedPendingFirestoreSync(db, {
-        slices: pending.flushedSlices,
-        donationIds: pending.flushedDonationIds,
-        deletedDonationIds: pending.flushedDeletedDonationIds,
-        songSubmissionIds: pending.flushedSongSubmissionIds,
-        deletedSongSubmissionIds: pending.flushedDeletedSongSubmissionIds,
-        poemSubmissionIds: pending.flushedPoemSubmissionIds,
-        deletedPoemSubmissionIds: pending.flushedDeletedPoemSubmissionIds,
-        proseSubmissionIds: pending.flushedProseSubmissionIds,
-        deletedProseSubmissionIds: pending.flushedDeletedProseSubmissionIds,
-        feedbackIds: pending.flushedFeedbackIds,
-        deletedFeedbackIds: pending.flushedDeletedFeedbackIds,
-        monobankDirty: pending.flushedMonobank,
-        orderCodes: pending.flushedOrderCodes,
-      });
-    }
-    if (db.pendingFirestoreSync) throw new Error('Firebase still has pending data writes');
-    backgroundFirebaseSyncRetryMs = 2_000;
-    syncSucceeded = true;
-    return true;
-  } catch (err) {
-    console.error('[persistence] Background Firebase sync failed; retrying:', err);
-    backgroundFirebaseSyncRetryMs = Math.min(backgroundFirebaseSyncRetryMs * 2, 60_000);
-    return false;
-  } finally {
-    backgroundFirebaseSyncInProgress = false;
-    if (!syncSucceeded || db.pendingFirestoreSync || !cloudSyncState.lastSyncOk) {
-      scheduleDurableFirebaseSync(db);
-    }
-  }
-}
-
-export async function flushDurableFirebaseSync(timeoutMs = 8_500): Promise<boolean> {
-  const db = cachedDb;
-  if (!db || process.env.NODE_ENV !== 'production' || isPostgresActiveRuntime()) return true;
-  if (!isFirestorePersistenceActive()) return true;
-  if (!cloudSyncState.publicHydrated || !cloudSyncState.communityHydrated) return false;
-
-  if (backgroundFirebaseSyncTimer) {
-    clearTimeout(backgroundFirebaseSyncTimer);
-    backgroundFirebaseSyncTimer = null;
-  }
-
-  const deadline = Date.now() + Math.max(250, timeoutMs);
-  while (backgroundFirebaseSyncInProgress && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  if (backgroundFirebaseSyncInProgress) return false;
-
-  const remainingMs = Math.max(0, deadline - Date.now());
-  const syncPromise = runDurableFirebaseSync(db);
-  let timeout: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      syncPromise,
-      new Promise<boolean>((resolve) => {
-        timeout = setTimeout(() => resolve(false), remainingMs);
-      }),
-    ]);
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
-}
-
 export function saveDatabase(
   db: SiteDatabase,
   options?: {
@@ -803,13 +482,6 @@ export function saveDatabase(
 ): void {
   cachedDb = db;
   registerDatabaseShutdownHooks();
-  const analyticsTrackingSave = Boolean(
-    options?.slices?.includes('analytics') &&
-    options.bumpCatalogRevision === false &&
-    options.slices.every((slice) => slice === 'analytics' || slice === 'community') &&
-    !options.ordersDirty
-  );
-  if (!analyticsTrackingSave) scheduleDurableFirebaseSync(db);
 
   const shouldBumpRevision = options?.bumpCatalogRevision !== false;
   if (shouldBumpRevision) {
@@ -824,12 +496,8 @@ export function saveDatabase(
       if (enqueueCloudSync && shouldBumpRevision && sk !== 'analytics') {
         pendingCloudSyncSlices.add(sk);
       }
-      if (enqueueCloudSync && sk === 'analytics') {
-        scheduleAnalyticsSync(db);
-      }
     }
   } else if (!options?.ordersDirty) {
-    if (enqueueCloudSync) scheduleAnalyticsSync(db);
     for (const sk of ALL_DB_SLICES) {
       pendingDirtySlices.add(sk);
     }
@@ -1201,6 +869,13 @@ export function registerUploadRoutes(app: express.Express): void {
           return;
         }
       } else {
+        const restoredFromGcs = await downloadMediaFileFromGcs('uploads', safeName, UPLOADS_DIR);
+        if (restoredFromGcs) {
+          missingUploadCache.delete(safeName);
+          res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+          res.sendFile(localPath);
+          return;
+        }
         const asset = await loadMediaAssetFromFirestore(safeName);
         if (asset) {
           try {
@@ -1208,6 +883,7 @@ export function registerUploadRoutes(app: express.Express): void {
           } catch {
             // Serve directly even if local disk write fails
           }
+          void uploadMediaFileToGcs('uploads', safeName, asset.buffer, asset.mimeType);
           missingUploadCache.delete(safeName);
           res.setHeader('Content-Type', asset.mimeType);
           res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
@@ -1232,69 +908,3 @@ export function registerUploadRoutes(app: express.Express): void {
     res.status(404).end();
   });
 }
-
-export async function inspectMissingMediaFiles(
-  db: SiteDatabase,
-  dataDir: string,
-  authToken?: string
-): Promise<MissingMediaFile[]> {
-  const missing: MissingMediaFile[] = [];
-  const ebooksDir = path.join(dataDir, 'ebooks');
-  const prosePdfDir = path.join(dataDir, 'prose-pdfs');
-  const paidOrders = Array.isArray(db.orders)
-    ? db.orders.filter((o) => !o?.payment || o.payment.status === 'paid')
-    : [];
-
-  for (const prod of db.products || []) {
-    if (prod.type !== 'ebook' || !prod.ebookStorageKey) continue;
-    const safeName = path.basename(prod.ebookStorageKey);
-    const localExists = safeName
-      ? await fs.promises
-          .access(path.join(ebooksDir, safeName), fs.constants.F_OK)
-          .then(() => true)
-          .catch(() => false)
-      : false;
-    if (localExists) continue;
-    const inFirestore = safeName
-      ? await hasPrivateMediaAssetInFirestore('ebook', safeName, authToken).catch(() => false)
-      : false;
-    if (inFirestore) continue;
-    const hasPaidOrders = paidOrders.some((o) => o.items?.some((it) => it.productId === prod.id));
-    missing.push({
-      kind: 'ebook',
-      id: prod.id,
-      title: prod.title || prod.id,
-      storageKey: safeName || prod.ebookStorageKey,
-      hasPaidOrders,
-    });
-  }
-
-  for (const work of db.prose || []) {
-    if (!work.pdfStorageKey) continue;
-    const safeName = path.basename(work.pdfStorageKey);
-    const localExists = safeName
-      ? await fs.promises
-          .access(path.join(prosePdfDir, safeName), fs.constants.F_OK)
-          .then(() => true)
-          .catch(() => false)
-      : false;
-    if (localExists) continue;
-    const inFirestore = safeName
-      ? await hasPrivateMediaAssetInFirestore('prose_pdf', safeName, authToken).catch(() => false)
-      : false;
-    if (inFirestore) continue;
-    const hasPaidOrders = paidOrders.some((o) =>
-      o.items?.some((it) => it.proseId === work.id || it.productId === work.id)
-    );
-    missing.push({
-      kind: 'prose_pdf',
-      id: work.id,
-      title: work.title || work.id,
-      storageKey: safeName || work.pdfStorageKey,
-      hasPaidOrders,
-    });
-  }
-
-  return missing;
-}
-

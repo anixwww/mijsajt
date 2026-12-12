@@ -13,7 +13,6 @@ import { INITIAL_DATABASE, type GuestAccountRecord, type SiteDatabase } from './
 import {
   appendChatMessage,
   appendSystemNewsMessage,
-  canOpenChatWebSocket,
   CHAT_EDIT_WINDOW_MS,
   clearAllChatMessages,
   createChatReport,
@@ -21,7 +20,6 @@ import {
   getChatMessagesPage,
   getEffectiveChatClearedIso,
   getPublicChatMeta,
-  isAllowedChatWebSocketOrigin,
   MAX_STORED_CHAT_MESSAGES,
   registerChatRoutes,
   resetChatRuntimeState,
@@ -31,25 +29,6 @@ import {
   SYSTEM_NEWS_AUTHOR_UID,
   toggleChatReaction,
 } from './chat.ts';
-
-test('Chat WebSocket rejects cross-origin browser upgrades and limits connections per IP', () => {
-  assert.strictEqual(isAllowedChatWebSocketOrigin('https://site.example', 'site.example'), true);
-  assert.strictEqual(isAllowedChatWebSocketOrigin('https://attacker.example', 'site.example'), false);
-  assert.strictEqual(isAllowedChatWebSocketOrigin('null', 'site.example'), false);
-  assert.strictEqual(isAllowedChatWebSocketOrigin(undefined, 'site.example'), true);
-
-  let calls = 0;
-  const allow = (key: string, max: number, windowMs: number) => {
-    calls += 1;
-    assert.match(key, /^chat-ws-connect:/);
-    assert.strictEqual(max, 20);
-    assert.strictEqual(windowMs, 60_000);
-    return { allowed: true };
-  };
-  assert.strictEqual(canOpenChatWebSocket('192.0.2.1', 4, allow), true);
-  assert.strictEqual(canOpenChatWebSocket('192.0.2.1', 5, allow), false);
-  assert.strictEqual(calls, 1);
-});
 
 function createTestDb(): SiteDatabase {
   const db = structuredClone(INITIAL_DATABASE);
@@ -87,12 +66,12 @@ function makeUser(uid: string, name: string, email = `${uid}@example.com`): Gues
   };
 }
 
-test('Chat attachments validate poems and prose while ignoring unknown IDs and legacy radio type', async () => {
+test('Chat attachments validate poems and prose while ignoring unknown IDs and legacy radio type', () => {
   const db = createTestDb();
   const alice = makeUser('user_alice', 'Олена');
   db.guestAccounts.push(alice);
 
-  const poemRes = await appendChatMessage(db, alice, 'Раджу прочитати!', undefined, {
+  const poemRes = appendChatMessage(db, alice, 'Раджу прочитати!', undefined, {
     attachment: { type: 'poem', id: 'poem-test-1', title: 'Підроблений заголовок' },
   });
   assert.strictEqual(poemRes.ok, true);
@@ -105,7 +84,7 @@ test('Chat attachments validate poems and prose while ignoring unknown IDs and l
     });
   }
 
-  const invalidRes = await appendChatMessage(db, alice, 'Тест неіснуючого вірша', undefined, {
+  const invalidRes = appendChatMessage(db, alice, 'Тест неіснуючого вірша', undefined, {
     attachment: { type: 'poem', id: 'poem-missing', title: 'Неіснуючий' },
   });
   assert.strictEqual(invalidRes.ok, true);
@@ -113,7 +92,7 @@ test('Chat attachments validate poems and prose while ignoring unknown IDs and l
     assert.strictEqual(invalidRes.message.attachment, undefined);
   }
 
-  const radioIgnoredRes = await appendChatMessage(db, alice, 'Спроба вкласти трек', undefined, {
+  const radioIgnoredRes = appendChatMessage(db, alice, 'Спроба вкласти трек', undefined, {
     attachment: { type: 'radio' as unknown as 'poem', id: 'track-test-1', title: 'Midnight Drift' },
   });
   assert.strictEqual(radioIgnoredRes.ok, true);
@@ -122,55 +101,55 @@ test('Chat attachments validate poems and prose while ignoring unknown IDs and l
   }
 });
 
-test('Emoji reactions toggle cleanly and reject unsupported emojis', async () => {
+test('Emoji reactions toggle cleanly and reject unsupported emojis', () => {
   const db = createTestDb();
   const alice = makeUser('user_alice', 'Олена');
   const bob = makeUser('user_bob', 'Максим');
   db.guestAccounts.push(alice, bob);
 
-  const sent = await appendChatMessage(db, alice, 'Привіт усім!');
+  const sent = appendChatMessage(db, alice, 'Привіт усім!');
   assert.strictEqual(sent.ok, true);
   if (!sent.ok) return;
 
-  const r1 = await toggleChatReaction(db, sent.message.id, '❤️', bob.uid);
+  const r1 = toggleChatReaction(db, sent.message.id, '❤️', bob.uid);
   assert.strictEqual(r1.ok, true);
   if (r1.ok) {
     assert.deepStrictEqual(r1.reactions['❤️'], [bob.uid]);
   }
 
-  const r2 = await toggleChatReaction(db, sent.message.id, '❤️', bob.uid);
+  const r2 = toggleChatReaction(db, sent.message.id, '❤️', bob.uid);
   assert.strictEqual(r2.ok, true);
   if (r2.ok) {
     assert.strictEqual(r2.reactions['❤️'], undefined);
   }
 
-  const badEmoji = await toggleChatReaction(db, sent.message.id, '💩', bob.uid);
+  const badEmoji = toggleChatReaction(db, sent.message.id, '💩', bob.uid);
   assert.strictEqual(badEmoji.ok, false);
   if (!badEmoji.ok) {
     assert.strictEqual(badEmoji.status, 400);
   }
 });
 
-test('Message editing enforces 5-minute window for readers and updates pinned text', async () => {
+test('Message editing enforces 5-minute window for readers and updates pinned text', () => {
   const db = createTestDb();
   const alice = makeUser('user_alice', 'Олена');
   const bob = makeUser('user_bob', 'Максим');
   db.guestAccounts.push(alice, bob);
 
-  const sent = await appendChatMessage(db, alice, 'Початковий текст');
+  const sent = appendChatMessage(db, alice, 'Початковий текст');
   assert.strictEqual(sent.ok, true);
   if (!sent.ok) return;
 
   setPinnedChatMessage(db, { messageId: sent.message.id }, { displayName: 'Адмін' });
 
-  const otherAttempt = await editChatMessage(db, sent.message.id, 'Чужа правка', {
+  const otherAttempt = editChatMessage(db, sent.message.id, 'Чужа правка', {
     uid: bob.uid,
     isAdmin: false,
   });
   assert.strictEqual(otherAttempt.ok, false);
   if (!otherAttempt.ok) assert.strictEqual(otherAttempt.status, 403);
 
-  const validEdit = await editChatMessage(db, sent.message.id, 'Оновлений текст', {
+  const validEdit = editChatMessage(db, sent.message.id, 'Оновлений текст', {
     uid: alice.uid,
     isAdmin: false,
   });
@@ -185,21 +164,21 @@ test('Message editing enforces 5-minute window for readers and updates pinned te
   const rawRecord = db.chatMessages.find((m) => m.id === sent.message.id)!;
   rawRecord.createdAt = new Date(Date.now() - CHAT_EDIT_WINDOW_MS - 10_000).toISOString();
 
-  const expiredEdit = await editChatMessage(db, sent.message.id, 'Пізня правка', {
+  const expiredEdit = editChatMessage(db, sent.message.id, 'Пізня правка', {
     uid: alice.uid,
     isAdmin: false,
   });
   assert.strictEqual(expiredEdit.ok, false);
   if (!expiredEdit.ok) assert.strictEqual(expiredEdit.status, 403);
 
-  const adminEdit = await editChatMessage(db, sent.message.id, 'Адмінська правка', {
+  const adminEdit = editChatMessage(db, sent.message.id, 'Адмінська правка', {
     uid: 'admin_1',
     isAdmin: true,
   });
   assert.strictEqual(adminEdit.ok, true);
 });
 
-test('Slow mode throttles consecutive messages for regular readers', async () => {
+test('Slow mode throttles consecutive messages for regular readers', () => {
   const db = createTestDb();
   const charlie = makeUser('user_charlie', 'Тарас');
   db.guestAccounts.push(charlie);
@@ -210,10 +189,10 @@ test('Slow mode throttles consecutive messages for regular readers', async () =>
     assert.strictEqual(slowRes.chatMeta.slowModeSeconds, 30);
   }
 
-  const first = await appendChatMessage(db, charlie, 'Перше повідомлення');
+  const first = appendChatMessage(db, charlie, 'Перше повідомлення');
   assert.strictEqual(first.ok, true);
 
-  const second = await appendChatMessage(db, charlie, 'Друге одразу');
+  const second = appendChatMessage(db, charlie, 'Друге одразу');
   assert.strictEqual(second.ok, false);
   if (!second.ok) {
     assert.strictEqual(second.status, 429);
@@ -221,7 +200,7 @@ test('Slow mode throttles consecutive messages for regular readers', async () =>
   }
 });
 
-test('User mute blocks messaging until unmuted and reports prevent self-reporting or duplicates', async () => {
+test('User mute blocks messaging until unmuted and reports prevent self-reporting or duplicates', () => {
   const db = createTestDb();
   const dave = makeUser('user_dave', 'Дмитро');
   const eve = makeUser('user_eve', 'Єва');
@@ -234,7 +213,7 @@ test('User mute blocks messaging until unmuted and reports prevent self-reportin
   );
   assert.strictEqual(muteRes.ok, true);
 
-  const blockedSend = await appendChatMessage(db, dave, 'Чи можу писати?');
+  const blockedSend = appendChatMessage(db, dave, 'Чи можу писати?');
   assert.strictEqual(blockedSend.ok, false);
   if (!blockedSend.ok) assert.strictEqual(blockedSend.status, 403);
 
@@ -245,7 +224,7 @@ test('User mute blocks messaging until unmuted and reports prevent self-reportin
   );
   assert.strictEqual(unmuteRes.ok, true);
 
-  const allowedSend = await appendChatMessage(db, dave, 'Тепер можу писати');
+  const allowedSend = appendChatMessage(db, dave, 'Тепер можу писати');
   assert.strictEqual(allowedSend.ok, true);
   if (!allowedSend.ok) return;
 
@@ -262,10 +241,7 @@ test('User mute blocks messaging until unmuted and reports prevent self-reportin
     { uid: eve.uid, displayName: eve.displayName }
   );
   assert.strictEqual(report1.ok, true);
-  if (report1.ok) {
-    assert.strictEqual(report1.alreadyReported, false);
-    assert.strictEqual(report1.report.reason, 'Спам');
-  }
+  if (report1.ok) assert.strictEqual(report1.alreadyReported, false);
 
   const report2 = createChatReport(
     db,
@@ -277,15 +253,16 @@ test('User mute blocks messaging until unmuted and reports prevent self-reportin
   assert.strictEqual(db.chatReports?.length, 1);
 });
 
-test('Chat retains more than 200 messages and supports chronological cursor pagination', async () => {
+test('Chat retains more than 200 messages and supports chronological cursor pagination', () => {
   const db = createTestDb();
   const alice = makeUser('user_history_alice', 'Аліна');
   db.guestAccounts.push(alice);
 
   const baseMs = Date.UTC(2026, 10, 1, 12, 0, 0);
   for (let i = 0; i < 240; i += 1) {
-    const res = await appendChatMessage(db, alice, `Повідомлення №${i + 1}`, undefined, {
+    const res = appendChatMessage(db, alice, `Повідомлення №${i + 1}`, undefined, {
       id: `chat_hist_${String(i).padStart(3, '0')}`,
+      skipFirestoreSync: true,
     });
     assert.strictEqual(res.ok, true);
     const stored = db.chatMessages[db.chatMessages.length - 1];
@@ -321,13 +298,13 @@ test('Chat retains more than 200 messages and supports chronological cursor pagi
   assert.strictEqual(earliestPageById.messages[59].text, 'Повідомлення №60');
 });
 
-test('clearAllChatMessages removes all messages, clears pinned message and reports, and preserves slowMode', async () => {
+test('clearAllChatMessages removes all messages, clears pinned message and reports, and preserves slowMode', () => {
   const db = createTestDb();
   const alice = makeUser('user_clear_alice', 'Аліна');
   const bob = makeUser('user_clear_bob', 'Богдан');
   db.guestAccounts.push(alice, bob);
 
-  const sent = await appendChatMessage(db, alice, 'Перше повідомлення');
+  const sent = appendChatMessage(db, alice, 'Перше повідомлення');
   assert.strictEqual(sent.ok, true);
   if (!sent.ok) return;
 
@@ -344,7 +321,7 @@ test('clearAllChatMessages removes all messages, clears pinned message and repor
   assert.strictEqual(db.chatReports?.length, 0);
 });
 
-test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edit/report on system_news', async () => {
+test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edit/report on system_news', () => {
   const db = createTestDb();
   resetChatRuntimeState(db);
   db.products = [
@@ -394,7 +371,7 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
   assert.ok(likeFirst);
   assert.strictEqual(likeDuplicate, null);
 
-  const productChatMsg = await appendChatMessage(db, reader, 'Гляньте на цю книгу!', undefined, {
+  const productChatMsg = appendChatMessage(db, reader, 'Гляньте на цю книгу!', undefined, {
     attachment: { type: 'product', id: 'prod-test-1', title: 'Підроблена назва' },
   });
   assert.strictEqual(productChatMsg.ok, true);
@@ -407,7 +384,7 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
     });
   }
 
-  const editSys = await editChatMessage(db, poemNews.id, 'Спроба правки', {
+  const editSys = editChatMessage(db, poemNews.id, 'Спроба правки', {
     uid: 'admin_1',
     isAdmin: true,
   });
@@ -428,7 +405,7 @@ test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edi
   assert.strictEqual(muteSys.ok, false);
 });
 
-test('Admin-only chat mode blocks regular readers while letting admins send, and clears cleanly', async () => {
+test('Admin-only chat mode blocks regular readers while letting admins send, and clears cleanly', () => {
   const prevAdminEmails = process.env.ADMIN_EMAILS;
   process.env.ADMIN_EMAILS = 'admin-mode-test@example.com';
 
@@ -445,13 +422,13 @@ test('Admin-only chat mode blocks regular readers while letting admins send, and
       assert.strictEqual(enabledRes.chatMeta.slowModeSeconds, 10);
     }
 
-    const blockedReader = await appendChatMessage(db, reader, 'Читач під час adminOnly');
+    const blockedReader = appendChatMessage(db, reader, 'Читач під час adminOnly');
     assert.strictEqual(blockedReader.ok, false);
     if (!blockedReader.ok) {
       assert.strictEqual(blockedReader.status, 403);
     }
 
-    const adminSent = await appendChatMessage(db, admin, 'Оголошення адміністратора');
+    const adminSent = appendChatMessage(db, admin, 'Оголошення адміністратора');
     assert.strictEqual(adminSent.ok, true);
     if (adminSent.ok) {
       assert.strictEqual(adminSent.message.isAdmin, true);
@@ -464,7 +441,7 @@ test('Admin-only chat mode blocks regular readers while letting admins send, and
       assert.strictEqual(disabledRes.chatMeta.slowModeSeconds, 0);
     }
 
-    const readerAllowed = await appendChatMessage(db, reader, 'Тепер можу відповісти!');
+    const readerAllowed = appendChatMessage(db, reader, 'Тепер можу відповісти!');
     assert.strictEqual(readerAllowed.ok, true);
   } finally {
     if (prevAdminEmails === undefined) {
@@ -569,7 +546,7 @@ test('GET /api/chat/users requires auth, searches DB accounts by started name, e
   }
 });
 
-test('Pinned chat messages retain full author, attachment, and reply metadata and chat accepts blog attachments', async () => {
+test('Pinned chat messages retain full author, attachment, and reply metadata and chat accepts blog attachments', () => {
   const db = createTestDb();
   db.blog = [
     {
@@ -586,11 +563,11 @@ test('Pinned chat messages retain full author, attachment, and reply metadata an
   alice.photoUrl = 'https://example.com/alice.jpg';
   db.guestAccounts.push(alice);
 
-  const first = await appendChatMessage(db, alice, 'Перше повідомлення');
+  const first = appendChatMessage(db, alice, 'Перше повідомлення');
   assert.strictEqual(first.ok, true);
   if (!first.ok) return;
 
-  const second = await appendChatMessage(db, alice, 'Пост у блозі для читачів', first.message.id, {
+  const second = appendChatMessage(db, alice, 'Пост у блозі для читачів', first.message.id, {
     attachment: { type: 'blog', id: 'blog-test-1', title: 'Підроблена назва' },
   });
   assert.strictEqual(second.ok, true);
@@ -625,7 +602,7 @@ test('chatClearedAt prevents resurrection of pre-clear messages from Firestore a
   const alice = makeUser('user_cutoff_alice', 'Аліна');
   db.guestAccounts.push(alice);
 
-  const oldMsg = await appendChatMessage(db, alice, 'Старе повідомлення до очищення');
+  const oldMsg = appendChatMessage(db, alice, 'Старе повідомлення до очищення');
   assert.strictEqual(oldMsg.ok, true);
   if (!oldMsg.ok) return;
 

@@ -25,8 +25,6 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, m, useMotionValue, useSpring } from 'motion/react';
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -62,6 +60,7 @@ import { getProseTagPreset } from '../../utils/proseTagColors.ts';
 import { preserveFormattedText } from '../../utils/textFormatting.ts';
 import { getProseReaderWindowUrl } from '../../utils/urlRouting.ts';
 import { EditorialImage } from '../EditorialImage.tsx';
+import { ReviewsBlock } from '../ReviewsBlock.tsx';
 import { SwipeStarRating } from '../SwipeStarRating.tsx';
 import {
   formatFileSize,
@@ -70,10 +69,6 @@ import {
   type ProseLightboxState,
 } from './proseHelpers.ts';
 import { ProsePaywallPanel, type ProsePaywallPanelProps } from './ProsePaywallPanel.tsx';
-
-const ReviewsBlock = lazy(() =>
-  import('../ReviewsBlock.tsx').then((m) => ({ default: m.ReviewsBlock }))
-);
 
 export interface ProseReaderModalProps
   extends Omit<
@@ -1736,16 +1731,25 @@ export function ProseReaderModal({
                         )}
 
                         {activeWork.userRating !== null && (
-                          <button
-                            type="button"
-                            disabled={ratingSubmittingId === activeWork.id}
-                            onClick={() => handleWithdrawRating(activeWork)}
-                            title="Відкликати свою оцінку"
-                            aria-label="Відкликати свою оцінку"
-                            className="inline-flex items-center justify-center p-1 rounded-md bg-transparent text-xs font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.8} />
-                          </button>
+                          <>
+                            <span aria-hidden="true" className="text-parchment dark:text-[#454545]">
+                              ·
+                            </span>
+                            <span className="text-pine-deep dark:text-silver font-medium">
+                              Ваша: {activeWork.userRating.toFixed(1)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={ratingSubmittingId === activeWork.id}
+                              onClick={() => handleWithdrawRating(activeWork)}
+                              title="Відкликати свою оцінку"
+                              aria-label="Відкликати свою оцінку"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-transparent text-xs font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3 h-3" strokeWidth={1.8} />
+                              <span>Прибрати</span>
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -1861,32 +1865,30 @@ export function ProseReaderModal({
 
                 {commentsOpen && (
                   <div className="pt-2">
-                    <Suspense fallback={null}>
-                      <ReviewsBlock
-                        targetType="prose"
-                        targetId={activeWork.id}
-                        ratingAverage={activeWork.ratingAverage}
-                        ratingCount={activeWork.ratingCount}
-                        reviews={activeWork.reviews}
-                        guestUser={guestUser}
-                        getGuestToken={getGuestToken}
-                        isAdmin={isAdmin}
-                        getAdminToken={getAdminToken}
-                        onOpenAuthModal={onOpenAuthModal}
-                        compact
-                        hideRatingSummary
-                        transparent
-                        orderCode={activeOrderCode}
-                        linkedRating={pendingRating}
-                        onLinkedRatingChange={setPendingRating}
-                        userHasRated={activeWork.userRating !== null}
-                        userRatingValue={activeWork.userRating}
-                        withdrawingRating={ratingSubmittingId === activeWork.id}
-                        onReviewSubmitted={({ prose }) => {
-                          if (prose) onProseUpdated(prose);
-                        }}
-                      />
-                    </Suspense>
+                    <ReviewsBlock
+                      targetType="prose"
+                      targetId={activeWork.id}
+                      ratingAverage={activeWork.ratingAverage}
+                      ratingCount={activeWork.ratingCount}
+                      reviews={activeWork.reviews}
+                      guestUser={guestUser}
+                      getGuestToken={getGuestToken}
+                      isAdmin={isAdmin}
+                      getAdminToken={getAdminToken}
+                      onOpenAuthModal={onOpenAuthModal}
+                      compact
+                      hideRatingSummary
+                      transparent
+                      orderCode={activeOrderCode}
+                      linkedRating={pendingRating}
+                      onLinkedRatingChange={setPendingRating}
+                      userHasRated={activeWork.userRating !== null}
+                      userRatingValue={activeWork.userRating}
+                      withdrawingRating={ratingSubmittingId === activeWork.id}
+                      onReviewSubmitted={({ prose }) => {
+                        if (prose) onProseUpdated(prose);
+                      }}
+                    />
                   </div>
                 )}
               </div>

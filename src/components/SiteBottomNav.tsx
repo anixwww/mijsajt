@@ -112,7 +112,7 @@ function FestiveBottomIllumination({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.35, ease: 'easeOut' }}
-      className="pointer-events-none absolute inset-0 rounded-t-[20px] overflow-hidden [contain:strict]"
+      className="pointer-events-none absolute inset-0 rounded-t-[20px] overflow-hidden"
     >
       {/* Whisper-soft hairline glow along the upper rim */}
       <div
@@ -181,13 +181,13 @@ function FestiveBottomIllumination({
             className={`${modeClass} absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center`}
           >
             <span
-              className="absolute inset-0 rounded-full"
+              className="absolute inset-0 rounded-full transition-colors duration-300"
               style={{
                 background: `radial-gradient(circle, ${bulbColors.glow} 0%, transparent 70%)`,
               }}
             />
             <span
-              className="relative rounded-full"
+              className="relative rounded-full transition-colors duration-300"
               style={{
                 width: `${b.sizePx}px`,
                 height: `${b.sizePx}px`,
@@ -430,7 +430,7 @@ export const SiteBottomNav = memo(function SiteBottomNav({
     <nav
       aria-label="Нижня панель навігації"
       style={dynamicNavBg ? { backgroundColor: dynamicNavBg } : undefined}
-      className={`fixed bottom-0 left-0 right-0 z-40 [contain:layout_style] rounded-t-[20px] backdrop-blur-xl border-t transition-[background-color,border-color,color,box-shadow] duration-700 ease-out py-2 px-3 sm:px-6 pb-[max(0.5rem,env(safe-area-inset-bottom))] ${
+      className={`fixed bottom-0 left-0 right-0 z-40 rounded-t-[20px] backdrop-blur-xl border-t transition-[background-color,border-color,color,box-shadow] duration-700 ease-out py-2 px-3 sm:px-6 pb-[max(0.5rem,env(safe-area-inset-bottom))] ${
         hasCustomPoetryBackdrop
           ? isLightSurface
             ? 'border-black/[0.08] shadow-[0_-10px_28px_-18px_rgba(0,0,0,0.16)]'

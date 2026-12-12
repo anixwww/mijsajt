@@ -22,6 +22,12 @@ import {
   restoreSeenSectionItemsFromBackup,
   syncNewSectionCounts,
 } from '../utils/newItemsTracker.ts';
+import {
+  loadBlogSection,
+  loadPoetrySection,
+  loadProseSection,
+  loadStoreSection,
+} from '../components/ConnectedSections.tsx';
 
 interface UseCatalogSyncOptions {
   initialSection: SectionId;
@@ -80,20 +86,8 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
         });
         setHomeShell(data);
         writeCachedHomeShell(data);
-        const startWarmCache = () => {
-          void warmOfflineMediaCache(collectCatalogMediaUrls(data));
-        };
-        const w =
-          typeof window !== 'undefined'
-            ? (window as unknown as {
-                requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-              })
-            : null;
-        if (w?.requestIdleCallback) {
-          w.requestIdleCallback(startWarmCache, { timeout: 3000 });
-        } else if (typeof window !== 'undefined') {
-          window.setTimeout(startWarmCache, 2500);
-        }
+        void saveOfflineCatalog(data);
+        void warmOfflineMediaCache(collectCatalogMediaUrls(data));
         if (!useCatalogStore.getState().hasLiveVisitorCounts) {
           if (typeof data.uniqueVisitors === 'number') {
             setUniqueVisitors(data.uniqueVisitors);
@@ -315,7 +309,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
     })();
     catalogMePromiseRef.current = task;
     return task;
-  }, [getGuestToken, setCatalogMe]);
+  }, [fetchCatalog, getGuestToken, setCatalogMe]);
 
   useEffect(() => {
     let active = true;
@@ -354,24 +348,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
 
   useEffect(() => {
     if (!catalog) return;
-    const runSave = () => {
-      void saveOfflineCatalog(catalog);
-    };
-    const w =
-      typeof window !== 'undefined'
-        ? (window as unknown as {
-            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-            cancelIdleCallback?: (id: number) => void;
-          })
-        : null;
-    if (w?.requestIdleCallback) {
-      const idleId = w.requestIdleCallback(runSave, { timeout: 2000 });
-      return () => {
-        w.cancelIdleCallback?.(idleId);
-      };
-    }
-    const timerId = window.setTimeout(runSave, 1200);
-    return () => window.clearTimeout(timerId);
+    void saveOfflineCatalog(catalog);
   }, [catalog]);
 
   useEffect(() => {
@@ -395,10 +372,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
       }
       const intervalMs = checkEnabled() ? 90000 : 120000;
       intervalId = window.setInterval(() => {
-        if (
-          document.visibilityState === 'visible' &&
-          (initialSection !== 'home' || useCatalogStore.getState().catalog)
-        ) {
+        if (document.visibilityState === 'visible') {
           void fetchCatalog();
         }
       }, intervalMs);
@@ -406,7 +380,6 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
 
     const onVisibility = () => {
       if (document.visibilityState !== 'visible') return;
-      if (initialSection === 'home' && !useCatalogStore.getState().catalog) return;
       const elapsed = Date.now() - lastCatalogFetchAtRef.current;
       if (checkEnabled() || elapsed >= 45000) {
         void fetchCatalog();
@@ -424,7 +397,7 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
       window.removeEventListener('dankiv:notifications-changed', syncPolling);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [fetchCatalog, initialSection]);
+  }, [fetchCatalog]);
 
   const prevGuestUidRef = useRef<string | null>(null);
   useEffect(() => {
@@ -437,14 +410,41 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
     }
     catalogMePromiseRef.current = null;
     void fetchCatalogMe();
-    if (!useCatalogStore.getState().catalog && initialSection !== 'home') {
+    if (!useCatalogStore.getState().catalog) {
       void fetchCatalog();
     }
-  }, [guestUid, fetchCatalog, fetchCatalogMe, initialSection, setCatalogMe]);
+  }, [guestUid, fetchCatalog, fetchCatalogMe, setCatalogMe]);
 
   useEffect(() => {
     if (initialSection === 'home') {
       let cancelled = false;
+      let idleHandle: number | null = null;
+      let fallbackTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+
+      const scheduleSectionsIdle = () => {
+        if (cancelled) return;
+        const warmSections = () => {
+          if (cancelled) return;
+          void Promise.allSettled([
+            loadPoetrySection(),
+            loadProseSection(),
+            loadStoreSection(),
+            loadBlogSection(),
+          ]);
+        };
+        if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+          idleHandle = window.requestIdleCallback(warmSections, { timeout: 2200 });
+        } else {
+          fallbackTimer = globalThis.setTimeout(warmSections, 1400);
+        }
+      };
+
+      // Fire /api/home and /api/catalog in parallel to eliminate startup waterfall
+      void fetchCatalog().finally(() => {
+        if (!cancelled) {
+          scheduleSectionsIdle();
+        }
+      });
 
       fetch('/api/home', { cache: 'no-cache' })
         .then((res) => (res.ok ? (res.json() as Promise<HomePayload>) : Promise.reject()))
@@ -466,13 +466,21 @@ export function useCatalogSync({ initialSection, getGuestToken }: UseCatalogSync
           setLoading(false);
         })
         .catch(() => {
-          // The full catalog request below still populates the home showcase.
+          // /api/catalog is already in flight in parallel
         });
-
-      void fetchCatalog();
 
       return () => {
         cancelled = true;
+        if (
+          idleHandle !== null &&
+          typeof window !== 'undefined' &&
+          typeof window.cancelIdleCallback === 'function'
+        ) {
+          window.cancelIdleCallback(idleHandle);
+        }
+        if (fallbackTimer !== null) {
+          globalThis.clearTimeout(fallbackTimer);
+        }
       };
     }
     void fetchCatalog();

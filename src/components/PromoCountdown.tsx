@@ -11,16 +11,12 @@ interface PromoCountdownProps {
   endsAtIso?: string;
   size?: PromoBadgeSize;
   variant?: PromoBadgeVariant;
-  hasCustomSurface?: boolean;
-  isLightCustomSurface?: boolean;
 }
 
 export const PromoCountdown = memo(function PromoCountdown({
   endsAtIso,
   size = 'card',
   variant = 'badge',
-  hasCustomSurface = false,
-  isLightCustomSurface = false,
 }: PromoCountdownProps) {
   const isVisible = usePageVisibility();
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -38,22 +34,12 @@ export const PromoCountdown = memo(function PromoCountdown({
   if (!countdownText) return null;
 
   if (variant === 'inline') {
-    const inlineClass = hasCustomSurface
-      ? isLightCustomSurface
-        ? 'bg-black/[0.08] text-[#141413]/85'
-        : 'bg-white/[0.14] text-[#FDFCFA]/90'
-      : 'bg-black/[0.06] dark:bg-white/[0.08] text-ink-muted dark:text-parchment';
-    const iconClass = hasCustomSurface
-      ? isLightCustomSurface
-        ? 'text-[#B91C1C]'
-        : 'text-rose-200'
-      : 'text-rose-600 dark:text-rose-400';
     return (
       <span
         title="До завершення акції"
-        className={`inline-flex items-center gap-1 rounded px-1.5 py-[1px] font-sans text-xs font-medium leading-tight tabular-nums whitespace-nowrap ${inlineClass}`}
+        className="inline-flex items-center gap-1 rounded px-1.5 py-[1px] bg-black/[0.06] dark:bg-white/[0.08] text-ink-muted dark:text-parchment font-sans text-xs font-medium leading-tight tabular-nums whitespace-nowrap"
       >
-        <Clock className={`w-2.5 h-2.5 shrink-0 ${iconClass}`} strokeWidth={2.1} />
+        <Clock className="w-2.5 h-2.5 shrink-0 text-rose-600 dark:text-rose-400" strokeWidth={2.1} />
         <span>{countdownText}</span>
       </span>
     );

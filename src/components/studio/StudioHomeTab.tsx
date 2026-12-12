@@ -1,9 +1,6 @@
 import {
   ArrowLeft,
   ArrowRight,
-  Coffee,
-  Flame,
-  Gauge,
   Heart,
   Image as ImageIcon,
   LayoutGrid,
@@ -12,7 +9,6 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
-  RotateCcw,
   Save,
   Share2,
   Trash2,
@@ -21,16 +17,12 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  DEFAULT_HOME_MARQUEE,
   DEFAULT_HOME_REPEATERS,
-  normalizeHomeMarqueeConfig,
   normalizeHomeRepeatersConfig,
   type BlogRepeaterMode,
   type ContactMessageRecord,
-  type HomeMarqueeConfig,
   type HomeRepeatersConfig,
   type InterviewLinkItem,
-  type MarqueeDirection,
   type PoemRepeaterMode,
   type ProseRepeaterMode,
   type SocialLinkItem,
@@ -42,103 +34,8 @@ import { SOCIAL_PLATFORM_META, SocialPlatformIcon } from '../SocialIcons.tsx';
 import { StudioAccordionSection } from './StudioAccordion.tsx';
 import { STUDIO_INPUT_CLASS, STUDIO_LABEL_CLASS, type GetAuthHeadersFn } from './studioShared.ts';
 
-type HomeSubTab = 'texts' | 'marquee' | 'repeaters' | 'profile' | 'contacts' | 'interviews' | 'messages';
+type HomeSubTab = 'texts' | 'repeaters' | 'profile' | 'contacts' | 'interviews' | 'messages';
 type HomeAccordionSection = HomeSubTab | 'socials';
-
-const MARQUEE_COLOR_SWATCHES = [
-  '#fbbf24',
-  '#ffffff',
-  '#d4d4d8',
-  '#9ca3af',
-  '#34d399',
-  '#60a5fa',
-  '#fb7185',
-  '#18181b',
-] as const;
-
-function MarqueeColorField({
-  label,
-  value,
-  onChange,
-  defaultLabel = 'Авто',
-}: {
-  label: string;
-  value: string;
-  onChange: (nextColor: string) => void;
-  defaultLabel?: string;
-}) {
-  const pickerColor = value || '#fbbf24';
-  return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <label className="block text-xs font-medium text-ink dark:text-cream-soft">
-          {label}
-        </label>
-        {value && (
-          <button
-            type="button"
-            onClick={() => onChange('')}
-            className="text-[11px] font-medium text-pine dark:text-silver hover:underline cursor-pointer"
-          >
-            {defaultLabel}
-          </button>
-        )}
-      </div>
-      <div className="flex items-center gap-2">
-        <label className="relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-paper-sand dark:border-night-elevated bg-paper-oat dark:bg-night-panel">
-          <input
-            type="color"
-            value={pickerColor}
-            onChange={(e) => onChange(e.target.value)}
-            aria-label={label}
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-          />
-          <span
-            className="h-6 w-6 rounded-md border border-black/10 dark:border-white/15"
-            style={{ backgroundColor: value || 'transparent' }}
-          />
-        </label>
-        <input
-          type="text"
-          value={value}
-          onChange={(e) => {
-            const raw = e.target.value.trim();
-            if (!raw) {
-              onChange('');
-              return;
-            }
-            if (/^#[0-9a-f]{0,8}$/i.test(raw)) {
-              onChange(raw.toLowerCase());
-            }
-          }}
-          placeholder={`${defaultLabel} (тема сайту)`}
-          maxLength={9}
-          className={`${STUDIO_INPUT_CLASS} font-mono text-xs`}
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-        {MARQUEE_COLOR_SWATCHES.map((swatch) => {
-          const active = value.toLowerCase() === swatch.toLowerCase();
-          return (
-            <button
-              key={swatch}
-              type="button"
-              onClick={() => onChange(swatch)}
-              title={swatch}
-              aria-label={`${label}: ${swatch}`}
-              style={{ backgroundColor: swatch }}
-              className={`h-5 w-5 rounded-full border transition-transform cursor-pointer ${
-                active
-                  ? 'scale-110 ring-2 ring-pine dark:ring-silver border-white'
-                  : 'border-black/15 dark:border-white/20 hover:scale-105'
-              }`}
-            />
-          );
-        })}
-      </div>
-    </div>
-  );
-}
 
 interface StudioHomeTabProps {
   heroLeadText: string;
@@ -161,7 +58,6 @@ interface StudioHomeTabProps {
   homeActionMonobankTitle: string;
   homeActionInterviewsTitle: string;
   homeRepeaters?: HomeRepeatersConfig;
-  homeMarquee?: HomeMarqueeConfig;
   showVisitorCounter?: boolean;
   onShowVisitorCounterUpdated?: (show: boolean) => void;
   onHeroLeadUpdated: (text: string) => void;
@@ -184,12 +80,9 @@ interface StudioHomeTabProps {
   onHomeActionMonobankUpdated: (title: string) => void;
   onHomeActionInterviewsUpdated: (title: string) => void;
   onHomeRepeatersUpdated?: (next: HomeRepeatersConfig) => void;
-  onHomeMarqueeUpdated?: (next: HomeMarqueeConfig) => void;
   getAuthHeaders: GetAuthHeadersFn;
   setFeedback: (msg: string | null) => void;
   requestedSubTab?: HomeSubTab | null;
-  /** Limits which accordion blocks are rendered; all are shown when omitted. */
-  visibleSections?: readonly HomeAccordionSection[];
   onSubTabHandled?: () => void;
 }
 
@@ -214,7 +107,6 @@ export function StudioHomeTab({
   homeActionMonobankTitle,
   homeActionInterviewsTitle,
   homeRepeaters,
-  homeMarquee,
   showVisitorCounter,
   onShowVisitorCounterUpdated,
   onHeroLeadUpdated,
@@ -231,15 +123,11 @@ export function StudioHomeTab({
   onHomeActionMonobankUpdated,
   onHomeActionInterviewsUpdated,
   onHomeRepeatersUpdated,
-  onHomeMarqueeUpdated,
   getAuthHeaders,
   setFeedback,
   requestedSubTab,
-  visibleSections,
   onSubTabHandled,
 }: StudioHomeTabProps) {
-  const isSectionVisible = (id: HomeAccordionSection) =>
-    !visibleSections || visibleSections.includes(id);
   const [openSection, setOpenSection] = useState<HomeAccordionSection | null>(
     () => requestedSubTab || 'texts'
   );
@@ -264,11 +152,6 @@ export function StudioHomeTab({
   const baselineRepeaters = useMemo(
     () => normalizeHomeRepeatersConfig(homeRepeaters),
     [homeRepeaters]
-  );
-
-  const baselineMarquee = useMemo(
-    () => normalizeHomeMarqueeConfig(homeMarquee),
-    [homeMarquee]
   );
 
   const baselineTelegram = useMemo(
@@ -299,7 +182,6 @@ export function StudioHomeTab({
   const [interviewsTitleDraft, setInterviewsTitleDraft] = useState(homeActionInterviewsTitle);
   const [showVisitorCounterDraft, setShowVisitorCounterDraft] = useState(showVisitorCounter ?? false);
   const [repeatersDraft, setRepeatersDraft] = useState<HomeRepeatersConfig>(baselineRepeaters);
-  const [marqueeDraft, setMarqueeDraft] = useState<HomeMarqueeConfig>(baselineMarquee);
   const [savingAll, setSavingAll] = useState(false);
 
   const [newInterviewTitle, setNewInterviewTitle] = useState('');
@@ -337,7 +219,6 @@ export function StudioHomeTab({
     setInterviewsTitleDraft(homeActionInterviewsTitle);
   }, [homeActionAboutTitle, homeActionContactTitle, homeActionMonobankTitle, homeActionInterviewsTitle]);
   useEffect(() => setRepeatersDraft(baselineRepeaters), [baselineRepeaters]);
-  useEffect(() => setMarqueeDraft(baselineMarquee), [baselineMarquee]);
   useEffect(() => setShowVisitorCounterDraft(showVisitorCounter ?? false), [showVisitorCounter]);
 
   const unreadCount = contactMessages.filter((m) => !m.read).length;
@@ -369,11 +250,6 @@ export function StudioHomeTab({
   const repeatersDirty = useMemo(
     () => JSON.stringify(repeatersDraft) !== JSON.stringify(baselineRepeaters),
     [repeatersDraft, baselineRepeaters]
-  );
-
-  const marqueeDirty = useMemo(
-    () => JSON.stringify(marqueeDraft) !== JSON.stringify(baselineMarquee),
-    [marqueeDraft, baselineMarquee]
   );
 
   const profileDirty = useMemo(
@@ -419,33 +295,7 @@ export function StudioHomeTab({
   );
 
   const contactsOrSocialsDirty = contactsDirty || socialsDirty;
-  const hasUnsavedChanges =
-    textsDirty || marqueeDirty || repeatersDirty || profileDirty || contactsOrSocialsDirty;
-
-  const saveMarquee = async (): Promise<boolean> => {
-    try {
-      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-      if (!headers) return false;
-      const payloadMarquee = normalizeHomeMarqueeConfig(marqueeDraft);
-      const response = await fetch('/api/author/settings', {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ homeMarquee: payloadMarquee }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        setFeedback(data.error || 'Не вдалося зберегти налаштування біжучої стрічки.');
-        return false;
-      }
-      const next = normalizeHomeMarqueeConfig(data.homeMarquee ?? payloadMarquee);
-      setMarqueeDraft(next);
-      onHomeMarqueeUpdated?.(next);
-      return true;
-    } catch {
-      setFeedback('Помилка з’єднання із сервером.');
-      return false;
-    }
-  };
+  const hasUnsavedChanges = textsDirty || repeatersDirty || profileDirty || contactsOrSocialsDirty;
 
   const saveRepeaters = async (): Promise<boolean> => {
     try {
@@ -684,11 +534,6 @@ export function StudioHomeTab({
         if (ok) savedCount += 1;
         else hadError = true;
       }
-      if (!hadError && marqueeDirty) {
-        const ok = await saveMarquee();
-        if (ok) savedCount += 1;
-        else hadError = true;
-      }
       if (!hadError && repeatersDirty) {
         const ok = await saveRepeaters();
         if (ok) savedCount += 1;
@@ -720,7 +565,6 @@ export function StudioHomeTab({
     setMonobankTitleDraft(homeActionMonobankTitle);
     setInterviewsTitleDraft(homeActionInterviewsTitle);
     setShowVisitorCounterDraft(showVisitorCounter ?? false);
-    setMarqueeDraft(baselineMarquee);
     setRepeatersDraft(baselineRepeaters);
     setAboutDraft(authorAboutText);
     setPhotoDraft(authorPhotoUrl);
@@ -742,7 +586,6 @@ export function StudioHomeTab({
     homeActionMonobankTitle,
     homeActionInterviewsTitle,
     showVisitorCounter,
-    baselineMarquee,
     baselineRepeaters,
     authorAboutText,
     authorPhotoUrl,
@@ -981,7 +824,6 @@ export function StudioHomeTab({
   return (
     <div className="space-y-3 max-w-3xl pb-4">
       {/* 1. Texts & Home Buttons */}
-      {isSectionVisible('texts') && (
       <StudioAccordionSection
         title="Тексти й кнопки головної"
         subtitle="Епіграф, назви чотирьох кнопок та лічильник відвідувачів"
@@ -1093,583 +935,8 @@ export function StudioHomeTab({
           </div>
         </div>
       </StudioAccordionSection>
-      )}
 
-      {/* 2. Marquee (Біжуча стрічка) */}
-      {isSectionVisible('marquee') && (
-      <StudioAccordionSection
-        title="Біжуча стрічка (для всіх)"
-        subtitle="Швидкість, напрямок, кольори заголовків, імен, суми, місця та розміри"
-        icon={<Gauge className="w-4 h-4" />}
-        badge={dirtyBadge(marqueeDirty)}
-        isOpen={openSection === 'marquee'}
-        onToggle={() => toggleSection('marquee')}
-      >
-        <div className="space-y-5">
-          {/* Live Preview */}
-          <div className="rounded-xl bg-night-deep text-cream p-3.5 space-y-2 border border-white/10">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-parchment/75">
-              <span>Попередній перегляд для всіх користувачів</span>
-              <span className="tabular-nums">
-                {marqueeDraft.enabled ? `${marqueeDraft.speed} px/с` : 'Вимкнено'}
-              </span>
-            </div>
-            {marqueeDraft.enabled ? (
-              <div
-                style={{
-                  backgroundColor: marqueeDraft.backgroundColor || 'transparent',
-                }}
-                className={`overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_3%,black_97%,transparent)] [-webkit-mask-image:linear-gradient(to_right,transparent,black_3%,black_97%,transparent)] ${
-                  marqueeDraft.backgroundColor ? 'rounded-xl px-2.5 py-1.5' : 'py-1'
-                }`}
-              >
-                {(() => {
-                  const previewMetaSize = Math.max(9, Math.round(marqueeDraft.fontSizePx * 0.85));
-                  const previewIconSize = Math.max(11, Math.round(marqueeDraft.fontSizePx * 1.15));
-                  const previewDuration = Math.max(4, Number((820 / Math.max(15, marqueeDraft.speed)).toFixed(2)));
-                  const renderPreviewTrack = (dupKey: string) => (
-                    <div
-                      key={dupKey}
-                      style={{ gap: `${marqueeDraft.gapPx}px` }}
-                      className="flex w-max shrink-0 items-center whitespace-nowrap"
-                    >
-                      {marqueeDraft.showActivity && (
-                        <>
-                          <span className="inline-flex items-center gap-1.5">
-                            {marqueeDraft.showIcons && (
-                              <Flame
-                                style={{
-                                  width: `${previewIconSize}px`,
-                                  height: `${previewIconSize}px`,
-                                  color:
-                                    marqueeDraft.activityIconColor ||
-                                    marqueeDraft.activityHeaderColor ||
-                                    '#ffffff',
-                                }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span
-                              style={{
-                                fontSize: `${previewMetaSize}px`,
-                                color: marqueeDraft.activityHeaderColor || '#ffffff',
-                              }}
-                              className="font-bold uppercase tracking-[0.11em]"
-                            >
-                              {marqueeDraft.activityTitle || 'Активність:'}
-                            </span>
-                          </span>
-                          <span className="inline-flex items-baseline gap-1.5">
-                            {marqueeDraft.showRank && (
-                              <span
-                                style={{
-                                  fontSize: `${previewMetaSize}px`,
-                                  color: marqueeDraft.rankColor || '#a1a1aa',
-                                }}
-                                className="font-semibold tabular-nums"
-                              >
-                                #1
-                              </span>
-                            )}
-                            <span
-                              style={{ color: marqueeDraft.nameColor || '#ffffff' }}
-                              className={marqueeDraft.nameBold ? 'font-semibold' : 'font-medium'}
-                            >
-                              Intro
-                            </span>
-                            <span
-                              style={{
-                                fontSize: `${previewMetaSize}px`,
-                                color: marqueeDraft.amountColor || '#a1a1aa',
-                              }}
-                              className="font-medium tabular-nums"
-                            >
-                              · 12 балів
-                            </span>
-                          </span>
-                        </>
-                      )}
-                      {marqueeDraft.showDonations && (
-                        <>
-                          <span className="inline-flex items-center gap-1.5">
-                            {marqueeDraft.showIcons && (
-                              <Coffee
-                                style={{
-                                  width: `${previewIconSize}px`,
-                                  height: `${previewIconSize}px`,
-                                  color:
-                                    marqueeDraft.donationsIconColor ||
-                                    marqueeDraft.donationsHeaderColor ||
-                                    '#ffffff',
-                                }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span
-                              style={{
-                                fontSize: `${previewMetaSize}px`,
-                                color: marqueeDraft.donationsHeaderColor || '#ffffff',
-                              }}
-                              className="font-bold uppercase tracking-[0.11em]"
-                            >
-                              {marqueeDraft.donationsTitle || 'Донати:'}
-                            </span>
-                          </span>
-                          <span className="inline-flex items-baseline gap-1.5">
-                            {marqueeDraft.showRank && (
-                              <span
-                                style={{
-                                  fontSize: `${previewMetaSize}px`,
-                                  color: marqueeDraft.rankColor || '#a1a1aa',
-                                }}
-                                className="font-semibold tabular-nums"
-                              >
-                                #1
-                              </span>
-                            )}
-                            <span
-                              style={{ color: marqueeDraft.nameColor || '#ffffff' }}
-                              className={marqueeDraft.nameBold ? 'font-semibold' : 'font-medium'}
-                            >
-                              Добродій
-                            </span>
-                            <span
-                              style={{
-                                fontSize: `${previewMetaSize}px`,
-                                color: marqueeDraft.amountColor || '#a1a1aa',
-                              }}
-                              className="font-medium tabular-nums"
-                            >
-                              · 500 ₴
-                            </span>
-                          </span>
-                        </>
-                      )}
-                      {!marqueeDraft.showActivity && !marqueeDraft.showDonations && (
-                        <span className="text-xs text-amber-300">
-                          Увімкніть хоча б один блок (Активність або Донати)
-                        </span>
-                      )}
-                    </div>
-                  );
-
-                  return (
-                    <div
-                      style={
-                        {
-                          fontSize: `${marqueeDraft.fontSizePx}px`,
-                          '--donor-marquee-duration': `${previewDuration}s`,
-                          animationDuration: `${previewDuration}s`,
-                          gap: `${marqueeDraft.gapPx}px`,
-                          paddingRight: `${marqueeDraft.gapPx}px`,
-                        } as React.CSSProperties
-                      }
-                      className={`hero-donor-marquee ${
-                        marqueeDraft.direction === 'right' ? 'hero-donor-marquee-right' : ''
-                      } ${marqueeDraft.pauseOnHover ? 'hover:[animation-play-state:paused]' : ''} flex-nowrap w-max items-center whitespace-nowrap`}
-                    >
-                      {renderPreviewTrack('a')}
-                      {renderPreviewTrack('b')}
-                    </div>
-                  );
-                })()}
-              </div>
-            ) : (
-              <p className="text-xs text-parchment/70 py-1">
-                Біжуча стрічка зараз вимкнена для всіх користувачів.
-              </p>
-            )}
-          </div>
-
-          {/* Global Enable & Motion Controls */}
-          <div className="p-4 rounded-xl bg-white dark:bg-night-panel space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className="space-y-0.5">
-                <p className="text-xs font-semibold text-ink dark:text-cream-soft">
-                  Показувати біжучу стрічку всім користувачам
-                </p>
-                <p className="text-xs text-ink-muted dark:text-sandstone">
-                  Глобальне ввімкнення або вимкнення стрічки на головній сторінці.
-                </p>
-              </div>
-              <label className="relative inline-flex items-center min-h-[40px] cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  checked={marqueeDraft.enabled}
-                  onChange={(e) =>
-                    setMarqueeDraft((prev) => ({ ...prev, enabled: e.target.checked }))
-                  }
-                  aria-label="Показувати біжучу стрічку всім користувачам"
-                  className="sr-only peer"
-                />
-                <div className="w-11 h-6 bg-paper-sand rounded-full peer dark:bg-night-elevated peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[10px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-pine dark:peer-checked:bg-silver" />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-paper-sand/70 dark:border-night-elevated">
-              <div className="sm:col-span-2 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="marquee-speed-range" className={STUDIO_LABEL_CLASS}>
-                    Швидкість руху ({marqueeDraft.speed} px/с)
-                  </label>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {[
-                      { label: 'Повільно', val: 28 },
-                      { label: 'Стандарт', val: 52 },
-                      { label: 'Швидко', val: 95 },
-                      { label: 'Турбо', val: 145 },
-                    ].map((preset) => (
-                      <button
-                        key={preset.val}
-                        type="button"
-                        onClick={() =>
-                          setMarqueeDraft((prev) => ({ ...prev, speed: preset.val }))
-                        }
-                        className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                          marqueeDraft.speed === preset.val
-                            ? 'bg-pine text-white dark:bg-silver dark:text-night'
-                            : 'bg-paper-oat dark:bg-night-elevated text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-cream'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <input
-                    id="marquee-speed-range"
-                    type="range"
-                    min={15}
-                    max={200}
-                    step={1}
-                    value={marqueeDraft.speed}
-                    onChange={(e) =>
-                      setMarqueeDraft((prev) => ({
-                        ...prev,
-                        speed: Math.max(15, Math.min(200, Number(e.target.value) || 52)),
-                      }))
-                    }
-                    className="flex-1 accent-pine dark:accent-silver cursor-pointer"
-                  />
-                  <input
-                    type="number"
-                    min={15}
-                    max={200}
-                    value={marqueeDraft.speed}
-                    onChange={(e) =>
-                      setMarqueeDraft((prev) => ({
-                        ...prev,
-                        speed: Math.max(15, Math.min(200, Number(e.target.value) || 52)),
-                      }))
-                    }
-                    aria-label="Швидкість руху в пікселях за секунду"
-                    className={`${STUDIO_INPUT_CLASS} !w-20 text-center tabular-nums`}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className={STUDIO_LABEL_CLASS}>Напрямок руху</label>
-                <select
-                  value={marqueeDraft.direction}
-                  onChange={(e) =>
-                    setMarqueeDraft((prev) => ({
-                      ...prev,
-                      direction: (e.target.value === 'right' ? 'right' : 'left') as MarqueeDirection,
-                    }))
-                  }
-                  className={STUDIO_INPUT_CLASS}
-                >
-                  <option value="left">Ліворуч (стандарт)</option>
-                  <option value="right">Праворуч</option>
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className={STUDIO_LABEL_CLASS}>Розмір тексту (px)</label>
-                  <input
-                    type="number"
-                    min={10}
-                    max={20}
-                    value={marqueeDraft.fontSizePx}
-                    onChange={(e) =>
-                      setMarqueeDraft((prev) => ({
-                        ...prev,
-                        fontSizePx: Math.max(10, Math.min(20, Number(e.target.value) || 12)),
-                      }))
-                    }
-                    className={`${STUDIO_INPUT_CLASS} tabular-nums`}
-                  />
-                </div>
-                <div>
-                  <label className={STUDIO_LABEL_CLASS}>Інтервал (px)</label>
-                  <input
-                    type="number"
-                    min={6}
-                    max={40}
-                    value={marqueeDraft.gapPx}
-                    onChange={(e) =>
-                      setMarqueeDraft((prev) => ({
-                        ...prev,
-                        gapPx: Math.max(6, Math.min(40, Number(e.target.value) || 12)),
-                      }))
-                    }
-                    className={`${STUDIO_INPUT_CLASS} tabular-nums`}
-                  />
-                </div>
-              </div>
-
-              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-paper-oat/60 dark:bg-night-elevated/50 cursor-pointer">
-                  <span className="text-xs font-medium text-ink dark:text-cream-soft">
-                    Пауза при наведенні курсора
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={marqueeDraft.pauseOnHover}
-                    onChange={(e) =>
-                      setMarqueeDraft((prev) => ({ ...prev, pauseOnHover: e.target.checked }))
-                    }
-                    className="h-4 w-4 accent-pine dark:accent-silver cursor-pointer"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-paper-oat/60 dark:bg-night-elevated/50 cursor-pointer">
-                  <span className="text-xs font-medium text-ink dark:text-cream-soft">
-                    Показувати іконки біля заголовків
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={marqueeDraft.showIcons}
-                    onChange={(e) =>
-                      setMarqueeDraft((prev) => ({ ...prev, showIcons: e.target.checked }))
-                    }
-                    className="h-4 w-4 accent-pine dark:accent-silver cursor-pointer"
-                  />
-                </label>
-              </div>
-            </div>
-          </div>
-
-          {/* Colors for Elements: Headers, Names, Amounts, Rank, Background */}
-          <div className="p-4 rounded-xl bg-white dark:bg-night-panel space-y-4">
-            <p className="text-xs font-semibold text-ink dark:text-cream-soft">
-              Кольори та вигляд елементів (місце, імена, сума, фон)
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2.5 p-3 rounded-xl bg-paper-oat/50 dark:bg-night-elevated/40">
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span className="text-xs font-semibold text-ink dark:text-cream-soft">
-                    Місце (#1, #2...)
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={marqueeDraft.showRank}
-                    onChange={(e) =>
-                      setMarqueeDraft((prev) => ({ ...prev, showRank: e.target.checked }))
-                    }
-                    className="h-4 w-4 accent-pine dark:accent-silver cursor-pointer"
-                  />
-                </label>
-                <MarqueeColorField
-                  label="Колір місця"
-                  value={marqueeDraft.rankColor}
-                  onChange={(next) => setMarqueeDraft((prev) => ({ ...prev, rankColor: next }))}
-                />
-              </div>
-
-              <div className="space-y-2.5 p-3 rounded-xl bg-paper-oat/50 dark:bg-night-elevated/40">
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span className="text-xs font-semibold text-ink dark:text-cream-soft">
-                    Жирний шрифт імен
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={marqueeDraft.nameBold}
-                    onChange={(e) =>
-                      setMarqueeDraft((prev) => ({ ...prev, nameBold: e.target.checked }))
-                    }
-                    className="h-4 w-4 accent-pine dark:accent-silver cursor-pointer"
-                  />
-                </label>
-                <MarqueeColorField
-                  label="Колір імен (донатерів / учасників)"
-                  value={marqueeDraft.nameColor}
-                  onChange={(next) => setMarqueeDraft((prev) => ({ ...prev, nameColor: next }))}
-                />
-              </div>
-
-              <div className="p-3 rounded-xl bg-paper-oat/50 dark:bg-night-elevated/40">
-                <MarqueeColorField
-                  label="Колір суми та балів (· 500 ₴ / · 2 бали)"
-                  value={marqueeDraft.amountColor}
-                  onChange={(next) => setMarqueeDraft((prev) => ({ ...prev, amountColor: next }))}
-                />
-              </div>
-
-              <div className="p-3 rounded-xl bg-paper-oat/50 dark:bg-night-elevated/40">
-                <MarqueeColorField
-                  label="Колір фону стрічки"
-                  value={marqueeDraft.backgroundColor}
-                  defaultLabel="Прозорий"
-                  onChange={(next) =>
-                    setMarqueeDraft((prev) => ({ ...prev, backgroundColor: next }))
-                  }
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Headers & Content Blocks: Activity & Donations */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl bg-white dark:bg-night-panel space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-ink dark:text-cream-soft">
-                  Заголовок «Активність»
-                </p>
-                <input
-                  type="checkbox"
-                  checked={marqueeDraft.showActivity}
-                  onChange={(e) =>
-                    setMarqueeDraft((prev) => ({ ...prev, showActivity: e.target.checked }))
-                  }
-                  aria-label="Показувати блок Активність"
-                  className="h-4 w-4 accent-pine dark:accent-silver cursor-pointer"
-                />
-              </div>
-              <div>
-                <label className={STUDIO_LABEL_CLASS}>Текст заголовка</label>
-                <input
-                  type="text"
-                  maxLength={40}
-                  value={marqueeDraft.activityTitle}
-                  onChange={(e) =>
-                    setMarqueeDraft((prev) => ({ ...prev, activityTitle: e.target.value }))
-                  }
-                  placeholder="Активність:"
-                  className={STUDIO_INPUT_CLASS}
-                />
-              </div>
-              <div>
-                <label className={STUDIO_LABEL_CLASS}>Кількість у стрічці</label>
-                <select
-                  value={marqueeDraft.activityLimit}
-                  onChange={(e) =>
-                    setMarqueeDraft((prev) => ({
-                      ...prev,
-                      activityLimit: Number(e.target.value) || DEFAULT_HOME_MARQUEE.activityLimit,
-                    }))
-                  }
-                  className={STUDIO_INPUT_CLASS}
-                >
-                  {[1, 2, 3, 5, 7, 10].map((n) => (
-                    <option key={n} value={n}>
-                      Топ {n}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <MarqueeColorField
-                label="Колір заголовка «Активність»"
-                value={marqueeDraft.activityHeaderColor}
-                onChange={(next) =>
-                  setMarqueeDraft((prev) => ({ ...prev, activityHeaderColor: next }))
-                }
-              />
-              <MarqueeColorField
-                label="Колір іконки 🔥"
-                value={marqueeDraft.activityIconColor}
-                onChange={(next) =>
-                  setMarqueeDraft((prev) => ({ ...prev, activityIconColor: next }))
-                }
-              />
-            </div>
-
-            <div className="p-4 rounded-xl bg-white dark:bg-night-panel space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-ink dark:text-cream-soft">
-                  Заголовок «Донати»
-                </p>
-                <input
-                  type="checkbox"
-                  checked={marqueeDraft.showDonations}
-                  onChange={(e) =>
-                    setMarqueeDraft((prev) => ({ ...prev, showDonations: e.target.checked }))
-                  }
-                  aria-label="Показувати блок Донати"
-                  className="h-4 w-4 accent-pine dark:accent-silver cursor-pointer"
-                />
-              </div>
-              <div>
-                <label className={STUDIO_LABEL_CLASS}>Текст заголовка</label>
-                <input
-                  type="text"
-                  maxLength={40}
-                  value={marqueeDraft.donationsTitle}
-                  onChange={(e) =>
-                    setMarqueeDraft((prev) => ({ ...prev, donationsTitle: e.target.value }))
-                  }
-                  placeholder="Донати:"
-                  className={STUDIO_INPUT_CLASS}
-                />
-              </div>
-              <div>
-                <label className={STUDIO_LABEL_CLASS}>Кількість у стрічці</label>
-                <select
-                  value={marqueeDraft.donationsLimit}
-                  onChange={(e) =>
-                    setMarqueeDraft((prev) => ({
-                      ...prev,
-                      donationsLimit: Number(e.target.value) || DEFAULT_HOME_MARQUEE.donationsLimit,
-                    }))
-                  }
-                  className={STUDIO_INPUT_CLASS}
-                >
-                  {[1, 3, 5, 10, 15, 20].map((n) => (
-                    <option key={n} value={n}>
-                      Топ {n}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <MarqueeColorField
-                label="Колір заголовка «Донати»"
-                value={marqueeDraft.donationsHeaderColor}
-                onChange={(next) =>
-                  setMarqueeDraft((prev) => ({ ...prev, donationsHeaderColor: next }))
-                }
-              />
-              <MarqueeColorField
-                label="Колір іконки ☕"
-                value={marqueeDraft.donationsIconColor}
-                onChange={(next) =>
-                  setMarqueeDraft((prev) => ({ ...prev, donationsIconColor: next }))
-                }
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-3 pt-1">
-            <p className="text-xs text-ink-muted dark:text-sandstone">
-              Після натискання «Зберегти зміни» оновлена стрічка застосується для всіх користувачів.
-            </p>
-            <button
-              type="button"
-              onClick={() => setMarqueeDraft({ ...DEFAULT_HOME_MARQUEE })}
-              className="btn-editorial-secondary min-h-[38px] px-3 text-xs shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Скинути стандартні</span>
-            </button>
-          </div>
-        </div>
-      </StudioAccordionSection>
-      )}
-
-      {/* 3. Home Repeaters */}
-      {isSectionVisible('repeaters') && (
+      {/* 2. Home Repeaters */}
       <StudioAccordionSection
         title="Ретранслятори вітрини"
         subtitle="Добірки віршів, прози, БДК і крамниці на головній"
@@ -1856,10 +1123,8 @@ export function StudioHomeTab({
           Визначає порядок та кількість елементів, які по черзі гортаються у чотирьох блоках вітрини.
         </p>
       </StudioAccordionSection>
-      )}
 
       {/* 3. Author Photo Gallery & Bio */}
-      {isSectionVisible('profile') && (
       <StudioAccordionSection
         title="Фотогалерея та «Про мене»"
         subtitle={`Фото для каруселі (${photosDraft.length}/20) і текст біографії`}
@@ -1994,10 +1259,8 @@ export function StudioHomeTab({
           </div>
         </div>
       </StudioAccordionSection>
-      )}
 
       {/* 4. Contacts & Monobank */}
-      {isSectionVisible('contacts') && (
       <StudioAccordionSection
         title="Контакти та Монобанк"
         subtitle="Пошта, Telegram і тексти вікна підтримки"
@@ -2133,10 +1396,8 @@ export function StudioHomeTab({
           </div>
         </div>
       </StudioAccordionSection>
-      )}
 
       {/* 5. Footer Social Links */}
-      {isSectionVisible('socials') && (
       <StudioAccordionSection
         title="Соціальні мережі у футері"
         subtitle="Увімкнення та посилання для іконок у нижній частині сайту"
@@ -2207,10 +1468,8 @@ export function StudioHomeTab({
           })}
         </div>
       </StudioAccordionSection>
-      )}
 
       {/* 6. Conversations / Interviews */}
-      {isSectionVisible('interviews') && (
       <StudioAccordionSection
         title="Розмови та інтерв’ю"
         subtitle="Додавання та редагування матеріалів у розділі «Розмови»"
@@ -2416,10 +1675,8 @@ export function StudioHomeTab({
           )}
         </div>
       </StudioAccordionSection>
-      )}
 
       {/* 7. Contact Messages Inbox */}
-      {isSectionVisible('messages') && (
       <StudioAccordionSection
         title="Звернення читачів"
         subtitle="Повідомлення з форми зворотного зв’язку"
@@ -2542,10 +1799,9 @@ export function StudioHomeTab({
           </div>
         )}
       </StudioAccordionSection>
-      )}
 
       {/* Sticky Bottom Save Bar (shown ONLY when unsaved changes exist) */}
-      {hasUnsavedChanges && (!visibleSections || visibleSections.some((id) => id !== 'interviews' && id !== 'messages')) && (
+      {hasUnsavedChanges && (
         <div
           role="region"
           aria-label="Незбережені зміни"

@@ -9,37 +9,23 @@ import { applyCloudTelegramBotToken, registerTelegramBotRoutes } from './src/api
 import { ensureWeeklyWinnersUpToDate } from './server/weeklyHighlights.ts';
 import {
   cloudSyncState,
-  backupReferencedLocalMediaToFirestore,
-  getServerFirestoreAccessToken,
-  hydrateAnalyticsFromFirestore,
-  hydrateAdminDonationsFromFirestore,
   hydrateAdminOrdersFromFirestore,
-  hydrateAdminPoemSubmissionsFromFirestore,
-  hydrateAdminProseSubmissionsFromFirestore,
   hydrateAdminSecretsFromFirestore,
-  hydrateAdminSiteFeedbackFromFirestore,
-  hydrateAdminSongSubmissionsFromFirestore,
-  hydrateSongsSliceIfEmptyFromFirestore,
-  isFirestoreQuotaBlocked,
-  isFirestorePersistenceActive,
-  reconcileSongLikesFromAccounts,
+  hydratePublicCatalogFromFirestore,
+  markCatalogAuthoritativeFromSqlite,
   syncAdminTelegramTokenToFirestore,
-  syncDatabaseToFirestoreDetailed,
-  syncPendingDonationsAndOrdersToFirestore,
 } from './server/firestoreSync.ts';
 import {
   DATA_DIR,
   checkRateLimit,
-  clearFlushedPendingFirestoreSync,
   ensureDatabase,
   ensurePostgresDatabaseHydrated,
   getClientIpHash,
-  getCatalogRevision,
   registerPostPostgresHydrateHook,
   registerUploadRoutes,
   saveDatabase,
-  syncRuntimeSets,
   shouldHydrateCatalogFromFirestore,
+  startPeriodicGcsBackup,
   verifySameOrigin,
 } from './server/db.ts';
 import {
@@ -48,13 +34,19 @@ import {
   setPostgresSecret,
 } from './server/postgresStore.ts';
 import {
+  restoreSqliteFromGcsIfNeeded,
+  syncAndRestoreMediaDirectoriesWithGcs,
+} from './server/gcsBackup.ts';
+import {
   createAuthenticatedGuestPreBodyMiddleware,
   createBlockedAccountGuardMiddleware,
   decodeBase64UrlJson,
   ensureAllPublicStateHydrated,
+  ensureCloudPoemLikesHydrated,
   extractBearerToken,
   getCachedAdminToken,
   registerAuthRoutes,
+  resetLikesRuntimeCache,
 } from './server/auth.ts';
 import {
   createBadgeLookup,
@@ -68,6 +60,7 @@ import {
   refreshMonobankAcquiringCapability,
   registerPaymentRoutes,
 } from './server/payments.ts';
+import { wasSqliteRestoredFromGcs } from './server/sqliteStore.ts';
 import {
   registerAuthorMiddlewareAndRawRoutes,
   registerAuthorRoutes,
@@ -77,21 +70,16 @@ import {
   broadcastGlobalChatRefresh,
   registerChatRoutes,
 } from './server/chat.ts';
-import { bumpSongsResponseVersion, registerSongsRoutes } from './server/songs.ts';
+import { registerSongsRoutes } from './server/songs.ts';
 import { createSecurityMiddleware } from './server/security.ts';
 import { emitProductionAlert, reportProductionError } from './server/monitoring.ts';
 import { registerSeoRoutes, registerProductionFrontend } from './server/seoRoutes.ts';
-import { schedulePaymentStateFirestoreSync } from './server/paymentState.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  let firebaseStateReady = false;
-  if (process.env.NODE_ENV === 'production' && isPostgresActiveRuntime()) {
-    throw new Error('Production persistence must use Firebase; PostgreSQL runtime is not supported.');
-  }
   const portArgIndex = process.argv.indexOf('--port');
   const cliPort = portArgIndex >= 0 ? Number(process.argv[portArgIndex + 1]) : NaN;
   const PORT =
@@ -105,149 +93,52 @@ async function startServer() {
       }
     });
   } else {
+    const gcsRestore = await restoreSqliteFromGcsIfNeeded(DATA_DIR);
+    if (gcsRestore.fatal) {
+      console.error(
+        `[GCSBackup] FATAL: Could not restore SQLite database from GCS (${gcsRestore.error || 'unknown error'}). Refusing to start production server with an empty database.`
+      );
+      process.exit(1);
+    }
     const initialDb = ensureDatabase();
-    void hydrateAnalyticsFromFirestore(initialDb)
-      .then((changed) => {
-        if (changed) {
-          syncRuntimeSets(initialDb);
-          saveDatabase(initialDb, {
-            bumpCatalogRevision: false,
-            flushDelayMs: 300,
-            slices: ['analytics'],
-          });
-        }
-      })
-      .catch((err) => {
-        console.error('Analytics hydration error:', err);
-      });
-    void shouldHydrateCatalogFromFirestore(initialDb);
-    void (async () => {
-      // Firestore is the single durable source of truth: retry initial hydration on startup.
-      const delaysMs = [0, 1500, 3000, 6000, 12000];
-      for (const delay of delaysMs) {
-        if (isFirestoreQuotaBlocked()) return;
-        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-        if (isFirestoreQuotaBlocked()) return;
-        await ensureAllPublicStateHydrated(initialDb);
-        if (
-          process.env.NODE_ENV === 'production' &&
-          isFirestorePersistenceActive() &&
-          cloudSyncState.publicHydrated &&
-          cloudSyncState.communityHydrated
-        ) {
-          firebaseStateReady = true;
-          return;
-        }
-        if (
-          (cloudSyncState.publicHydrated && cloudSyncState.communityHydrated) ||
-          isFirestoreQuotaBlocked()
-        ) return;
+    startPeriodicGcsBackup();
+    await syncAndRestoreMediaDirectoriesWithGcs(DATA_DIR, { folders: ['ebooks', 'prose-pdfs'] }).catch(
+      (err) => {
+        console.error('[GCSBackup] Critical media directory sync failed:', err);
       }
-      console.error('Initial catalog hydration did not complete after retries');
-    })().catch((err) => {
-      console.error('Initial catalog hydration error:', err);
+    );
+    void syncAndRestoreMediaDirectoriesWithGcs(DATA_DIR, { folders: ['uploads'] }).catch((err) => {
+      console.error('[GCSBackup] Uploads directory sync failed:', err);
     });
+    if (shouldHydrateCatalogFromFirestore(initialDb)) {
+      void hydratePublicCatalogFromFirestore(initialDb)
+        .then(async (hydrated) => {
+          if (!hydrated && cloudSyncState.cloudConfigVerification === 'error') {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            hydrated = await hydratePublicCatalogFromFirestore(initialDb);
+          }
+          if (hydrated) {
+            saveDatabase(initialDb, {
+              slices: ['meta', 'poems', 'prose', 'blog', 'products', 'songs'],
+            });
+          }
+        })
+        .catch((err) => {
+          console.error('Initial catalog hydration error:', err);
+        });
+      void ensureCloudPoemLikesHydrated().catch((err) => {
+        console.error('Initial poem likes hydration error:', err);
+      });
+    } else {
+      markCatalogAuthoritativeFromSqlite();
+      resetLikesRuntimeCache({ markHydrated: true });
+    }
   }
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(createSecurityMiddleware(process.env.NODE_ENV === 'production'));
   app.use(compression({ threshold: 512 }));
-
-  // In production, do not acknowledge any API mutation until the complete
-  // database snapshot has been committed to Firebase. SQLite remains a cache.
-  app.use((req: Request, res: Response, next) => {
-    if (
-      process.env.NODE_ENV !== 'production' ||
-      !req.path.startsWith('/api') ||
-      !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ||
-      isPostgresActiveRuntime()
-    ) {
-      next();
-      return;
-    }
-
-    const db = ensureDatabase();
-    const initialRevision = getCatalogRevision();
-    let initialSnapshot = '';
-    try {
-      initialSnapshot = JSON.stringify(db);
-    } catch {
-      initialSnapshot = `revision:${initialRevision}`;
-    }
-    const sendJson = res.json.bind(res);
-    let handled = false;
-    res.json = ((body: unknown) => {
-      if (handled || res.statusCode >= 400) return sendJson(body);
-      let changed = getCatalogRevision() !== initialRevision;
-      if (!changed) {
-        try {
-          changed = JSON.stringify(ensureDatabase()) !== initialSnapshot;
-        } catch {
-          changed = true;
-        }
-      }
-      if (!changed) return sendJson(body);
-
-      handled = true;
-      void (async () => {
-        const token = (await getServerFirestoreAccessToken().catch(() => '')) ||
-          getCachedAdminToken()?.token || '';
-        if (!isFirestorePersistenceActive() || !token || isFirestoreQuotaBlocked()) {
-          res.status(503);
-          sendJson({ error: 'Спробуйте пізніше' });
-          return;
-        }
-
-        const sync = await syncDatabaseToFirestoreDetailed(db, token, undefined, undefined, {
-          forceRefreshCollections: true,
-        }).catch((err) => ({
-          ok: false,
-          failedGroups: [],
-          error: err instanceof Error ? err.message : String(err),
-        }));
-        if (!sync.ok) {
-          console.error('[persistence] Firebase write-through sync failed:', sync.error);
-          res.status(503);
-          sendJson({ error: 'Спробуйте пізніше' });
-          return;
-        }
-
-        const pending = await syncPendingDonationsAndOrdersToFirestore(db, token);
-        if (pending.flushedAny) {
-          clearFlushedPendingFirestoreSync(db, {
-            slices: pending.flushedSlices,
-            donationIds: pending.flushedDonationIds,
-            deletedDonationIds: pending.flushedDeletedDonationIds,
-            songSubmissionIds: pending.flushedSongSubmissionIds,
-            deletedSongSubmissionIds: pending.flushedDeletedSongSubmissionIds,
-            poemSubmissionIds: pending.flushedPoemSubmissionIds,
-            deletedPoemSubmissionIds: pending.flushedDeletedPoemSubmissionIds,
-            proseSubmissionIds: pending.flushedProseSubmissionIds,
-            deletedProseSubmissionIds: pending.flushedDeletedProseSubmissionIds,
-            feedbackIds: pending.flushedFeedbackIds,
-            deletedFeedbackIds: pending.flushedDeletedFeedbackIds,
-            monobankDirty: pending.flushedMonobank,
-            orderCodes: pending.flushedOrderCodes,
-          });
-        }
-        if (db.pendingFirestoreSync) {
-          res.status(503);
-          sendJson({ error: 'Спробуйте пізніше' });
-          return;
-        }
-        sendJson(body);
-      })().catch((err) => {
-        console.error('[persistence] Firebase write-through failed:', err);
-        if (!res.headersSent) {
-          res.status(503);
-          sendJson({ error: 'Спробуйте пізніше' });
-        }
-      });
-      return res;
-    }) as typeof res.json;
-    next();
-  });
 
   // Permissions-Policy & no-store caching for payment, auth, and protected routes
   // Note: public GET /api/leaderboard and anonymous GET /api/chat/messages manage
@@ -273,20 +164,6 @@ async function startServer() {
     ) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       res.setHeader('Pragma', 'no-cache');
-    }
-    next();
-  });
-
-  // Do not serve production data until the Firebase-backed state has hydrated.
-  // Cloud Run's startup probe retries this response while Firebase is unavailable.
-  app.use((req: Request, res: Response, next) => {
-    if (
-      process.env.NODE_ENV === 'production' &&
-      (req.path.startsWith('/api') || req.path.startsWith('/uploads')) &&
-      !firebaseStateReady
-    ) {
-      res.status(503).setHeader('Retry-After', '5').json({ error: 'Дані Firebase ще завантажуються.' });
-      return;
     }
     next();
   });
@@ -414,100 +291,28 @@ async function startServer() {
         : ensureDatabase();
       if (!isPostgresActiveRuntime()) {
         await ensureAllPublicStateHydrated(db);
-        await hydratePaymentIntentsStateFromCloud();
-        schedulePaymentStateFirestoreSync();
-        if (db.songs.length === 0 && db.songCollections.length === 0) {
-          const supplementedSongs = await hydrateSongsSliceIfEmptyFromFirestore(db);
-          if (supplementedSongs) {
-            reconcileSongLikesFromAccounts(db);
-            bumpSongsResponseVersion();
-            saveDatabase(db, { slices: ['songs'] });
-          }
+        if (!wasSqliteRestoredFromGcs()) {
+          await hydratePaymentIntentsStateFromCloud();
         }
-        if (!cloudSyncState.adminSecretsHydrated && !isFirestoreQuotaBlocked()) {
+        if (shouldHydrateCatalogFromFirestore(db)) {
           const cachedAdminToken = getCachedAdminToken()?.token;
-          const [
-            secretsHydrated,
-            ordersHydrated,
-            donationsHydrated,
-            songSubsHydrated,
-            poemSubsHydrated,
-            proseSubsHydrated,
-            feedbackHydrated,
-          ] = await Promise.all([
+          const [secretsHydrated, ordersHydrated] = await Promise.all([
             hydrateAdminSecretsFromFirestore(db, cachedAdminToken, {
               onTelegramBotToken: applyCloudTelegramBotToken,
             }),
             hydrateAdminOrdersFromFirestore(db, cachedAdminToken),
-            hydrateAdminDonationsFromFirestore(db, cachedAdminToken),
-            hydrateAdminSongSubmissionsFromFirestore(db, cachedAdminToken || ''),
-            hydrateAdminPoemSubmissionsFromFirestore(db, cachedAdminToken || ''),
-            hydrateAdminProseSubmissionsFromFirestore(db, cachedAdminToken || ''),
-            hydrateAdminSiteFeedbackFromFirestore(db, cachedAdminToken || ''),
           ]);
-          if (
-            secretsHydrated ||
-            ordersHydrated ||
-            donationsHydrated ||
-            songSubsHydrated ||
-            poemSubsHydrated ||
-            proseSubsHydrated ||
-            feedbackHydrated
-          ) {
-            const dirtySlices: Array<'meta' | 'poems' | 'prose' | 'products' | 'community' | 'songs'> = [];
-            if (secretsHydrated) dirtySlices.push('meta', 'prose', 'products');
-            if (poemSubsHydrated && !dirtySlices.includes('poems')) dirtySlices.push('poems');
-            if (proseSubsHydrated && !dirtySlices.includes('prose')) dirtySlices.push('prose');
-            if (donationsHydrated || feedbackHydrated) dirtySlices.push('community');
-            if (songSubsHydrated) dirtySlices.push('songs');
+          if (secretsHydrated || ordersHydrated) {
             saveDatabase(db, {
-              bumpCatalogRevision: false,
-              slices: dirtySlices,
+              slices: secretsHydrated ? ['meta', 'prose', 'products'] : [],
               ordersDirty: ordersHydrated,
             });
           }
+        } else {
+          markCatalogAuthoritativeFromSqlite();
         }
-        const flushToken =
-          getCachedAdminToken()?.token || (await getServerFirestoreAccessToken()) || '';
-        if (flushToken && db.pendingFirestoreSync && !isFirestoreQuotaBlocked()) {
-          const flushRes = await syncPendingDonationsAndOrdersToFirestore(db, flushToken).catch(
-            () => null
-          );
-          if (flushRes?.flushedAny) {
-            clearFlushedPendingFirestoreSync(db, {
-              slices: flushRes.flushedSlices,
-              donationIds: flushRes.flushedDonationIds,
-              deletedDonationIds: flushRes.flushedDeletedDonationIds,
-              songSubmissionIds: flushRes.flushedSongSubmissionIds,
-              deletedSongSubmissionIds: flushRes.flushedDeletedSongSubmissionIds,
-              poemSubmissionIds: flushRes.flushedPoemSubmissionIds,
-              deletedPoemSubmissionIds: flushRes.flushedDeletedPoemSubmissionIds,
-              proseSubmissionIds: flushRes.flushedProseSubmissionIds,
-              deletedProseSubmissionIds: flushRes.flushedDeletedProseSubmissionIds,
-              feedbackIds: flushRes.flushedFeedbackIds,
-              deletedFeedbackIds: flushRes.flushedDeletedFeedbackIds,
-              monobankDirty: flushRes.flushedMonobank,
-              orderCodes: flushRes.flushedOrderCodes,
-            });
-          }
-        }
-      }
-      if (
-        process.env.NODE_ENV === 'production' &&
-        isFirestorePersistenceActive() &&
-        cloudSyncState.publicHydrated &&
-        cloudSyncState.communityHydrated
-      ) {
-        firebaseStateReady = true;
-      } else if (process.env.NODE_ENV === 'production') {
-        throw new Error('Firebase state hydration did not complete; refusing to serve local-only data.');
       }
       await ensureAvailableAuthorPhotos(db);
-      if (!isPostgresActiveRuntime() && isFirestorePersistenceActive()) {
-        const mediaSyncToken = (await getServerFirestoreAccessToken().catch(() => '')) ||
-          getCachedAdminToken()?.token || '';
-        await backupReferencedLocalMediaToFirestore(db, mediaSyncToken, DATA_DIR);
-      }
       const initialWeekly = ensureWeeklyWinnersUpToDate(db);
       if (initialWeekly.changed) {
         saveDatabase(db, { slices: ['poems', 'prose'] });

@@ -1,45 +1,54 @@
 import {
-  lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
+  type ChangeEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronLeft,
   ChevronRight,
   Disc3,
+  ExternalLink,
   Filter,
   Heart,
+  ImagePlus,
+  Loader2,
   Maximize2,
   Music,
   Pause,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Repeat,
   Repeat1,
   RotateCcw,
+  Send,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
+  ResolvedSongTrack,
   Song,
   SongCollection,
   SongCollectionsListResponse,
   SongCollectionTrack,
+  SongsResolveResponse,
   SongSubmission,
 } from '../types.ts';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useUiStore, type SongsWindowTab } from '../store/useUiStore.ts';
 import { fetchJsonWithRetry } from '../utils/safeFetchJson.ts';
+import { readImageAsOptimizedDataUrl } from '../utils/imageUpload.ts';
 import { preserveFormattedText } from '../utils/textFormatting.ts';
 import { triggerHapticFeedback } from '../utils/haptics.ts';
+import { preloadSoundCloudWidgetApi } from '../utils/soundcloudWidget.ts';
 import {
   canonicalSongClientUrl,
   dispatchSongLikeChanged,
@@ -50,13 +59,6 @@ import {
   songsCache,
   type SongLikeChangedDetail,
 } from '../utils/songsCache.ts';
-
-const SongProposeTab = lazy(() =>
-  import('./songs/SongProposeTab.tsx').then((m) => ({ default: m.SongProposeTab }))
-);
-const SongCollectionEditor = lazy(() =>
-  import('./songs/SongCollectionEditor.tsx').then((m) => ({ default: m.SongCollectionEditor }))
-);
 
 interface SongsWindowProps {
   variant?: 'inline' | 'section';
@@ -156,20 +158,51 @@ export const SongsWindow = memo(function SongsWindow({
   }));
   const [preservedMinHeight, setPreservedMinHeight] = useState<number | undefined>(undefined);
 
+  // User song proposal form state
+  const [proposeUrl, setProposeUrl] = useState('');
+  const [proposeNote, setProposeNote] = useState('');
+  const [resolvingProposal, setResolvingProposal] = useState(false);
+  const [proposalResolveResult, setProposalResolveResult] = useState<
+    (SongsResolveResponse & { duplicateUrls?: string[] }) | null
+  >(null);
+  const [selectedProposalIds, setSelectedProposalIds] = useState<Set<string>>(new Set());
+  const [submittingProposal, setSubmittingProposal] = useState(false);
+  const [proposalMessage, setProposalMessage] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const [deletingSubmissionId, setDeletingSubmissionId] = useState<string | null>(null);
+  const [clearingRejectedSubs, setClearingRejectedSubs] = useState(false);
+
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [actionInProgressId, setActionInProgressId] = useState<string | null>(null);
 
-  // Admin collection editor trigger state (actual composer UI is lazy-loaded)
+  // Admin collection editor state
   const [editorMode, setEditorMode] = useState<'none' | 'create' | 'edit'>('none');
-  const [editingCollection, setEditingCollection] = useState<SongCollection | null>(null);
+  const [editingCollectionId, setEditingCollectionId] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftText, setDraftText] = useState('');
+  const [draftPhotos, setDraftPhotos] = useState<string[]>([]);
+  const [draftTracks, setDraftTracks] = useState<ResolvedSongTrack[]>([]);
+  const [scInput, setScInput] = useState('');
+  const [photoUrlInput, setPhotoUrlInput] = useState('');
+  const [resolvingSc, setResolvingSc] = useState(false);
+  const [uploadingPhotos, setUploadingPhotos] = useState(false);
+  const [savingCollection, setSavingCollection] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingCollectionId, setDeletingCollectionId] = useState<string | null>(null);
+  const [editorMessage, setEditorMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Photo lightbox state
   const [lightbox, setLightbox] = useState<{ photos: string[]; index: number } | null>(null);
 
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    preloadSoundCloudWidgetApi();
+  }, []);
 
   useEffect(() => {
     const candidate =
@@ -333,7 +366,7 @@ export const SongsWindow = memo(function SongsWindow({
         if (activeTab === 'all') {
           const queryParams = new URLSearchParams();
           queryParams.set('sort', sortMode);
-          queryParams.set('limit', '50');
+          queryParams.set('limit', '10');
           if (cursorParam) queryParams.set('cursor', cursorParam);
 
           const res = await fetchJsonWithRetry<{
@@ -381,7 +414,7 @@ export const SongsWindow = memo(function SongsWindow({
             songs: Song[];
             nextCursor: string | null;
             totalCount: number;
-          }>('/api/songs/liked?limit=50', {
+          }>('/api/songs/liked?limit=25', {
             headers: authHeaders,
             credentials: 'include',
           });
@@ -392,7 +425,7 @@ export const SongsWindow = memo(function SongsWindow({
               songs: Song[];
               nextCursor: string | null;
               totalCount: number;
-            }>('/api/songs/liked?limit=50', {
+            }>('/api/songs/liked?limit=25', {
               headers: refreshedHeaders,
               credentials: 'include',
             });
@@ -571,18 +604,6 @@ export const SongsWindow = memo(function SongsWindow({
   }, [fetchSongsData]);
 
   const displayedSongs = activeTab === 'all' ? songs : likedSongs;
-  const collectionsPlaylistEntries = useMemo(
-    () =>
-      collections.map((col) => ({
-        collectionId: col.id,
-        tracks: col.tracks.map(toPlayableSong),
-      })),
-    [collections]
-  );
-  const allCollectionsPlaylist = useMemo(
-    () => collectionsPlaylistEntries.flatMap((entry) => entry.tracks),
-    [collectionsPlaylistEntries]
-  );
 
   useEffect(() => {
     if (!highlightedSongKey) return;
@@ -1109,45 +1130,269 @@ export const SongsWindow = memo(function SongsWindow({
     [isCurrentPlaying, onPause, onPlaySong, displayedSongs]
   );
 
-  // Admin collection composer triggers
+  // Admin collection composer helpers
   const openCreateCollection = () => {
     setEditorMode('create');
-    setEditingCollection(null);
+    setEditingCollectionId(null);
+    setDraftTitle('');
+    setDraftText('');
+    setDraftPhotos([]);
+    setDraftTracks([]);
+    setScInput('');
+    setPhotoUrlInput('');
+    setEditorMessage(null);
   };
 
   const openEditCollection = (col: SongCollection) => {
     setEditorMode('edit');
-    setEditingCollection(col);
+    setEditingCollectionId(col.id);
+    setDraftTitle(col.title || '');
+    setDraftText(col.text || '');
+    setDraftPhotos([...(col.photos || [])]);
+    setDraftTracks(
+      (col.tracks || []).map((t) => ({
+        id: t.id,
+        title: t.title,
+        artist: t.artist,
+        soundcloudUrl: t.soundcloudUrl,
+        embedTargetUrl: t.embedTargetUrl || t.soundcloudUrl,
+        ...(t.artworkUrl ? { artworkUrl: t.artworkUrl } : {}),
+        addedAt: t.addedAt,
+      }))
+    );
+    setScInput('');
+    setPhotoUrlInput('');
+    setEditorMessage(null);
   };
 
   const closeCollectionEditor = () => {
     setEditorMode('none');
-    setEditingCollection(null);
+    setEditingCollectionId(null);
+    setEditorMessage(null);
   };
 
-  const handleCollectionSaved = ({
-    isEdit,
-    collection,
-    collections: nextCollections,
-  }: {
-    isEdit: boolean;
-    collection: SongCollection;
-    collections?: SongCollection[];
-  }) => {
-    if (Array.isArray(nextCollections)) {
-      setCollections(nextCollections);
-      songsCache.collections = { [cacheUidKey]: nextCollections };
-    } else {
-      setCollections((prev) => {
-        const next = isEdit
-          ? prev.map((c) => (c.id === collection.id ? collection : c))
-          : [collection, ...prev];
-        songsCache.collections = { [cacheUidKey]: next };
-        return next;
-      });
+  const handlePhotoFilesChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const remainingSlots = Math.max(0, 12 - draftPhotos.length);
+    const files = Array.from(fileList).slice(0, remainingSlots);
+    e.target.value = '';
+    if (files.length === 0) {
+      setEditorMessage({ type: 'err', text: 'Можна додати до 12 фото.' });
+      return;
     }
-    setLoadedTabs((prev) => ({ ...prev, collections: true }));
-    closeCollectionEditor();
+
+    setUploadingPhotos(true);
+    setEditorMessage(null);
+    try {
+      const token = await getAdminToken?.();
+      if (!token) {
+        setEditorMessage({ type: 'err', text: 'Сесія адміністратора закінчилась.' });
+        return;
+      }
+
+      const uploadedUrls: string[] = [];
+      for (const file of files) {
+        const dataUrl = await readImageAsOptimizedDataUrl(file);
+        const res = await fetch('/api/author/upload-cover', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ dataUrl }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+        if (!res.ok || !data.url) {
+          throw new Error(data.error || 'Не вдалося завантажити фото.');
+        }
+        uploadedUrls.push(data.url);
+      }
+
+      setDraftPhotos((prev) => Array.from(new Set([...prev, ...uploadedUrls])).slice(0, 12));
+    } catch (err) {
+      setEditorMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Не вдалося завантажити фото.',
+      });
+    } finally {
+      setUploadingPhotos(false);
+    }
+  };
+
+  const handleAddPhotoUrl = () => {
+    const clean = photoUrlInput.trim();
+    if (!clean) return;
+    if (!/^(\/uploads\/[A-Za-z0-9._-]+|https:\/\/[^\s]+)$/i.test(clean)) {
+      setEditorMessage({
+        type: 'err',
+        text: 'Вкажіть коректне HTTPS-посилання на фото або завантажте файл.',
+      });
+      return;
+    }
+    setDraftPhotos((prev) => Array.from(new Set([...prev, clean])).slice(0, 12));
+    setPhotoUrlInput('');
+    setEditorMessage(null);
+  };
+
+  const moveDraftPhoto = (idx: number, delta: -1 | 1) => {
+    setDraftPhotos((prev) => {
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
+
+  const moveDraftTrack = (idx: number, delta: -1 | 1) => {
+    setDraftTracks((prev) => {
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
+
+  const resolveSoundCloudInput = async (rawUrl: string): Promise<ResolvedSongTrack[] | null> => {
+    const token = await getAdminToken?.();
+    if (!token) {
+      setEditorMessage({ type: 'err', text: 'Сесія адміністратора закінчилась.' });
+      return null;
+    }
+    const res = await fetch('/api/author/songs/resolve', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ url: rawUrl }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<SongsResolveResponse> & {
+      error?: string;
+    };
+    if (!res.ok || !Array.isArray(data.tracks)) {
+      setEditorMessage({
+        type: 'err',
+        text: data.error || 'Не вдалося розпізнати посилання SoundCloud.',
+      });
+      return null;
+    }
+    return data.tracks;
+  };
+
+  const handleImportSoundCloud = async () => {
+    const trimmed = scInput.trim();
+    if (!trimmed || resolvingSc) return;
+    setResolvingSc(true);
+    setEditorMessage(null);
+    triggerHapticFeedback(10);
+    try {
+      const resolved = await resolveSoundCloudInput(trimmed);
+      if (!resolved) return;
+      setDraftTracks((prev) => {
+        const existingUrls = new Set(prev.map((t) => t.soundcloudUrl.toLowerCase()));
+        const uniqueNew = resolved.filter((t) => !existingUrls.has(t.soundcloudUrl.toLowerCase()));
+        return [...prev, ...uniqueNew].slice(0, 50);
+      });
+      setScInput('');
+    } catch {
+      setEditorMessage({ type: 'err', text: 'Помилка мережі під час імпорту із SoundCloud.' });
+    } finally {
+      setResolvingSc(false);
+    }
+  };
+
+  const handleSaveCollection = async () => {
+    if (savingCollection || uploadingPhotos || resolvingSc) return;
+    setSavingCollection(true);
+    setEditorMessage(null);
+    triggerHapticFeedback(14);
+
+    try {
+      let finalTracks = [...draftTracks];
+      const pendingSc = scInput.trim();
+      if (pendingSc) {
+        const resolved = await resolveSoundCloudInput(pendingSc);
+        if (!resolved) {
+          setSavingCollection(false);
+          return;
+        }
+        const existingUrls = new Set(finalTracks.map((t) => t.soundcloudUrl.toLowerCase()));
+        const uniqueNew = resolved.filter((t) => !existingUrls.has(t.soundcloudUrl.toLowerCase()));
+        finalTracks = [...finalTracks, ...uniqueNew].slice(0, 50);
+      }
+
+      const trimmedText = draftText.trim();
+      if (!trimmedText && draftPhotos.length === 0 && finalTracks.length === 0) {
+        setEditorMessage({ type: 'err', text: 'Додайте пісні SoundCloud, текст або фото.' });
+        setSavingCollection(false);
+        return;
+      }
+
+      const token = await getAdminToken?.();
+      if (!token) {
+        setEditorMessage({ type: 'err', text: 'Сесія адміністратора закінчилась.' });
+        setSavingCollection(false);
+        return;
+      }
+
+      const isEdit = editorMode === 'edit' && editingCollectionId;
+      const endpoint = isEdit
+        ? `/api/author/song-collections/${encodeURIComponent(editingCollectionId)}`
+        : '/api/author/song-collections';
+
+      const res = await fetch(endpoint, {
+        method: isEdit ? 'PUT' : 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: draftTitle.trim(),
+          text: trimmedText,
+          photos: draftPhotos,
+          tracks: finalTracks,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        collection?: SongCollection;
+        collections?: SongCollection[];
+      };
+
+      if (!res.ok || !data.collection) {
+        setEditorMessage({
+          type: 'err',
+          text: data.error || 'Не вдалося зберегти підбірку.',
+        });
+        setSavingCollection(false);
+        return;
+      }
+
+      if (Array.isArray(data.collections)) {
+        setCollections(data.collections);
+        songsCache.collections = { [cacheUidKey]: data.collections };
+      } else {
+        setCollections((prev) => {
+          const next = isEdit
+            ? prev.map((c) => (c.id === data.collection!.id ? data.collection! : c))
+            : [data.collection!, ...prev];
+          songsCache.collections = { [cacheUidKey]: next };
+          return next;
+        });
+      }
+      setLoadedTabs((prev) => ({ ...prev, collections: true }));
+      closeCollectionEditor();
+    } catch {
+      setEditorMessage({ type: 'err', text: 'Помилка мережі під час збереження підбірки.' });
+    } finally {
+      setSavingCollection(false);
+    }
   };
 
   const handleDeleteCollection = async (collectionId: string) => {
@@ -1179,13 +1424,242 @@ export const SongsWindow = memo(function SongsWindow({
         });
       }
       setConfirmDeleteId(null);
-      if (editingCollection?.id === collectionId) {
+      if (editingCollectionId === collectionId) {
         closeCollectionEditor();
       }
     } catch {
       // Ignore transient delete errors
     } finally {
       setDeletingCollectionId(null);
+    }
+  };
+
+  const handleResolveProposal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!guestUser) {
+      onOpenAuthModal();
+      return;
+    }
+    const cleanUrl = proposeUrl.trim();
+    if (!cleanUrl || resolvingProposal) return;
+
+    setResolvingProposal(true);
+    setProposalResolveResult(null);
+    setProposalMessage(null);
+    triggerHapticFeedback(10);
+
+    try {
+      let res = await fetch('/api/songs/submissions/resolve', {
+        method: 'POST',
+        headers: await buildAuthHeaders(true, false),
+        credentials: 'include',
+        body: JSON.stringify({ url: cleanUrl }),
+      });
+      if (res.status === 401 && getGuestToken) {
+        res = await fetch('/api/songs/submissions/resolve', {
+          method: 'POST',
+          headers: await buildAuthHeaders(true, true),
+          credentials: 'include',
+          body: JSON.stringify({ url: cleanUrl }),
+        });
+      }
+      const data = (await res.json().catch(() => ({}))) as Partial<
+        SongsResolveResponse & { duplicateUrls?: string[]; error?: string }
+      >;
+      if (!res.ok || !Array.isArray(data.tracks)) {
+        setProposalMessage({
+          type: 'err',
+          text: data.error || 'Не вдалося розпізнати посилання SoundCloud.',
+        });
+        return;
+      }
+
+      const duplicateSet = new Set(
+        (data.duplicateUrls || []).map((u) => canonicalClientUrl(u))
+      );
+      const selectableIds = new Set(
+        data.tracks
+          .filter((t) => !duplicateSet.has(canonicalClientUrl(t.soundcloudUrl)))
+          .map((t) => t.id || t.soundcloudUrl)
+      );
+      setProposalResolveResult(data as SongsResolveResponse & { duplicateUrls?: string[] });
+      setSelectedProposalIds(selectableIds);
+    } catch {
+      setProposalMessage({
+        type: 'err',
+        text: 'Помилка мережі під час перевірки посилання SoundCloud.',
+      });
+    } finally {
+      setResolvingProposal(false);
+    }
+  };
+
+  const handleToggleProposalTrack = (trackKey: string) => {
+    setSelectedProposalIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(trackKey)) next.delete(trackKey);
+      else next.add(trackKey);
+      return next;
+    });
+  };
+
+  const handleSubmitProposal = async () => {
+    if (!guestUser) {
+      onOpenAuthModal();
+      return;
+    }
+    if (submittingProposal || resolvingProposal) return;
+
+    const cleanUrl = proposeUrl.trim();
+    const tracksToSend = proposalResolveResult
+      ? proposalResolveResult.tracks.filter((t) =>
+          selectedProposalIds.has(t.id || t.soundcloudUrl)
+        )
+      : [];
+
+    if (!proposalResolveResult && !cleanUrl) {
+      setProposalMessage({
+        type: 'err',
+        text: 'Вставте посилання на трек або плейлист SoundCloud.',
+      });
+      return;
+    }
+    if (proposalResolveResult && tracksToSend.length === 0) {
+      setProposalMessage({
+        type: 'err',
+        text: 'Оберіть хоча б одну нову пісню для пропозиції.',
+      });
+      return;
+    }
+
+    setSubmittingProposal(true);
+    setProposalMessage(null);
+    triggerHapticFeedback(14);
+
+    try {
+      const payload = proposalResolveResult
+        ? {
+            tracks: tracksToSend,
+            ...(proposeNote.trim() ? { note: proposeNote.trim() } : {}),
+          }
+        : {
+            url: cleanUrl,
+            ...(proposeNote.trim() ? { note: proposeNote.trim() } : {}),
+          };
+
+      let res = await fetch('/api/songs/submissions', {
+        method: 'POST',
+        headers: await buildAuthHeaders(true, false),
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401 && getGuestToken) {
+        res = await fetch('/api/songs/submissions', {
+          method: 'POST',
+          headers: await buildAuthHeaders(true, true),
+          credentials: 'include',
+          body: JSON.stringify(payload),
+        });
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        added?: number;
+        skippedDuplicates?: number;
+        submissions?: SongSubmission[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setProposalMessage({
+          type: 'err',
+          text: data.error || 'Не вдалося надіслати пропозицію пісні.',
+        });
+        return;
+      }
+
+      const addedSubs = Array.isArray(data.submissions) ? data.submissions : [];
+      setMySubmissions((prev) => {
+        const next = [...addedSubs, ...prev];
+        songsCache.submissions[cacheUidKey] = next;
+        return next;
+      });
+      setProposeUrl('');
+      setProposeNote('');
+      setProposalResolveResult(null);
+      setSelectedProposalIds(new Set());
+      const addedCount = data.added ?? addedSubs.length;
+      setProposalMessage({
+        type: 'ok',
+        text:
+          addedCount === 1
+            ? 'Пісню надіслано на розгляд автора!'
+            : `Надіслано пісень на розгляд: ${addedCount}!`,
+      });
+    } catch {
+      setProposalMessage({
+        type: 'err',
+        text: 'Помилка мережі під час надсилання пропозиції.',
+      });
+    } finally {
+      setSubmittingProposal(false);
+    }
+  };
+
+  const handleDeleteMySubmission = async (subId: string) => {
+    if (!guestUser || deletingSubmissionId) return;
+    setDeletingSubmissionId(subId);
+    triggerHapticFeedback(10);
+    try {
+      let res = await fetch(`/api/songs/submissions/${encodeURIComponent(subId)}`, {
+        method: 'DELETE',
+        headers: await buildAuthHeaders(false, false),
+        credentials: 'include',
+      });
+      if (res.status === 401 && getGuestToken) {
+        res = await fetch(`/api/songs/submissions/${encodeURIComponent(subId)}`, {
+          method: 'DELETE',
+          headers: await buildAuthHeaders(false, true),
+          credentials: 'include',
+        });
+      }
+      if (!res.ok) return;
+      setMySubmissions((prev) => {
+        const next = prev.filter((s) => s.id !== subId);
+        songsCache.submissions[cacheUidKey] = next;
+        return next;
+      });
+    } catch {
+      // Ignore transient delete error
+    } finally {
+      setDeletingSubmissionId(null);
+    }
+  };
+
+  const handleClearRejectedSubmissions = async () => {
+    if (!guestUser || clearingRejectedSubs) return;
+    setClearingRejectedSubs(true);
+    triggerHapticFeedback(10);
+    try {
+      let res = await fetch('/api/songs/my-submissions/rejected', {
+        method: 'DELETE',
+        headers: await buildAuthHeaders(false, false),
+        credentials: 'include',
+      });
+      if (res.status === 401 && getGuestToken) {
+        res = await fetch('/api/songs/my-submissions/rejected', {
+          method: 'DELETE',
+          headers: await buildAuthHeaders(false, true),
+          credentials: 'include',
+        });
+      }
+      if (!res.ok) return;
+      setMySubmissions((prev) => {
+        const next = prev.filter((s) => s.status !== 'rejected');
+        songsCache.submissions[cacheUidKey] = next;
+        return next;
+      });
+    } catch {
+      // Ignore transient clear error
+    } finally {
+      setClearingRejectedSubs(false);
     }
   };
 
@@ -1603,41 +2077,609 @@ export const SongsWindow = memo(function SongsWindow({
               </button>
             </div>
           ) : activeTab === 'propose' ? (
-            <Suspense
-              fallback={
-                <div className="py-10 text-center text-xs text-ink-muted dark:text-parchment/70 animate-pulse">
-                  Завантаження...
+            <div className="space-y-5">
+              {!guestUser ? (
+                <div className="py-10 px-4 text-center space-y-3 rounded-2xl bg-paper-warm/45 dark:bg-white/[0.03] border border-ink/8 dark:border-white/8">
+                  <Music className="w-8 h-8 mx-auto text-ink-muted/60 dark:text-parchment/50 stroke-[1.5]" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-pine-night dark:text-cream">
+                      Запропонуйте пісню зі SoundCloud
+                    </p>
+                    <p className="text-xs text-ink-muted dark:text-parchment/70 max-w-sm mx-auto">
+                      Увійдіть через Google, щоб пропонувати треки або плейлисти до розділу «Усі» та бачити статус розгляду.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenAuthModal}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-pine dark:bg-silver text-white dark:text-night text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer"
+                  >
+                    <span>Увійти</span>
+                  </button>
                 </div>
-              }
-            >
-              <SongProposeTab
-                guestUser={guestUser}
-                getGuestToken={getGuestToken}
-                buildAuthHeaders={buildAuthHeaders}
-                cacheUidKey={cacheUidKey}
-                mySubmissions={mySubmissions}
-                onUpdateSubmissions={setMySubmissions}
-                loading={loading}
-                error={error}
-                onRefresh={() => void fetchSongsData(undefined, true)}
-                onOpenAuthModal={onOpenAuthModal}
-                isCurrentPlaying={isCurrentPlaying}
-                onPlaySongCard={handleCardPlay}
-              />
-            </Suspense>
+              ) : (
+                <>
+                  {/* Propose SoundCloud track/playlist form */}
+                  <div className="rounded-2xl bg-paper-warm/50 dark:bg-white/[0.03] border border-ink/10 dark:border-white/10 p-3.5 sm:p-4 space-y-3">
+                    <div className="space-y-0.5">
+                      <p className="text-xs font-semibold text-pine-night dark:text-cream">
+                        Запропонувати пісню зі SoundCloud до розділу «Усі»
+                      </p>
+                      <p className="text-xs text-ink-muted dark:text-parchment/65">
+                        Вставте посилання на трек або публічний плейлист SoundCloud. Після схвалення автором пісня зʼявиться у списку «Усі».
+                      </p>
+                    </div>
+
+                    <form onSubmit={(e) => void handleResolveProposal(e)} className="space-y-2.5">
+                      <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                        <input
+                          type="url"
+                          value={proposeUrl}
+                          onChange={(e) => {
+                            setProposeUrl(e.target.value);
+                            if (proposalResolveResult) {
+                              setProposalResolveResult(null);
+                              setSelectedProposalIds(new Set());
+                            }
+                          }}
+                          placeholder="https://soundcloud.com/artist/track"
+                          required
+                          disabled={resolvingProposal || submittingProposal}
+                          className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white/85 dark:bg-night-deep border border-ink/12 dark:border-white/12 text-xs text-pine-night dark:text-cream placeholder:text-ink-muted/50 focus:outline-none focus:ring-2 focus:ring-pine/25"
+                        />
+                        <button
+                          type="submit"
+                          disabled={resolvingProposal || submittingProposal || !proposeUrl.trim()}
+                          className="px-3.5 py-2 rounded-xl bg-ink/[0.07] dark:bg-white/[0.1] hover:bg-ink/[0.12] dark:hover:bg-white/[0.16] text-pine-night dark:text-cream text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          {resolvingProposal ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Перевірка...</span>
+                            </>
+                          ) : (
+                            <span>Перевірити</span>
+                          )}
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={proposeNote}
+                        onChange={(e) => setProposeNote(e.target.value)}
+                        maxLength={500}
+                        placeholder="Коментар автору (необовʼязково)..."
+                        disabled={submittingProposal}
+                        className="w-full px-3 py-2 rounded-xl bg-white/85 dark:bg-night-deep border border-ink/10 dark:border-white/10 text-xs text-pine-night dark:text-cream placeholder:text-ink-muted/50 focus:outline-none focus:ring-2 focus:ring-pine/25"
+                      />
+                    </form>
+
+                    {proposalResolveResult && (
+                      <div className="pt-2 border-t border-ink/10 dark:border-white/10 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-medium text-pine-night dark:text-cream">
+                            {proposalResolveResult.kind === 'playlist'
+                              ? `Плейлист${proposalResolveResult.playlistTitle ? `: ${proposalResolveResult.playlistTitle}` : ''} · знайдено ${proposalResolveResult.tracks.length}`
+                              : 'Знайдено трек SoundCloud'}
+                          </p>
+                          <button
+                            type="button"
+                            disabled={submittingProposal || selectedProposalIds.size === 0}
+                            onClick={() => void handleSubmitProposal()}
+                            className="px-3.5 py-1.5 rounded-xl bg-pine dark:bg-silver text-white dark:text-night text-xs font-semibold hover:opacity-95 transition-opacity inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {submittingProposal ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {submittingProposal
+                                ? 'Надсилання...'
+                                : `Запропонувати (${selectedProposalIds.size})`}
+                            </span>
+                          </button>
+                        </div>
+
+                        <div className="max-h-52 overflow-y-auto space-y-1.5 pr-0.5">
+                          {proposalResolveResult.tracks.map((track) => {
+                            const trackKey = track.id || track.soundcloudUrl;
+                            const isDup = Boolean(
+                              proposalResolveResult.duplicateUrls?.some(
+                                (u) => canonicalClientUrl(u) === canonicalClientUrl(track.soundcloudUrl)
+                              )
+                            );
+                            const isChecked = !isDup && selectedProposalIds.has(trackKey);
+                            return (
+                              <div
+                                key={trackKey}
+                                onClick={() => {
+                                  if (!isDup) handleToggleProposalTrack(trackKey);
+                                }}
+                                className={`flex items-center justify-between gap-2.5 p-2 rounded-xl border text-xs transition-colors ${
+                                  isDup
+                                    ? 'bg-black/[0.03] dark:bg-white/[0.03] border-ink/8 dark:border-white/8 text-ink-muted/60 dark:text-parchment/45 cursor-not-allowed'
+                                    : isChecked
+                                      ? 'bg-amber-500/10 dark:bg-amber-400/12 border-amber-500/35 text-pine-night dark:text-cream cursor-pointer'
+                                      : 'bg-white/70 dark:bg-night-deep border-ink/10 dark:border-white/10 text-ink-muted dark:text-parchment/75 cursor-pointer'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    disabled={isDup}
+                                    onChange={() => {
+                                      if (!isDup) handleToggleProposalTrack(trackKey);
+                                    }}
+                                    className="rounded border-ink/20 accent-amber-600 cursor-pointer disabled:cursor-not-allowed"
+                                  />
+                                  <span className="truncate font-medium flex-1">{track.title}</span>
+                                  <span className="truncate max-w-[30%] opacity-75">
+                                    {track.artist}
+                                  </span>
+                                </div>
+                                {isDup && (
+                                  <span className="text-[11px] font-medium shrink-0 text-ink-muted dark:text-parchment/55">
+                                    Вже є / на розгляді
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {!proposalResolveResult && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={submittingProposal || resolvingProposal || !proposeUrl.trim()}
+                          onClick={() => void handleSubmitProposal()}
+                          className="px-4 py-2 rounded-xl bg-pine dark:bg-silver text-white dark:text-night text-xs font-semibold hover:opacity-95 transition-opacity inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {submittingProposal ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>{submittingProposal ? 'Надсилання...' : 'Запропонувати'}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {proposalMessage && (
+                      <p
+                        className={`text-xs font-medium ${
+                          proposalMessage.type === 'ok'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : 'text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {proposalMessage.text}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* User's own submitted songs & statuses */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-pine-night dark:text-cream">
+                        Мої пропозиції ({mySubmissions.length})
+                      </p>
+                      <div className="flex items-center gap-2">
+                        {mySubmissions.some((s) => s.status === 'rejected') && (
+                          <button
+                            type="button"
+                            disabled={clearingRejectedSubs}
+                            onClick={() => void handleClearRejectedSubmissions()}
+                            className="text-xs font-medium text-ink-muted dark:text-parchment/70 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            Очистити відхилені
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void fetchSongsData(undefined, true)}
+                          title="Оновити статус"
+                          aria-label="Оновити мої пропозиції"
+                          className="p-1 text-ink-muted dark:text-parchment/70 hover:text-pine-night dark:hover:text-cream transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {loading && mySubmissions.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-ink-muted dark:text-parchment/70 animate-pulse">
+                        Завантаження пропозицій...
+                      </div>
+                    ) : error && mySubmissions.length === 0 ? (
+                      <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>
+                    ) : mySubmissions.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-ink-muted dark:text-parchment/65">
+                        Ви ще не пропонували пісень. Вставте посилання SoundCloud вище, щоб поділитися треком.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {mySubmissions.map((sub) => {
+                          const playableSong: Song = {
+                            id: sub.publishedSongId || sub.id,
+                            title: sub.title,
+                            artist: sub.artist,
+                            soundcloudUrl: sub.soundcloudUrl,
+                            embedTargetUrl: sub.embedTargetUrl || sub.soundcloudUrl,
+                            ...(sub.artworkUrl ? { artworkUrl: sub.artworkUrl } : {}),
+                            addedAt: sub.createdAt,
+                            likesCount: 0,
+                          };
+                          const playing = isCurrentPlaying(playableSong.id);
+                          return (
+                            <div
+                              key={sub.id}
+                              className="p-2.5 sm:p-3 rounded-xl bg-paper-warm/40 dark:bg-white/[0.03] border border-ink/8 dark:border-white/8 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2.5">
+                                <div
+                                  onClick={() => handleCardPlay(playableSong, [playableSong])}
+                                  className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer group"
+                                >
+                                  <div className="relative w-9 h-9 rounded-lg bg-ink/[0.06] dark:bg-night-deep overflow-hidden flex items-center justify-center shrink-0">
+                                    {sub.artworkUrl ? (
+                                      <img
+                                        src={sub.artworkUrl}
+                                        alt=""
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <Music className="w-4 h-4 text-ink-muted/65 dark:text-parchment/60" />
+                                    )}
+                                    <div
+                                      className={`absolute inset-0 flex items-center justify-center bg-black/35 transition-opacity ${
+                                        playing ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                                      }`}
+                                    >
+                                      {playing ? (
+                                        <Pause className="w-3.5 h-3.5 text-white fill-current" />
+                                      ) : (
+                                        <Play className="w-3.5 h-3.5 text-white fill-current ml-0.5" />
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold text-pine-night dark:text-cream truncate">
+                                      {sub.title}
+                                    </p>
+                                    <p className="text-xs text-ink-muted dark:text-parchment/70 truncate">
+                                      {sub.artist}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold whitespace-nowrap ${
+                                      sub.status === 'approved'
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                        : sub.status === 'rejected'
+                                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {sub.status === 'approved'
+                                      ? 'Додано в «Усі»'
+                                      : sub.status === 'rejected'
+                                        ? 'Відхилено'
+                                        : 'На розгляді'}
+                                  </span>
+                                  <a
+                                    href={sub.soundcloudUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Відкрити на SoundCloud"
+                                    className="w-7 h-7 flex items-center justify-center text-ink-muted dark:text-parchment/65 hover:text-pine-night dark:hover:text-cream transition-colors"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </a>
+                                  {sub.status !== 'approved' && (
+                                    <button
+                                      type="button"
+                                      disabled={deletingSubmissionId === sub.id}
+                                      onClick={() => void handleDeleteMySubmission(sub.id)}
+                                      title={sub.status === 'pending' ? 'Скасувати' : 'Видалити'}
+                                      aria-label="Видалити пропозицію"
+                                      className="w-7 h-7 flex items-center justify-center text-ink-muted dark:text-parchment/65 hover:text-rose-500 transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      {deletingSubmissionId === sub.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {sub.note && (
+                                <p className="text-xs text-ink-muted dark:text-parchment/70 pl-11 break-words">
+                                  Ваш коментар: {sub.note}
+                                </p>
+                              )}
+                              {sub.moderationNote && (
+                                <p className="text-xs text-pine-night dark:text-parchment/90 pl-11 italic break-words">
+                                  Відповідь автора: «{sub.moderationNote}»
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           ) : activeTab === 'collections' ? (
             <div className="space-y-4">
-              {/* Lazy-loaded Admin Composer / Editor */}
+              {/* Admin Composer / Editor */}
               {isAdmin && editorMode !== 'none' && (
-                <Suspense fallback={null}>
-                  <SongCollectionEditor
-                    mode={editorMode}
-                    initialCollection={editingCollection}
-                    getAdminToken={getAdminToken}
-                    onClose={closeCollectionEditor}
-                    onSaved={handleCollectionSaved}
+                <div className="rounded-2xl bg-paper-warm/95 dark:bg-night-panel p-4 sm:p-5 space-y-3.5 border border-ink/10 dark:border-white/12 shadow-lg">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-pine dark:text-silver">
+                      {editorMode === 'create' ? 'Нова підбірка' : 'Редагування підбірки'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={closeCollectionEditor}
+                      aria-label="Закрити редактор"
+                      className="w-7 h-7 rounded-lg text-ink-muted dark:text-parchment/70 hover:text-ink dark:hover:text-paper hover:bg-ink/[0.06] dark:hover:bg-white/10 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    maxLength={160}
+                    placeholder="Назва підбірки (необовʼязково)..."
+                    className="w-full rounded-xl bg-white/80 dark:bg-night-deep px-3 py-2 text-xs font-semibold text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-parchment/45 border border-ink/10 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-pine/25"
                   />
-                </Suspense>
+
+                  <textarea
+                    rows={3}
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    maxLength={6000}
+                    placeholder="Текст до підбірки..."
+                    className="w-full rounded-xl bg-white/80 dark:bg-night-deep px-3 py-2.5 text-xs sm:text-[13px] leading-relaxed text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-parchment/45 border border-ink/10 dark:border-white/10 resize-y focus:outline-none focus:ring-2 focus:ring-pine/25"
+                  />
+
+                  {/* Photos Upload & List */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={photoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        multiple
+                        onChange={(e) => void handlePhotoFilesChange(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingPhotos || draftPhotos.length >= 12}
+                        onClick={() => photoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-ink/[0.06] dark:bg-white/[0.08] hover:bg-ink/[0.1] dark:hover:bg-white/[0.14] text-xs font-medium text-ink dark:text-cream transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {uploadingPhotos ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ImagePlus className="w-3.5 h-3.5" />
+                        )}
+                        <span>Додати фото</span>
+                      </button>
+
+                      <div className="flex flex-1 min-w-[160px] items-center gap-1.5">
+                        <input
+                          type="url"
+                          value={photoUrlInput}
+                          onChange={(e) => setPhotoUrlInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddPhotoUrl();
+                            }
+                          }}
+                          placeholder="або HTTPS URL фото..."
+                          className="flex-1 rounded-xl bg-white/80 dark:bg-night-deep px-2.5 py-1.5 text-xs text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-parchment/45 border border-ink/10 dark:border-white/10 focus:outline-none"
+                        />
+                        {photoUrlInput.trim() && (
+                          <button
+                            type="button"
+                            onClick={handleAddPhotoUrl}
+                            className="px-2.5 py-1.5 rounded-xl bg-pine dark:bg-night-soft text-white text-xs font-semibold cursor-pointer"
+                          >
+                            +
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {draftPhotos.length > 0 && (
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                        {draftPhotos.map((src, idx) => (
+                          <div
+                            key={`${src}-${idx}`}
+                            className="group relative aspect-square rounded-xl overflow-hidden bg-black/10"
+                          >
+                            <img src={src} alt="" width="400" height="400" loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                            <div className="absolute inset-x-1 bottom-1 flex items-center justify-between gap-1 opacity-95 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                              <div className="flex items-center gap-0.5">
+                                {idx > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => moveDraftPhoto(idx, -1)}
+                                    aria-label="Перемістити вліво"
+                                    className="w-6 h-6 rounded bg-black/65 text-white flex items-center justify-center cursor-pointer"
+                                  >
+                                    <ChevronLeft className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                {idx < draftPhotos.length - 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => moveDraftPhoto(idx, 1)}
+                                    aria-label="Перемістити вправо"
+                                    className="w-6 h-6 rounded bg-black/65 text-white flex items-center justify-center cursor-pointer"
+                                  >
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftPhotos((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                aria-label="Прибрати фото"
+                                className="w-6 h-6 rounded bg-rose-700 text-white flex items-center justify-center cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* SoundCloud Tracks Import */}
+                  <div className="space-y-2">
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={scInput}
+                        onChange={(e) => setScInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleImportSoundCloud();
+                          }
+                        }}
+                        placeholder="https://soundcloud.com/... (трек або плейлист)"
+                        disabled={resolvingSc}
+                        className="flex-1 rounded-xl bg-white/80 dark:bg-night-deep px-3 py-2 font-mono text-xs text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-parchment/45 border border-ink/10 dark:border-white/10 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={resolvingSc || !scInput.trim()}
+                        onClick={() => void handleImportSoundCloud()}
+                        className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                      >
+                        {resolvingSc && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Імпорт</span>
+                      </button>
+                    </div>
+
+                    {draftTracks.length > 0 && (
+                      <div className="rounded-xl bg-white/60 dark:bg-night-deep/75 divide-y divide-black/5 dark:divide-white/8 overflow-hidden border border-ink/8 dark:border-white/8">
+                        {draftTracks.map((track, idx) => (
+                          <div
+                            key={`${track.soundcloudUrl}-${idx}`}
+                            className="flex items-center gap-2.5 px-3 py-2"
+                          >
+                            <div className="w-8 h-8 rounded-lg bg-ink/[0.06] dark:bg-night-elevated overflow-hidden flex items-center justify-center shrink-0">
+                              {track.artworkUrl ? (
+                                <img
+                                  src={track.artworkUrl}
+                                  alt=""
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <Music className="w-3.5 h-3.5 text-ink-muted dark:text-parchment/60" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                                {track.title}
+                              </p>
+                              <p className="text-xs text-ink-muted dark:text-parchment/65 truncate">
+                                {track.artist}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              {idx > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => moveDraftTrack(idx, -1)}
+                                  aria-label="Вгору"
+                                  className="p-1 rounded text-ink-muted hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              {idx < draftTracks.length - 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => moveDraftTrack(idx, 1)}
+                                  aria-label="Вниз"
+                                  className="p-1 rounded text-ink-muted hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftTracks((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                aria-label="Видалити трек"
+                                className="p-1 rounded text-rose-600 hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {editorMessage && (
+                    <p
+                      className={`text-xs font-medium ${
+                        editorMessage.type === 'ok'
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-rose-700 dark:text-rose-400'
+                      }`}
+                    >
+                      {editorMessage.text}
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={closeCollectionEditor}
+                      className="px-3.5 py-2 rounded-xl text-xs font-medium text-ink-muted dark:text-parchment/75 hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      Скасувати
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingCollection || uploadingPhotos || resolvingSc}
+                      onClick={() => void handleSaveCollection()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pine dark:bg-silver text-white dark:text-night text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-50"
+                    >
+                      {savingCollection && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Зберегти</span>
+                    </button>
+                  </div>
+                </div>
               )}
 
               {showEmptyCollections ? (
@@ -1659,10 +2701,8 @@ export const SongsWindow = memo(function SongsWindow({
                 </div>
               ) : (
                 <div className="space-y-5">
-                  {collections.map((col, colIndex) => {
-                    const colPlaylist = collectionsPlaylistEntries[colIndex]?.tracks ?? [];
-                    const continuousCollectionsPlaylist =
-                      allCollectionsPlaylist.length > 0 ? allCollectionsPlaylist : colPlaylist;
+                  {collections.map((col) => {
+                    const colPlaylist = col.tracks.map(toPlayableSong);
                     return (
                       <div
                         key={col.id}
@@ -1797,8 +2837,8 @@ export const SongsWindow = memo(function SongsWindow({
                         {/* Tracks */}
                         {col.tracks.length > 0 && (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1.5">
-                            {col.tracks.map((track, trackIdx) => {
-                              const songObj = colPlaylist[trackIdx] ?? toPlayableSong(track);
+                            {col.tracks.map((track) => {
+                              const songObj = toPlayableSong(track);
                               const playing = isCurrentPlaying(track.id, track.catalogSongId);
                               const trackActive = isSongActive(track.id, track.catalogSongId);
                               const isHighlighted =
@@ -1813,11 +2853,7 @@ export const SongsWindow = memo(function SongsWindow({
                                   data-catalog-song-id={track.catalogSongId || ''}
                                   data-song-url={track.soundcloudUrl}
                                   onClick={() =>
-                                    handleCardPlay(
-                                      songObj,
-                                      continuousCollectionsPlaylist,
-                                      track.catalogSongId
-                                    )
+                                    handleCardPlay(songObj, colPlaylist, track.catalogSongId)
                                   }
                                   className={`group relative flex items-center justify-between gap-2.5 py-1.5 px-1.5 rounded-xl transition-all duration-300 cursor-pointer ${
                                     isHighlighted

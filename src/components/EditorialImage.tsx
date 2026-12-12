@@ -59,13 +59,14 @@ export function EditorialImage({
         width={width}
         height={height}
         referrerPolicy="no-referrer"
-        decoding="async"
-        {...(priority ? { fetchPriority: 'high' } : { loading: 'lazy' })}
+        {...(priority
+          ? { fetchPriority: 'high' }
+          : { loading: 'lazy', decoding: 'async' })}
         onError={() => {
           setHasError(true);
           onImageError?.();
         }}
-        className="w-full h-full object-cover transition-transform duration-300 ease-out"
+        className="w-full h-full object-cover transition-transform duration-300 ease-out hover:will-change-transform"
       />
     </div>
   );

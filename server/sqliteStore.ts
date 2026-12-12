@@ -255,7 +255,6 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
           : seeded.homeActionMonobankTitle,
       homeActionInterviewsTitle: rawStore?.homeActionInterviewsTitle ?? seeded.homeActionInterviewsTitle,
       homeRepeaters: rawStore?.homeRepeaters ?? seeded.homeRepeaters,
-      homeMarquee: rawStore?.homeMarquee ?? seeded.homeMarquee,
       contactMessages: rawStore?.contactMessages ?? [],
       poems: rawStore?.poems ?? seeded.poems,
       poemSubmissions: rawStore?.poemSubmissions ?? [],
@@ -277,18 +276,13 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       recentRatings: rawStore?.recentRatings ?? [],
       deletedReviewIds: rawStore?.deletedReviewIds ?? [],
       poemViews: rawStore?.poemViews ?? {},
-      proseViews: rawStore?.proseViews ?? {},
       blogViews: rawStore?.blogViews ?? {},
       visitorIpHashes: rawStore?.visitorIpHashes ?? [],
       guestAccounts: (rawStore?.guestAccounts ?? []).filter((acc) => !COMPROMISED_SMOKE_UIDS.has(acc?.uid)),
       deletedAccountHashes: Array.isArray(rawStore?.deletedAccountHashes) ? rawStore.deletedAccountHashes : [],
       donations: rawStore?.donations ?? [],
-      deletedDonationIds: Array.isArray(rawStore?.deletedDonationIds) ? rawStore.deletedDonationIds : [],
       feedback: rawStore?.feedback ?? [],
       chatMessages: rawStore?.chatMessages ?? [],
-      deletedChatMessageIds: Array.isArray(rawStore?.deletedChatMessageIds)
-        ? rawStore.deletedChatMessageIds
-        : [],
       chatMeta: rawStore?.chatMeta ?? seeded.chatMeta,
       chatReports: rawStore?.chatReports ?? [],
       weeklyVoteLog: rawStore?.weeklyVoteLog ?? [],
@@ -300,20 +294,10 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       userReadNotificationIds: rawStore?.userReadNotificationIds ?? {},
       userDeletedNotificationIds: rawStore?.userDeletedNotificationIds ?? {},
       songs: Array.isArray(rawStore?.songs) ? rawStore.songs : [],
-      deletedSongIds: Array.isArray(rawStore?.deletedSongIds) ? rawStore.deletedSongIds : [],
       songLikes:
         rawStore?.songLikes && typeof rawStore.songLikes === 'object' ? rawStore.songLikes : {},
       songCollections: Array.isArray(rawStore?.songCollections) ? rawStore.songCollections : [],
-      deletedSongCollectionIds: Array.isArray(rawStore?.deletedSongCollectionIds)
-        ? rawStore.deletedSongCollectionIds
-        : [],
       songSubmissions: Array.isArray(rawStore?.songSubmissions) ? rawStore.songSubmissions : [],
-      deletedSongSubmissionIds: Array.isArray(rawStore?.deletedSongSubmissionIds)
-        ? rawStore.deletedSongSubmissionIds
-        : [],
-      ...(rawStore?.pendingFirestoreSync && typeof rawStore.pendingFirestoreSync === 'object'
-        ? { pendingFirestoreSync: rawStore.pendingFirestoreSync }
-        : {}),
       analytics: rawStore?.analytics ?? {
         totalSessions: 0,
         seenSessionIds: [],
@@ -352,19 +336,12 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
             homeActionMonobankTitle: dbObj.homeActionMonobankTitle,
             homeActionInterviewsTitle: dbObj.homeActionInterviewsTitle,
             homeRepeaters: dbObj.homeRepeaters,
-            homeMarquee: dbObj.homeMarquee,
             telegramChannelId: dbObj.telegramChannelId,
             storeAuthDiscountPercent: dbObj.storeAuthDiscountPercent,
             proseAuthDiscountPercent: dbObj.proseAuthDiscountPercent,
             proseTelegramDiscountPercent: dbObj.proseTelegramDiscountPercent,
             activityResetAt: dbObj.activityResetAt,
             chatClearedAt: dbObj.chatClearedAt,
-            deletedSongIds: dbObj.deletedSongIds ?? [],
-            deletedSongCollectionIds: dbObj.deletedSongCollectionIds ?? [],
-            deletedDonationIds: dbObj.deletedDonationIds ?? [],
-            deletedSongSubmissionIds: dbObj.deletedSongSubmissionIds ?? [],
-            deletedChatMessageIds: dbObj.deletedChatMessageIds ?? [],
-            pendingFirestoreSync: dbObj.pendingFirestoreSync,
             adminNotificationState: dbObj.adminNotificationState,
             userReadNotificationIds: dbObj.userReadNotificationIds,
             userDeletedNotificationIds: dbObj.userDeletedNotificationIds,
@@ -385,7 +362,6 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
             proseSubmissions: dbObj.proseSubmissions,
             proseTags: dbObj.proseTags,
             proseVotes: dbObj.proseVotes,
-            proseViews: dbObj.proseViews,
             weeklyProse: dbObj.weeklyProse,
             dismissedWeeklyProseKeys: dbObj.dismissedWeeklyProseKeys ?? [],
           };
@@ -571,29 +547,9 @@ export function loadSiteDatabaseFromSqlite(): SiteDatabase {
       : {};
   const loadedSongCollections = Array.isArray(merged.songCollections) ? merged.songCollections : [];
   const loadedSongSubmissions = Array.isArray(merged.songSubmissions) ? merged.songSubmissions : [];
-  const deletedDonationIds = Array.isArray(merged.deletedDonationIds)
-    ? merged.deletedDonationIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    : [];
-  const deletedSongIds = Array.isArray(merged.deletedSongIds)
-    ? merged.deletedSongIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    : [];
-  const deletedSongCollectionIds = Array.isArray(merged.deletedSongCollectionIds)
-    ? merged.deletedSongCollectionIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    : [];
-  const deletedSongSubmissionIds = Array.isArray(merged.deletedSongSubmissionIds)
-    ? merged.deletedSongSubmissionIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    : [];
-  const deletedChatMessageIds = Array.isArray(merged.deletedChatMessageIds)
-    ? merged.deletedChatMessageIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    : [];
   return {
     ...base,
     ...merged,
-    deletedDonationIds,
-    deletedSongIds,
-    deletedSongCollectionIds,
-    deletedSongSubmissionIds,
-    deletedChatMessageIds,
     songs: loadedSongs,
     songLikes: loadedSongLikes,
     songCollections: loadedSongCollections,
@@ -632,19 +588,12 @@ function getSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown {
         homeActionMonobankTitle: dbObj.homeActionMonobankTitle,
         homeActionInterviewsTitle: dbObj.homeActionInterviewsTitle,
         homeRepeaters: dbObj.homeRepeaters,
-        homeMarquee: dbObj.homeMarquee,
         telegramChannelId: dbObj.telegramChannelId,
         storeAuthDiscountPercent: dbObj.storeAuthDiscountPercent,
         proseAuthDiscountPercent: dbObj.proseAuthDiscountPercent,
         proseTelegramDiscountPercent: dbObj.proseTelegramDiscountPercent,
         activityResetAt: dbObj.activityResetAt,
         chatClearedAt: dbObj.chatClearedAt,
-        deletedSongIds: dbObj.deletedSongIds ?? [],
-        deletedSongCollectionIds: dbObj.deletedSongCollectionIds ?? [],
-        deletedDonationIds: dbObj.deletedDonationIds ?? [],
-        deletedSongSubmissionIds: dbObj.deletedSongSubmissionIds ?? [],
-        deletedChatMessageIds: dbObj.deletedChatMessageIds ?? [],
-        pendingFirestoreSync: dbObj.pendingFirestoreSync,
         adminNotificationState: dbObj.adminNotificationState,
         userReadNotificationIds: dbObj.userReadNotificationIds,
         userDeletedNotificationIds: dbObj.userDeletedNotificationIds,
@@ -665,7 +614,6 @@ function getSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown {
         proseSubmissions: dbObj.proseSubmissions,
         proseTags: dbObj.proseTags,
         proseVotes: dbObj.proseVotes,
-        proseViews: dbObj.proseViews,
         weeklyProse: dbObj.weeklyProse,
         dismissedWeeklyProseKeys: dbObj.dismissedWeeklyProseKeys ?? [],
       };
@@ -1209,3 +1157,866 @@ export function resetActivityTablesInSqlite(): void {
     throw err;
   }
 }
+
+function getOrderStatusRank(status: unknown): number {
+  const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (normalized === 'paid') return 4;
+  if (
+    normalized === 'failed' ||
+    normalized === 'cancelled' ||
+    normalized === 'expired' ||
+    normalized === 'reversed'
+  ) {
+    return 2;
+  }
+  if (normalized === 'pending' || normalized === 'processing' || normalized === 'created') {
+    return 1;
+  }
+  return 0;
+}
+
+function getMonobankInvoiceRank(status: unknown, finalizedOrderCode: unknown): number {
+  const finalizedBoost = typeof finalizedOrderCode === 'string' && finalizedOrderCode.trim() ? 10 : 0;
+  const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (normalized === 'paid' || normalized === 'success') return finalizedBoost + 4;
+  if (normalized === 'failure' || normalized === 'expired' || normalized === 'reversed') {
+    return finalizedBoost + 3;
+  }
+  if (normalized === 'processing') return finalizedBoost + 2;
+  if (normalized === 'created') return finalizedBoost + 1;
+  return finalizedBoost;
+}
+
+function getJarIntentRank(
+  status: unknown,
+  finalizedOrderCode: unknown,
+  donationId: unknown
+): number {
+  const settledBoost =
+    (typeof finalizedOrderCode === 'string' && finalizedOrderCode.trim()) ||
+    (typeof donationId === 'string' && donationId.trim())
+      ? 10
+      : 0;
+  const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (normalized === 'credited' || normalized === 'paid') return settledBoost + 4;
+  if (normalized === 'cancelled') return settledBoost + 2;
+  if (normalized === 'pending') return settledBoost + 1;
+  return settledBoost;
+}
+
+function mergeArrayByKey<T extends Record<string, any>>(
+  localArr: unknown,
+  remoteArr: unknown,
+  keyField: string,
+  preferRemoteWhenRemoteNewer: boolean
+): T[] {
+  const localList = Array.isArray(localArr) ? (localArr as T[]) : [];
+  const remoteList = Array.isArray(remoteArr) ? (remoteArr as T[]) : [];
+  const map = new Map<string, T>();
+  const extras: T[] = [];
+
+  const insertItem = (item: T, overwriteExisting: boolean) => {
+    const key = item && typeof item[keyField] === 'string' ? item[keyField] : '';
+    if (!key) {
+      extras.push(item);
+      return;
+    }
+    if (!map.has(key) || overwriteExisting) {
+      map.set(key, item);
+    }
+  };
+
+  for (const item of localList) insertItem(item, true);
+  for (const item of remoteList) insertItem(item, preferRemoteWhenRemoteNewer);
+
+  return [...Array.from(map.values()), ...extras];
+}
+
+function maxIsoTimestamp(a: unknown, b: unknown): string | undefined {
+  const sa = typeof a === 'string' && a.trim() ? a.trim() : '';
+  const sb = typeof b === 'string' && b.trim() ? b.trim() : '';
+  if (!sa) return sb || undefined;
+  if (!sb) return sa;
+  return (Date.parse(sb) || 0) > (Date.parse(sa) || 0) ? sb : sa;
+}
+
+function getAccountSyncTimestampMs(acc: any): number {
+  if (!acc || typeof acc !== 'object') return 0;
+  return Math.max(
+    Date.parse(String(acc.updatedAt || '')) || 0,
+    Date.parse(String(acc.likedUpdatedAt || '')) || 0,
+    Date.parse(String(acc.songLikesUpdatedAt || '')) || 0
+  );
+}
+
+function zeroAccountActivityStats(acc: any): any {
+  const { donorChatText: _dropDonor, ...rest } = acc || {};
+  return {
+    ...rest,
+    likedPoemIds: [],
+    likedSongIds: [],
+    purchasesCount: 0,
+    totalTimeSeconds: 0,
+  };
+}
+
+function mergeCommunitySlicePayload(
+  localPayload: Record<string, any>,
+  remotePayload: Record<string, any>,
+  remoteIsNewer: boolean,
+  options?: {
+    activityResetAtMs?: number;
+    chatClearedAtMs?: number;
+  }
+): Record<string, any> {
+  const activityResetAtMs = options?.activityResetAtMs || 0;
+  const chatClearedAtMs = options?.chatClearedAtMs || 0;
+  const chatCutMs = Math.max(activityResetAtMs, chatClearedAtMs);
+  const base = remoteIsNewer ? { ...localPayload, ...remotePayload } : { ...remotePayload, ...localPayload };
+
+  const donations = mergeArrayByKey(
+    localPayload.donations,
+    remotePayload.donations,
+    'id',
+    remoteIsNewer
+  )
+    .filter((d) => {
+      if (activityResetAtMs <= 0) return true;
+      const ms = Date.parse(String(d?.donatedAt || d?.createdAt || '')) || 0;
+      return ms > activityResetAtMs;
+    })
+    .sort(
+      (a, b) =>
+        (Date.parse(String(b?.donatedAt || b?.createdAt || '')) || 0) -
+        (Date.parse(String(a?.donatedAt || a?.createdAt || '')) || 0)
+    );
+
+  const localAccounts = Array.isArray(localPayload.guestAccounts) ? localPayload.guestAccounts : [];
+  const remoteAccounts = Array.isArray(remotePayload.guestAccounts) ? remotePayload.guestAccounts : [];
+  const accountMap = new Map<string, any>();
+  for (const acc of remoteIsNewer ? localAccounts : remoteAccounts) {
+    if (!acc?.uid) continue;
+    if (activityResetAtMs > 0 && getAccountSyncTimestampMs(acc) <= activityResetAtMs) {
+      accountMap.set(acc.uid, zeroAccountActivityStats(acc));
+    } else {
+      accountMap.set(acc.uid, acc);
+    }
+  }
+  for (const acc of remoteIsNewer ? remoteAccounts : localAccounts) {
+    if (!acc?.uid) continue;
+    const accPostReset = activityResetAtMs <= 0 || getAccountSyncTimestampMs(acc) > activityResetAtMs;
+    const normalizedAcc = accPostReset ? acc : zeroAccountActivityStats(acc);
+    const prev = accountMap.get(acc.uid);
+    if (!prev) {
+      accountMap.set(acc.uid, normalizedAcc);
+      continue;
+    }
+    const prevPostReset = activityResetAtMs <= 0 || getAccountSyncTimestampMs(prev) > activityResetAtMs;
+    if (activityResetAtMs > 0 && prevPostReset !== accPostReset) {
+      const winner = accPostReset ? normalizedAcc : prev;
+      const fallback = accPostReset ? prev : normalizedAcc;
+      accountMap.set(acc.uid, {
+        ...fallback,
+        ...winner,
+        likedPoemIds: Array.isArray(winner.likedPoemIds) ? winner.likedPoemIds : [],
+        likedSongIds: Array.isArray(winner.likedSongIds) ? winner.likedSongIds : [],
+        purchasesCount: Number(winner.purchasesCount) || 0,
+        totalTimeSeconds: Number(winner.totalTimeSeconds) || 0,
+        ...(winner.donorChatText ? { donorChatText: winner.donorChatText } : {}),
+      });
+      if (!winner.donorChatText) {
+        delete accountMap.get(acc.uid).donorChatText;
+      }
+      continue;
+    }
+
+    const likedSet = new Set<string>([
+      ...(Array.isArray(prev.likedPoemIds) ? prev.likedPoemIds : []),
+      ...(Array.isArray(normalizedAcc.likedPoemIds) ? normalizedAcc.likedPoemIds : []),
+    ]);
+    const likedSongsSet = new Set<string>([
+      ...(Array.isArray(prev.likedSongIds) ? prev.likedSongIds : []),
+      ...(Array.isArray(normalizedAcc.likedSongIds) ? normalizedAcc.likedSongIds : []),
+    ]);
+    const prevSeen =
+      prev.seenSectionItems && typeof prev.seenSectionItems === 'object'
+        ? (prev.seenSectionItems as Record<string, unknown>)
+        : null;
+    const nextSeen =
+      normalizedAcc.seenSectionItems && typeof normalizedAcc.seenSectionItems === 'object'
+        ? (normalizedAcc.seenSectionItems as Record<string, unknown>)
+        : null;
+    const mergedSeenSectionItems: Record<string, string[]> = {};
+    if (prevSeen || nextSeen) {
+      for (const sec of ['poetry', 'prose', 'blog', 'store'] as const) {
+        const prevArr = Array.isArray(prevSeen?.[sec]) ? (prevSeen![sec] as unknown[]) : [];
+        const nextArr = Array.isArray(nextSeen?.[sec]) ? (nextSeen![sec] as unknown[]) : [];
+        const union = Array.from(
+          new Set(
+            [...prevArr, ...nextArr]
+              .map((id) => (typeof id === 'string' ? id.trim() : ''))
+              .filter(Boolean)
+          )
+        );
+        if (union.length > 0) {
+          mergedSeenSectionItems[sec] = union.slice(-2000);
+        }
+      }
+    }
+    accountMap.set(acc.uid, {
+      ...prev,
+      ...normalizedAcc,
+      purchasesCount: Math.max(Number(prev.purchasesCount) || 0, Number(normalizedAcc.purchasesCount) || 0),
+      totalTimeSeconds: Math.max(Number(prev.totalTimeSeconds) || 0, Number(normalizedAcc.totalTimeSeconds) || 0),
+      likedPoemIds: Array.from(likedSet),
+      ...(likedSongsSet.size > 0 ? { likedSongIds: Array.from(likedSongsSet) } : {}),
+      ...(Object.keys(mergedSeenSectionItems).length > 0
+        ? { seenSectionItems: mergedSeenSectionItems }
+        : {}),
+    });
+  }
+
+  const ipSet = new Set<string>([
+    ...(Array.isArray(localPayload.visitorIpHashes) ? localPayload.visitorIpHashes : []),
+    ...(Array.isArray(remotePayload.visitorIpHashes) ? remotePayload.visitorIpHashes : []),
+  ]);
+
+  const deletedHashesSet = new Set<string>([
+    ...(Array.isArray(localPayload.deletedAccountHashes)
+      ? localPayload.deletedAccountHashes.filter((h: unknown): h is string => typeof h === 'string' && h.length > 0)
+      : []),
+    ...(Array.isArray(remotePayload.deletedAccountHashes)
+      ? remotePayload.deletedAccountHashes.filter((h: unknown): h is string => typeof h === 'string' && h.length > 0)
+      : []),
+  ]);
+
+  const hashDeletedUid = (uid: unknown): string | null => {
+    if (typeof uid !== 'string' || !uid.trim()) return null;
+    return crypto.createHash('sha256').update(`dankiv-deleted-account-v1:${uid.trim()}`).digest('hex');
+  };
+
+  const filteredAccounts = Array.from(accountMap.values()).filter((acc) => {
+    const uidHash = hashDeletedUid(acc?.uid);
+    const fbHash = hashDeletedUid(acc?.googleUid);
+    return (!uidHash || !deletedHashesSet.has(uidHash)) && (!fbHash || !deletedHashesSet.has(fbHash));
+  });
+
+  const mergedChatMessages = mergeArrayByKey(
+    localPayload.chatMessages,
+    remotePayload.chatMessages,
+    'id',
+    remoteIsNewer
+  ).filter((m) => {
+    if (chatCutMs <= 0) return true;
+    return (Date.parse(String(m?.createdAt || '')) || 0) > chatCutMs;
+  });
+
+  const mergedChatReports = mergeArrayByKey(
+    localPayload.chatReports,
+    remotePayload.chatReports,
+    'id',
+    remoteIsNewer
+  ).filter((r) => {
+    if (chatCutMs <= 0) return true;
+    return (Date.parse(String(r?.createdAt || '')) || 0) > chatCutMs;
+  });
+
+  let nextChatMeta = base.chatMeta;
+  if (
+    chatCutMs > 0 &&
+    nextChatMeta &&
+    typeof nextChatMeta === 'object' &&
+    nextChatMeta.pinnedMessage &&
+    (Date.parse(String(nextChatMeta.pinnedMessage.createdAt || '')) || 0) <= chatCutMs
+  ) {
+    nextChatMeta = { ...nextChatMeta, pinnedMessage: null };
+  }
+
+  return {
+    ...base,
+    ...(nextChatMeta ? { chatMeta: nextChatMeta } : {}),
+    guestAccounts: filteredAccounts,
+    deletedAccountHashes: Array.from(deletedHashesSet).slice(-2000),
+    donations,
+    feedback: mergeArrayByKey(localPayload.feedback, remotePayload.feedback, 'id', remoteIsNewer),
+    chatMessages: mergedChatMessages,
+    chatReports: mergedChatReports,
+    contactMessages: mergeArrayByKey(
+      localPayload.contactMessages,
+      remotePayload.contactMessages,
+      'id',
+      remoteIsNewer
+    ),
+    visitorIpHashes: Array.from(ipSet),
+  };
+}
+
+function mergeMetaSlicePayload(
+  localPayload: Record<string, any>,
+  remotePayload: Record<string, any>,
+  remoteIsNewer: boolean
+): Record<string, any> {
+  const base = remoteIsNewer ? { ...localPayload, ...remotePayload } : { ...remotePayload, ...localPayload };
+  const txSet = new Set<string>([
+    ...(Array.isArray(localPayload.processedMonobankTxIds)
+      ? localPayload.processedMonobankTxIds.filter((v: unknown): v is string => typeof v === 'string')
+      : []),
+    ...(Array.isArray(remotePayload.processedMonobankTxIds)
+      ? remotePayload.processedMonobankTxIds.filter((v: unknown): v is string => typeof v === 'string')
+      : []),
+  ]);
+
+  const localNotif = localPayload.adminNotificationState || {};
+  const remoteNotif = remotePayload.adminNotificationState || {};
+  const readIds = Array.from(
+    new Set<string>([
+      ...(Array.isArray(localNotif.readIds) ? localNotif.readIds : []),
+      ...(Array.isArray(remoteNotif.readIds) ? remoteNotif.readIds : []),
+    ])
+  ).slice(-300);
+  const deletedIds = Array.from(
+    new Set<string>([
+      ...(Array.isArray(localNotif.deletedIds) ? localNotif.deletedIds : []),
+      ...(Array.isArray(remoteNotif.deletedIds) ? remoteNotif.deletedIds : []),
+    ])
+  ).slice(-500);
+
+  const activityResetAt = maxIsoTimestamp(localPayload.activityResetAt, remotePayload.activityResetAt);
+  const chatClearedAt = maxIsoTimestamp(localPayload.chatClearedAt, remotePayload.chatClearedAt);
+
+  return {
+    ...base,
+    ...(activityResetAt ? { activityResetAt } : {}),
+    ...(chatClearedAt ? { chatClearedAt } : {}),
+    ...(txSet.size > 0 ? { processedMonobankTxIds: Array.from(txSet).slice(-500) } : {}),
+    adminNotificationState: {
+      ...(remoteIsNewer ? localNotif : remoteNotif),
+      ...(remoteIsNewer ? remoteNotif : localNotif),
+      readIds,
+      deletedIds,
+    },
+  };
+}
+
+function mergeSongsSlicePayload(
+  localPayload: Record<string, any>,
+  remotePayload: Record<string, any>,
+  remoteIsNewer: boolean
+): Record<string, any> {
+  const songs = mergeArrayByKey(
+    localPayload.songs,
+    remotePayload.songs,
+    'id',
+    remoteIsNewer
+  );
+  const songCollections = mergeArrayByKey(
+    localPayload.songCollections,
+    remotePayload.songCollections,
+    'id',
+    remoteIsNewer
+  );
+  const songSubmissions = mergeArrayByKey(
+    localPayload.songSubmissions,
+    remotePayload.songSubmissions,
+    'id',
+    remoteIsNewer
+  );
+
+  const localLikes = (localPayload.songLikes && typeof localPayload.songLikes === 'object') ? localPayload.songLikes : {};
+  const remoteLikes = (remotePayload.songLikes && typeof remotePayload.songLikes === 'object') ? remotePayload.songLikes : {};
+  const mergedLikes: Record<string, string[]> = { ...localLikes };
+  for (const [key, uids] of Object.entries(remoteLikes)) {
+    if (Array.isArray(uids)) {
+      const existing = Array.isArray(mergedLikes[key]) ? mergedLikes[key] : [];
+      mergedLikes[key] = Array.from(new Set([...existing, ...uids])).slice(0, 20000);
+    }
+  }
+
+  return {
+    songs,
+    songCollections,
+    songSubmissions,
+    songLikes: mergedLikes,
+  };
+}
+
+export interface RemoteMergeSummary {
+  mergedOrdersCount: number;
+  mergedRemoteOnlyOrders: number;
+  mergedInvoicesCount: number;
+  mergedJarIntentsCount: number;
+  mergedSlicesCount: number;
+}
+
+export function mergeRemoteSqliteSnapshotIntoLocal(
+  remoteDbPath: string,
+  targetDb?: DatabaseSync
+): RemoteMergeSummary {
+  const local = targetDb ?? getSqliteDb();
+  const remote = new DatabaseSync(remoteDbPath, { readOnly: true });
+  const summary: RemoteMergeSummary = {
+    mergedOrdersCount: 0,
+    mergedRemoteOnlyOrders: 0,
+    mergedInvoicesCount: 0,
+    mergedJarIntentsCount: 0,
+    mergedSlicesCount: 0,
+  };
+
+  try {
+    const remoteTables = new Set(
+      (
+        remote
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as Array<{ name?: string }>
+      )
+        .map((r) => String(r.name || ''))
+        .filter(Boolean)
+    );
+
+    local.exec('BEGIN IMMEDIATE');
+    try {
+      // 1. Orders union (never lose orders from either container; prefer paid/higher status)
+      if (remoteTables.has('orders_records')) {
+        const localOrderRows = local
+          .prepare('SELECT order_code, payment_status, updated_at_ms FROM orders_records')
+          .all() as Array<{
+          order_code: string;
+          payment_status: string | null;
+          updated_at_ms: number;
+        }>;
+        const localOrdersByCode = new Map(localOrderRows.map((r) => [r.order_code, r]));
+
+        const remoteOrderRows = remote.prepare('SELECT * FROM orders_records').all() as Array<any>;
+        const upsertOrder = local.prepare(`
+          INSERT OR REPLACE INTO orders_records (
+            order_code, guest_uid, buyer_email_hash, payment_status, transaction_id, payload_json, created_at, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        for (const rRow of remoteOrderRows) {
+          const orderCode = typeof rRow?.order_code === 'string' ? rRow.order_code : '';
+          if (!orderCode || typeof rRow?.payload_json !== 'string') continue;
+
+          const lRow = localOrdersByCode.get(orderCode);
+          if (!lRow) {
+            upsertOrder.run(
+              orderCode,
+              rRow.guest_uid || null,
+              rRow.buyer_email_hash || null,
+              rRow.payment_status || null,
+              rRow.transaction_id || null,
+              rRow.payload_json,
+              rRow.created_at || new Date().toISOString(),
+              Number(rRow.updated_at_ms) || Date.now()
+            );
+            try {
+              const parsed = JSON.parse(rRow.payload_json) as OrderRecord;
+              lastSavedOrderJsonByCode.set(orderCode, JSON.stringify(parsed));
+            } catch {
+              lastSavedOrderJsonByCode.set(orderCode, rRow.payload_json);
+            }
+            summary.mergedOrdersCount += 1;
+            summary.mergedRemoteOnlyOrders += 1;
+            continue;
+          }
+
+          const remoteRank = getOrderStatusRank(rRow.payment_status);
+          const localRank = getOrderStatusRank(lRow.payment_status);
+          const remoteUpdated = Number(rRow.updated_at_ms) || 0;
+          const localUpdated = Number(lRow.updated_at_ms) || 0;
+
+          if (remoteRank > localRank || (remoteRank === localRank && remoteUpdated > localUpdated)) {
+            upsertOrder.run(
+              orderCode,
+              rRow.guest_uid || null,
+              rRow.buyer_email_hash || null,
+              rRow.payment_status || null,
+              rRow.transaction_id || null,
+              rRow.payload_json,
+              rRow.created_at || new Date().toISOString(),
+              remoteUpdated || Date.now()
+            );
+            try {
+              const parsed = JSON.parse(rRow.payload_json) as OrderRecord;
+              lastSavedOrderJsonByCode.set(orderCode, JSON.stringify(parsed));
+            } catch {
+              lastSavedOrderJsonByCode.set(orderCode, rRow.payload_json);
+            }
+            summary.mergedOrdersCount += 1;
+          }
+        }
+      }
+
+      // 2. Monobank Acquiring invoices union
+      if (remoteTables.has('monobank_invoices')) {
+        const localInvRows = local
+          .prepare('SELECT invoice_id, status, finalized_order_code, updated_at_ms FROM monobank_invoices')
+          .all() as Array<any>;
+        const localInvById = new Map(localInvRows.map((r) => [String(r.invoice_id), r]));
+        const remoteInvRows = remote.prepare('SELECT * FROM monobank_invoices').all() as Array<any>;
+        const upsertInv = local.prepare(`
+          INSERT OR REPLACE INTO monobank_invoices (
+            invoice_id, kind, order_code, prose_id, product_ids_json, amount_uah, buyer_name, buyer_email, shipping_json, guest_uid, status, failure_reason, finalized_order_code, created_at_ms, expires_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        for (const rInv of remoteInvRows) {
+          const invoiceId = typeof rInv?.invoice_id === 'string' ? rInv.invoice_id : '';
+          if (!invoiceId) continue;
+          const lInv = localInvById.get(invoiceId);
+          const rRank = getMonobankInvoiceRank(rInv.status, rInv.finalized_order_code);
+          const lRank = lInv ? getMonobankInvoiceRank(lInv.status, lInv.finalized_order_code) : -1;
+          const rUpdated = Number(rInv.updated_at_ms) || 0;
+          const lUpdated = Number(lInv?.updated_at_ms) || 0;
+
+          if (!lInv || rRank > lRank || (rRank === lRank && rUpdated > lUpdated)) {
+            upsertInv.run(
+              invoiceId,
+              rInv.kind || 'store',
+              rInv.order_code || '',
+              rInv.prose_id || null,
+              rInv.product_ids_json || null,
+              Number(rInv.amount_uah) || 0,
+              rInv.buyer_name || '',
+              rInv.buyer_email || '',
+              rInv.shipping_json || null,
+              rInv.guest_uid || null,
+              rInv.status || 'created',
+              rInv.failure_reason || null,
+              rInv.finalized_order_code || null,
+              Number(rInv.created_at_ms) || Date.now(),
+              Number(rInv.expires_at_ms) || Date.now(),
+              rUpdated || Date.now()
+            );
+            summary.mergedInvoicesCount += 1;
+          }
+        }
+      }
+
+      // 3. Monobank Jar intents union
+      if (remoteTables.has('monobank_jar_intents')) {
+        const localIntentRows = local
+          .prepare(
+            'SELECT intent_id, status, finalized_order_code, donation_id, updated_at_ms FROM monobank_jar_intents'
+          )
+          .all() as Array<any>;
+        const localIntentById = new Map(localIntentRows.map((r) => [String(r.intent_id), r]));
+        const remoteIntentRows = remote.prepare('SELECT * FROM monobank_jar_intents').all() as Array<any>;
+        const upsertIntent = local.prepare(`
+          INSERT OR REPLACE INTO monobank_jar_intents (
+            intent_id, kind, jar_id, baseline_kopecks, prose_id, product_ids_json,
+            expected_amount_uah, expected_amount_kopecks,
+            order_code, buyer_name, buyer_email, guest_uid, display_name, photo_url, is_anonymous, ip_hash, check_token_hash,
+            status, credited_amount_uah, donation_id, finalized_order_code,
+            created_at_ms, expires_at_ms, updated_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+
+        for (const rInt of remoteIntentRows) {
+          const intentId = typeof rInt?.intent_id === 'string' ? rInt.intent_id : '';
+          if (!intentId) continue;
+          const lInt = localIntentById.get(intentId);
+          const rRank = getJarIntentRank(rInt.status, rInt.finalized_order_code, rInt.donation_id);
+          const lRank = lInt
+            ? getJarIntentRank(lInt.status, lInt.finalized_order_code, lInt.donation_id)
+            : -1;
+          const rUpdated = Number(rInt.updated_at_ms) || 0;
+          const lUpdated = Number(lInt?.updated_at_ms) || 0;
+
+          if (!lInt || rRank > lRank || (rRank === lRank && rUpdated > lUpdated)) {
+            upsertIntent.run(
+              intentId,
+              rInt.kind || 'donation',
+              rInt.jar_id || '',
+              Math.round(Number(rInt.baseline_kopecks) || 0),
+              rInt.prose_id || null,
+              rInt.product_ids_json || null,
+              rInt.expected_amount_uah ?? null,
+              rInt.expected_amount_kopecks ?? null,
+              rInt.order_code || null,
+              rInt.buyer_name || null,
+              rInt.buyer_email || null,
+              rInt.guest_uid || null,
+              rInt.display_name || null,
+              rInt.photo_url || null,
+              rInt.is_anonymous ? 1 : 0,
+              rInt.ip_hash || '',
+              rInt.check_token_hash || null,
+              rInt.status || 'pending',
+              rInt.credited_amount_uah ?? null,
+              rInt.donation_id || null,
+              rInt.finalized_order_code || null,
+              Number(rInt.created_at_ms) || Date.now(),
+              Number(rInt.expires_at_ms) || Date.now(),
+              rUpdated || Date.now()
+            );
+            summary.mergedJarIntentsCount += 1;
+          }
+        }
+      }
+
+      // 4. Payment sessions union (preserve consumed=1)
+      if (remoteTables.has('payment_sessions')) {
+        const localSessions = local
+          .prepare('SELECT session_id, consumed FROM payment_sessions')
+          .all() as Array<{ session_id: string; consumed: number }>;
+        const localSessionById = new Map(localSessions.map((r) => [r.session_id, r]));
+        const remoteSessions = remote.prepare('SELECT * FROM payment_sessions').all() as Array<any>;
+        const insertSession = local.prepare(`
+          INSERT OR IGNORE INTO payment_sessions (
+            session_id, nonce, private_key_enc, kind, expected_item_ids_json, expected_amount_uah, authorized_discount_uid, telegram_discount_tg_id, expires_at_ms, consumed, created_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        const markConsumed = local.prepare(
+          'UPDATE payment_sessions SET consumed = 1 WHERE session_id = ? AND consumed = 0'
+        );
+
+        for (const rSess of remoteSessions) {
+          const sid = typeof rSess?.session_id === 'string' ? rSess.session_id : '';
+          if (!sid) continue;
+          const lSess = localSessionById.get(sid);
+          if (!lSess) {
+            insertSession.run(
+              sid,
+              rSess.nonce || '',
+              rSess.private_key_enc || '',
+              rSess.kind || 'store',
+              rSess.expected_item_ids_json || '[]',
+              Number(rSess.expected_amount_uah) || 0,
+              rSess.authorized_discount_uid || null,
+              rSess.telegram_discount_tg_id ?? null,
+              Number(rSess.expires_at_ms) || 0,
+              rSess.consumed ? 1 : 0,
+              Number(rSess.created_at_ms) || Date.now()
+            );
+          } else if (rSess.consumed && !lSess.consumed) {
+            markConsumed.run(sid);
+          }
+        }
+      }
+
+      // 5. App secrets union
+      if (remoteTables.has('app_secrets')) {
+        const remoteSecrets = remote.prepare('SELECT * FROM app_secrets').all() as Array<any>;
+        const insertSecret = local.prepare(
+          'INSERT OR IGNORE INTO app_secrets (secret_key, secret_value, updated_at_ms) VALUES (?, ?, ?)'
+        );
+        for (const rSec of remoteSecrets) {
+          if (typeof rSec?.secret_key === 'string' && typeof rSec?.secret_value === 'string') {
+            insertSecret.run(rSec.secret_key, rSec.secret_value, Number(rSec.updated_at_ms) || Date.now());
+          }
+        }
+      }
+
+      // 6. Database slices merge
+      if (remoteTables.has('db_slices')) {
+        const localSlices = local
+          .prepare('SELECT slice_key, payload_json, content_hash, updated_at_ms FROM db_slices')
+          .all() as Array<{
+          slice_key: string;
+          payload_json: string;
+          content_hash: string;
+          updated_at_ms: number;
+        }>;
+        const localSliceByKey = new Map(localSlices.map((s) => [s.slice_key, s]));
+        const remoteSlices = remote
+          .prepare('SELECT slice_key, payload_json, content_hash, updated_at_ms FROM db_slices')
+          .all() as Array<{
+          slice_key: string;
+          payload_json: string;
+          content_hash: string;
+          updated_at_ms: number;
+        }>;
+
+        const upsertSlice = local.prepare(
+          'INSERT OR REPLACE INTO db_slices (slice_key, payload_json, content_hash, updated_at_ms) VALUES (?, ?, ?, ?)'
+        );
+
+        let mergedActivityResetAtMs = 0;
+        let mergedChatClearedAtMs = 0;
+        const initialLocalMeta = localSliceByKey.get('meta');
+        if (initialLocalMeta?.payload_json) {
+          try {
+            const parsedMeta = JSON.parse(initialLocalMeta.payload_json) as Record<string, unknown>;
+            if (typeof parsedMeta.activityResetAt === 'string') {
+              mergedActivityResetAtMs = Date.parse(parsedMeta.activityResetAt) || 0;
+            }
+            if (typeof parsedMeta.chatClearedAt === 'string') {
+              mergedChatClearedAtMs = Date.parse(parsedMeta.chatClearedAt) || 0;
+            }
+          } catch {
+            // Ignore malformed local meta
+          }
+        }
+
+        const orderedRemoteSlices = [...remoteSlices].sort((a, b) => {
+          if (a.slice_key === 'meta' && b.slice_key !== 'meta') return -1;
+          if (b.slice_key === 'meta' && a.slice_key !== 'meta') return 1;
+          return 0;
+        });
+
+        for (const rSlice of orderedRemoteSlices) {
+          const sk = rSlice.slice_key as DbSliceKey;
+          if (!ALL_DB_SLICES.includes(sk) || typeof rSlice.payload_json !== 'string') continue;
+
+          const lSlice = localSliceByKey.get(sk);
+          if (!lSlice) {
+            let finalPayloadJson = rSlice.payload_json;
+            let finalHash =
+              rSlice.content_hash ||
+              crypto.createHash('sha256').update(finalPayloadJson).digest('hex');
+            if (sk === 'meta') {
+              try {
+                const parsedRemoteMeta = JSON.parse(rSlice.payload_json) as Record<string, unknown>;
+                if (typeof parsedRemoteMeta.activityResetAt === 'string') {
+                  mergedActivityResetAtMs = Math.max(
+                    mergedActivityResetAtMs,
+                    Date.parse(parsedRemoteMeta.activityResetAt) || 0
+                  );
+                }
+                if (typeof parsedRemoteMeta.chatClearedAt === 'string') {
+                  mergedChatClearedAtMs = Math.max(
+                    mergedChatClearedAtMs,
+                    Date.parse(parsedRemoteMeta.chatClearedAt) || 0
+                  );
+                }
+              } catch {
+                // Ignore
+              }
+            } else if (sk === 'community' && (mergedActivityResetAtMs > 0 || mergedChatClearedAtMs > 0)) {
+              try {
+                const parsedRemoteComm = JSON.parse(rSlice.payload_json) as Record<string, any>;
+                const pruned = mergeCommunitySlicePayload(parsedRemoteComm, parsedRemoteComm, false, {
+                  activityResetAtMs: mergedActivityResetAtMs,
+                  chatClearedAtMs: mergedChatClearedAtMs,
+                });
+                finalPayloadJson = JSON.stringify(pruned);
+                finalHash = crypto.createHash('sha256').update(finalPayloadJson).digest('hex');
+              } catch {
+                // Ignore
+              }
+            }
+            upsertSlice.run(sk, finalPayloadJson, finalHash, Number(rSlice.updated_at_ms) || Date.now());
+            lastSavedSliceHashes.set(sk, finalHash);
+            summary.mergedSlicesCount += 1;
+            continue;
+          }
+
+          const remoteIsNewer = (Number(rSlice.updated_at_ms) || 0) > (Number(lSlice.updated_at_ms) || 0);
+
+          if (sk === 'meta') {
+            try {
+              const localObj = JSON.parse(lSlice.payload_json) as Record<string, any>;
+              const remoteObj = JSON.parse(rSlice.payload_json) as Record<string, any>;
+              const mergedObj = mergeMetaSlicePayload(localObj, remoteObj, remoteIsNewer);
+              if (typeof mergedObj.activityResetAt === 'string') {
+                mergedActivityResetAtMs = Math.max(
+                  mergedActivityResetAtMs,
+                  Date.parse(mergedObj.activityResetAt) || 0
+                );
+              }
+              if (typeof mergedObj.chatClearedAt === 'string') {
+                mergedChatClearedAtMs = Math.max(
+                  mergedChatClearedAtMs,
+                  Date.parse(mergedObj.chatClearedAt) || 0
+                );
+              }
+              const mergedJson = JSON.stringify(mergedObj);
+              const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');
+              if (mergedHash !== lSlice.content_hash) {
+                const nextUpdatedMs = Math.max(
+                  Number(lSlice.updated_at_ms) || 0,
+                  Number(rSlice.updated_at_ms) || 0,
+                  Date.now()
+                );
+                upsertSlice.run(sk, mergedJson, mergedHash, nextUpdatedMs);
+                lastSavedSliceHashes.set(sk, mergedHash);
+                summary.mergedSlicesCount += 1;
+              }
+              continue;
+            } catch {
+              // Fall back to timestamp comparison below
+            }
+          }
+
+          if (
+            rSlice.content_hash &&
+            rSlice.content_hash === lSlice.content_hash &&
+            !(sk === 'community' && (mergedActivityResetAtMs > 0 || mergedChatClearedAtMs > 0))
+          ) {
+            continue;
+          }
+
+          if (sk === 'songs') {
+            try {
+              const localObj = JSON.parse(lSlice.payload_json) as Record<string, any>;
+              const remoteObj = JSON.parse(rSlice.payload_json) as Record<string, any>;
+              const mergedObj = mergeSongsSlicePayload(localObj, remoteObj, remoteIsNewer);
+              const mergedJson = JSON.stringify(mergedObj);
+              const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');
+              if (mergedHash !== lSlice.content_hash) {
+                const nextUpdatedMs = Math.max(
+                  Number(lSlice.updated_at_ms) || 0,
+                  Number(rSlice.updated_at_ms) || 0,
+                  Date.now()
+                );
+                upsertSlice.run(sk, mergedJson, mergedHash, nextUpdatedMs);
+                lastSavedSliceHashes.set(sk, mergedHash);
+                summary.mergedSlicesCount += 1;
+              }
+              continue;
+            } catch {
+              // Fall back to timestamp comparison below
+            }
+          }
+
+          if (sk === 'community') {
+            try {
+              const localObj = JSON.parse(lSlice.payload_json) as Record<string, any>;
+              const remoteObj = JSON.parse(rSlice.payload_json) as Record<string, any>;
+              const mergedObj = mergeCommunitySlicePayload(localObj, remoteObj, remoteIsNewer, {
+                activityResetAtMs: mergedActivityResetAtMs,
+                chatClearedAtMs: mergedChatClearedAtMs,
+              });
+              const mergedJson = JSON.stringify(mergedObj);
+              const mergedHash = crypto.createHash('sha256').update(mergedJson).digest('hex');
+              if (mergedHash !== lSlice.content_hash) {
+                const nextUpdatedMs = Math.max(
+                  Number(lSlice.updated_at_ms) || 0,
+                  Number(rSlice.updated_at_ms) || 0,
+                  Date.now()
+                );
+                upsertSlice.run(sk, mergedJson, mergedHash, nextUpdatedMs);
+                lastSavedSliceHashes.set(sk, mergedHash);
+                summary.mergedSlicesCount += 1;
+              }
+              continue;
+            } catch {
+              // Fall back to timestamp comparison below
+            }
+          }
+
+          if (remoteIsNewer) {
+            const hash =
+              rSlice.content_hash ||
+              crypto.createHash('sha256').update(rSlice.payload_json).digest('hex');
+            upsertSlice.run(sk, rSlice.payload_json, hash, Number(rSlice.updated_at_ms) || Date.now());
+            lastSavedSliceHashes.set(sk, hash);
+            summary.mergedSlicesCount += 1;
+          }
+        }
+      }
+
+      local.exec('COMMIT');
+      return summary;
+    } catch (err) {
+      local.exec('ROLLBACK');
+      throw err;
+    }
+  } finally {
+    remote.close();
+  }
+}
+
+export { wasSqliteRestoredFromGcs } from './gcsBackup.ts';
+

@@ -42,7 +42,6 @@ export interface ReviewItem {
   rating: number | null;
   comment: string;
   createdAt: string;
-  updatedAt?: string;
 }
 
 export interface HomeFeedbackItem extends ReviewItem {
@@ -184,7 +183,6 @@ export interface Poem {
   authorName?: string;
   authorPhotoUrl?: string;
   submissionId?: string;
-  publishedAt?: string;
   workStatus?: ProseStatus;
   viewsCount: number;
   likesCount?: number;
@@ -284,7 +282,6 @@ export interface ProseWork {
   submissionId?: string;
   ratingAverage: number;
   ratingCount: number;
-  viewsCount?: number;
   userRating: number | null;
   reviews: ReviewItem[];
 }
@@ -580,146 +577,6 @@ export function normalizeHomeRepeatersConfig(raw: unknown): HomeRepeatersConfig 
   };
 }
 
-export type MarqueeDirection = 'left' | 'right';
-
-export interface HomeMarqueeConfig {
-  enabled: boolean;
-  speed: number;
-  direction: MarqueeDirection;
-  pauseOnHover: boolean;
-  fontSizePx: number;
-  gapPx: number;
-  backgroundColor: string;
-  showActivity: boolean;
-  activityLimit: number;
-  activityTitle: string;
-  activityHeaderColor: string;
-  activityIconColor: string;
-  showDonations: boolean;
-  donationsLimit: number;
-  donationsTitle: string;
-  donationsHeaderColor: string;
-  donationsIconColor: string;
-  showIcons: boolean;
-  showRank: boolean;
-  rankColor: string;
-  nameColor: string;
-  nameBold: boolean;
-  amountColor: string;
-}
-
-export const DEFAULT_HOME_MARQUEE: HomeMarqueeConfig = {
-  enabled: true,
-  speed: 52,
-  direction: 'left',
-  pauseOnHover: true,
-  fontSizePx: 12,
-  gapPx: 12,
-  backgroundColor: '',
-  showActivity: true,
-  activityLimit: 3,
-  activityTitle: 'Активність:',
-  activityHeaderColor: '',
-  activityIconColor: '',
-  showDonations: true,
-  donationsLimit: 20,
-  donationsTitle: 'Донати:',
-  donationsHeaderColor: '',
-  donationsIconColor: '',
-  showIcons: true,
-  showRank: true,
-  rankColor: '',
-  nameColor: '',
-  nameBold: true,
-  amountColor: '',
-};
-
-function sanitizeMarqueeHexColor(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) {
-    return trimmed.toLowerCase();
-  }
-  return '';
-}
-
-function clampMarqueeNumber(raw: unknown, min: number, max: number, fallback: number): number {
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(num)));
-}
-
-function sanitizeMarqueeTitle(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string') return fallback;
-  const trimmed = raw.trim().slice(0, 40);
-  return trimmed || fallback;
-}
-
-export function normalizeHomeMarqueeConfig(raw: unknown): HomeMarqueeConfig {
-  if (!raw || typeof raw !== 'object') {
-    return { ...DEFAULT_HOME_MARQUEE };
-  }
-  const obj = raw as Record<string, unknown>;
-  const direction: MarqueeDirection =
-    obj.direction === 'right' ? 'right' : DEFAULT_HOME_MARQUEE.direction;
-
-  return {
-    enabled:
-      typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_HOME_MARQUEE.enabled,
-    speed: clampMarqueeNumber(obj.speed, 15, 200, DEFAULT_HOME_MARQUEE.speed),
-    direction,
-    pauseOnHover:
-      typeof obj.pauseOnHover === 'boolean'
-        ? obj.pauseOnHover
-        : DEFAULT_HOME_MARQUEE.pauseOnHover,
-    fontSizePx: clampMarqueeNumber(obj.fontSizePx, 10, 20, DEFAULT_HOME_MARQUEE.fontSizePx),
-    gapPx: clampMarqueeNumber(obj.gapPx, 6, 40, DEFAULT_HOME_MARQUEE.gapPx),
-    backgroundColor: sanitizeMarqueeHexColor(obj.backgroundColor),
-    showActivity:
-      typeof obj.showActivity === 'boolean'
-        ? obj.showActivity
-        : DEFAULT_HOME_MARQUEE.showActivity,
-    activityLimit: clampMarqueeNumber(
-      obj.activityLimit,
-      1,
-      10,
-      DEFAULT_HOME_MARQUEE.activityLimit
-    ),
-    activityTitle: sanitizeMarqueeTitle(
-      obj.activityTitle,
-      DEFAULT_HOME_MARQUEE.activityTitle
-    ),
-    activityHeaderColor: sanitizeMarqueeHexColor(obj.activityHeaderColor),
-    activityIconColor: sanitizeMarqueeHexColor(obj.activityIconColor),
-    showDonations:
-      typeof obj.showDonations === 'boolean'
-        ? obj.showDonations
-        : DEFAULT_HOME_MARQUEE.showDonations,
-    donationsLimit: clampMarqueeNumber(
-      obj.donationsLimit,
-      1,
-      20,
-      DEFAULT_HOME_MARQUEE.donationsLimit
-    ),
-    donationsTitle: sanitizeMarqueeTitle(
-      obj.donationsTitle,
-      DEFAULT_HOME_MARQUEE.donationsTitle
-    ),
-    donationsHeaderColor: sanitizeMarqueeHexColor(obj.donationsHeaderColor),
-    donationsIconColor: sanitizeMarqueeHexColor(obj.donationsIconColor),
-    showIcons:
-      typeof obj.showIcons === 'boolean' ? obj.showIcons : DEFAULT_HOME_MARQUEE.showIcons,
-    showRank:
-      typeof obj.showRank === 'boolean' ? obj.showRank : DEFAULT_HOME_MARQUEE.showRank,
-    rankColor: sanitizeMarqueeHexColor(obj.rankColor),
-    nameColor: sanitizeMarqueeHexColor(obj.nameColor),
-    nameBold:
-      typeof obj.nameBold === 'boolean' ? obj.nameBold : DEFAULT_HOME_MARQUEE.nameBold,
-    amountColor: sanitizeMarqueeHexColor(obj.amountColor),
-  };
-}
-
 export interface HomePayload {
   heroLeadText: string;
   authorAboutText?: string;
@@ -740,7 +597,6 @@ export interface HomePayload {
   homeActionMonobankTitle?: string;
   homeActionInterviewsTitle?: string;
   homeRepeaters?: HomeRepeatersConfig;
-  homeMarquee?: HomeMarqueeConfig;
   proseAuthDiscountPercent?: number;
   proseTelegramDiscountPercent?: number;
   storeAuthDiscountPercent?: number;
@@ -1246,7 +1102,6 @@ export interface ChatMessageAttachment {
 }
 
 export type ChatSystemNewsKind =
-  | 'literary_news'
   | 'new_poem'
   | 'new_prose'
   | 'new_blog'
@@ -1414,10 +1269,126 @@ export interface UserNotificationsResponse {
   };
 }
 
-export interface MissingMediaFile {
+export interface GcsMissingMediaFile {
   kind: 'ebook' | 'prose_pdf';
   id: string;
   title: string;
   storageKey: string;
   hasPaidOrders: boolean;
+}
+
+export interface GcsBackupStatus {
+  configured: boolean;
+  isProduction: boolean;
+  bucket: string | null;
+  prefix: string;
+  restoreFailed?: boolean;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastOk: boolean | null;
+  lastError: string | null;
+  consecutiveFailures: number;
+  lastTriggerReason: string | null;
+  lastConflictAt?: string | null;
+  conflictCount?: number;
+  lastConflictMessage?: string | null;
+  missingFiles?: GcsMissingMediaFile[];
+  firestoreProtection?: {
+    active: boolean;
+    verification?: string;
+    lastSyncAt: string | null;
+    lastSyncOk: boolean | null;
+    lastSyncError: string | null;
+    pendingQueued?: boolean;
+  };
+}
+
+export type MarqueeDirection = 'left' | 'right';
+
+export interface HomeMarqueeConfig {
+  enabled: boolean;
+  speed: number;
+  direction: MarqueeDirection;
+  showDonations: boolean;
+  showActivity: boolean;
+  activityLimit: number;
+  donationsLimit: number;
+  activityTitle?: string;
+  donationsTitle?: string;
+  rankColor: string;
+  nameColor: string;
+  amountColor: string;
+  backgroundColor: string;
+  activityHeaderColor: string;
+  activityIconColor: string;
+  donationsHeaderColor: string;
+  donationsIconColor: string;
+  fontSizePx: number;
+  gapPx: number;
+  pauseOnHover: boolean;
+  showIcons: boolean;
+  showRank: boolean;
+  nameBold: boolean;
+}
+
+export const DEFAULT_HOME_MARQUEE: HomeMarqueeConfig = {
+  enabled: true,
+  speed: 26,
+  direction: 'left',
+  showDonations: true,
+  showActivity: true,
+  activityLimit: 10,
+  donationsLimit: 10,
+  rankColor: '',
+  nameColor: '',
+  amountColor: '',
+  backgroundColor: '',
+  activityHeaderColor: '',
+  activityIconColor: '',
+  donationsHeaderColor: '',
+  donationsIconColor: '',
+  fontSizePx: 13,
+  gapPx: 32,
+  pauseOnHover: true,
+  showIcons: true,
+  showRank: true,
+  nameBold: false,
+};
+
+export function normalizeHomeMarqueeConfig(raw: unknown): HomeMarqueeConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_HOME_MARQUEE };
+  }
+  const obj = raw as Record<string, unknown>;
+  const speed = Number(obj.speed);
+  const activityLimit = Number(obj.activityLimit);
+  const donationsLimit = Number(obj.donationsLimit);
+  const fontSizePx = Number(obj.fontSizePx);
+  const gapPx = Number(obj.gapPx);
+
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : DEFAULT_HOME_MARQUEE.enabled,
+    speed: Number.isFinite(speed) ? Math.max(10, Math.min(100, Math.round(speed))) : DEFAULT_HOME_MARQUEE.speed,
+    direction: obj.direction === 'right' ? 'right' : 'left',
+    showDonations: typeof obj.showDonations === 'boolean' ? obj.showDonations : DEFAULT_HOME_MARQUEE.showDonations,
+    showActivity: typeof obj.showActivity === 'boolean' ? obj.showActivity : DEFAULT_HOME_MARQUEE.showActivity,
+    activityLimit: Number.isFinite(activityLimit) ? Math.max(1, Math.min(50, Math.round(activityLimit))) : DEFAULT_HOME_MARQUEE.activityLimit,
+    donationsLimit: Number.isFinite(donationsLimit) ? Math.max(1, Math.min(50, Math.round(donationsLimit))) : DEFAULT_HOME_MARQUEE.donationsLimit,
+    activityTitle: typeof obj.activityTitle === 'string' ? obj.activityTitle : undefined,
+    donationsTitle: typeof obj.donationsTitle === 'string' ? obj.donationsTitle : undefined,
+    rankColor: typeof obj.rankColor === 'string' ? obj.rankColor : DEFAULT_HOME_MARQUEE.rankColor,
+    nameColor: typeof obj.nameColor === 'string' ? obj.nameColor : DEFAULT_HOME_MARQUEE.nameColor,
+    amountColor: typeof obj.amountColor === 'string' ? obj.amountColor : DEFAULT_HOME_MARQUEE.amountColor,
+    backgroundColor: typeof obj.backgroundColor === 'string' ? obj.backgroundColor : DEFAULT_HOME_MARQUEE.backgroundColor,
+    activityHeaderColor: typeof obj.activityHeaderColor === 'string' ? obj.activityHeaderColor : DEFAULT_HOME_MARQUEE.activityHeaderColor,
+    activityIconColor: typeof obj.activityIconColor === 'string' ? obj.activityIconColor : DEFAULT_HOME_MARQUEE.activityIconColor,
+    donationsHeaderColor: typeof obj.donationsHeaderColor === 'string' ? obj.donationsHeaderColor : DEFAULT_HOME_MARQUEE.donationsHeaderColor,
+    donationsIconColor: typeof obj.donationsIconColor === 'string' ? obj.donationsIconColor : DEFAULT_HOME_MARQUEE.donationsIconColor,
+    fontSizePx: Number.isFinite(fontSizePx) ? Math.max(9, Math.min(24, Math.round(fontSizePx))) : DEFAULT_HOME_MARQUEE.fontSizePx,
+    gapPx: Number.isFinite(gapPx) ? Math.max(8, Math.min(128, Math.round(gapPx))) : DEFAULT_HOME_MARQUEE.gapPx,
+    pauseOnHover: typeof obj.pauseOnHover === 'boolean' ? obj.pauseOnHover : DEFAULT_HOME_MARQUEE.pauseOnHover,
+    showIcons: typeof obj.showIcons === 'boolean' ? obj.showIcons : DEFAULT_HOME_MARQUEE.showIcons,
+    showRank: typeof obj.showRank === 'boolean' ? obj.showRank : DEFAULT_HOME_MARQUEE.showRank,
+    nameBold: typeof obj.nameBold === 'boolean' ? obj.nameBold : DEFAULT_HOME_MARQUEE.nameBold,
+  };
 }

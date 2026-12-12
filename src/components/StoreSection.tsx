@@ -23,11 +23,9 @@ import {
   ProductPriceDisplay,
   ProductPromoBadges,
 } from './ProductPromoDisplay.tsx';
+import { ReviewsBlock } from './ReviewsBlock.tsx';
 import { SwipeStarRating } from './SwipeStarRating.tsx';
 
-const ReviewsBlock = lazy(() =>
-  import('./ReviewsBlock.tsx').then((m) => ({ default: m.ReviewsBlock }))
-);
 const StoreProductQuickEditor = lazy(() =>
   import('./StoreProductQuickEditor.tsx').then((m) => ({ default: m.StoreProductQuickEditor }))
 );
@@ -897,16 +895,23 @@ export const StoreSection = memo(function StoreSection({
                               )}
 
                               {inspectProduct.userRating !== null && (
-                                <button
-                                  type="button"
-                                  disabled={productRatingSubmittingId === inspectProduct.id}
-                                  onClick={() => void handleWithdrawProductRating(inspectProduct)}
-                                  title="Відкликати свою оцінку"
-                                  aria-label="Відкликати свою оцінку"
-                                  className="inline-flex items-center justify-center p-1 rounded-md text-xs font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.8} />
-                                </button>
+                                <>
+                                  <span aria-hidden="true" className="opacity-50">·</span>
+                                  <span className="font-medium text-pine-deep dark:text-silver">
+                                    Ваша: {inspectProduct.userRating.toFixed(1)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={productRatingSubmittingId === inspectProduct.id}
+                                    onClick={() => void handleWithdrawProductRating(inspectProduct)}
+                                    title="Відкликати свою оцінку"
+                                    aria-label="Відкликати свою оцінку"
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-3 h-3" strokeWidth={1.8} />
+                                    <span>Прибрати</span>
+                                  </button>
+                                </>
                               )}
                             </div>
                           </div>
@@ -956,28 +961,26 @@ export const StoreSection = memo(function StoreSection({
                     );
                   })()}
 
-                  <Suspense fallback={null}>
-                    <ReviewsBlock
-                      targetType="product"
-                      targetId={inspectProduct.id}
-                      ratingAverage={inspectProduct.ratingAverage}
-                      ratingCount={inspectProduct.ratingCount}
-                      reviews={inspectProduct.reviews}
-                      guestUser={guestUser}
-                      getGuestToken={getGuestToken}
-                      isAdmin={isAdmin}
-                      getAdminToken={getAdminToken}
-                      onOpenAuthModal={onOpenAuthModal}
-                      linkedRating={pendingProductRating}
-                      onLinkedRatingChange={setPendingProductRating}
-                      userHasRated={inspectProduct.userRating !== null}
-                      userRatingValue={inspectProduct.userRating}
-                      withdrawingRating={productRatingSubmittingId === inspectProduct.id}
-                      onReviewSubmitted={({ product }) => {
-                        if (product) onProductUpdated(product);
-                      }}
-                    />
-                  </Suspense>
+                  <ReviewsBlock
+                    targetType="product"
+                    targetId={inspectProduct.id}
+                    ratingAverage={inspectProduct.ratingAverage}
+                    ratingCount={inspectProduct.ratingCount}
+                    reviews={inspectProduct.reviews}
+                    guestUser={guestUser}
+                    getGuestToken={getGuestToken}
+                    isAdmin={isAdmin}
+                    getAdminToken={getAdminToken}
+                    onOpenAuthModal={onOpenAuthModal}
+                    linkedRating={pendingProductRating}
+                    onLinkedRatingChange={setPendingProductRating}
+                    userHasRated={inspectProduct.userRating !== null}
+                    userRatingValue={inspectProduct.userRating}
+                    withdrawingRating={productRatingSubmittingId === inspectProduct.id}
+                    onReviewSubmitted={({ product }) => {
+                      if (product) onProductUpdated(product);
+                    }}
+                  />
                 </div>
               </div>
               )}

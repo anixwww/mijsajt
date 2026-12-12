@@ -17,7 +17,7 @@ import type {
   SongSubmission,
 } from '../../types.ts';
 import { triggerHapticFeedback } from '../../utils/haptics.ts';
-import { invalidateSongsCache } from '../../utils/songsCache.ts';
+import { invalidateSongsCache } from '../SongsWindow.tsx';
 
 interface StudioSongsTabProps {
   getAdminToken: () => Promise<string | null>;
@@ -239,6 +239,7 @@ export const StudioSongsTab = memo(function StudioSongsTab({
           throw new Error(errData.error || 'Не вдалося видалити заявку.');
         }
         updateSubmissionsState((prev) => prev.filter((s) => s.id !== subId));
+        window.dispatchEvent(new CustomEvent('dankiv:refresh-notifications'));
         return;
       }
 
@@ -278,6 +279,7 @@ export const StudioSongsTab = memo(function StudioSongsTab({
       } else {
         setSuccessMessage(`Пропозицію «${data.submission.title}» відхилено.`);
       }
+      window.dispatchEvent(new CustomEvent('dankiv:refresh-notifications'));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Помилка модерації.');
     } finally {

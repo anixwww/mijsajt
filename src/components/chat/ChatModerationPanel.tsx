@@ -11,7 +11,6 @@ interface ChatModerationPanelProps {
   activeMutedList: ChatMutedUserEntry[];
   reports: ChatReportRecord[];
   unresolvedReportsCount: number;
-  loadingReports?: boolean;
   resolveModerationToken: () => Promise<string | null>;
   onSetSendMode: (seconds: number, adminOnly: boolean) => void;
   onRequestClearChat: () => void;
@@ -32,7 +31,6 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
   activeMutedList,
   reports,
   unresolvedReportsCount,
-  loadingReports = false,
   resolveModerationToken,
   onSetSendMode,
   onRequestClearChat,
@@ -47,7 +45,6 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
   const [userQuery, setUserQuery] = useState('');
   const [userResults, setUserResults] = useState<ChatMentionUser[]>([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
-  const [reportFilter, setReportFilter] = useState<'new' | 'resolved'>('new');
 
   useEffect(() => {
     let cancelled = false;
@@ -86,12 +83,10 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
   }, [resolveModerationToken, userQuery]);
 
   const mutedUidSet = new Set(activeMutedList.map((entry) => entry.uid));
-  const resolvedReportsCount = reports.filter((report) => report.resolved).length;
-  const visibleReports = reports.filter((report) => Boolean(report.resolved) === (reportFilter === 'resolved')).slice(0, 20);
 
   return (
-    <div className="px-3 sm:px-5 py-3 bg-night-deep border-b border-white/10 shrink-0 flex flex-col gap-3.5 max-h-[min(60dvh,560px)] overflow-y-auto">
-      <div className="order-1 flex items-center justify-between gap-2">
+    <div className="px-4 sm:px-5 py-3.5 bg-night-deep border-b border-white/10 shrink-0 space-y-4 max-h-80 overflow-y-auto">
+      <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-semibold uppercase tracking-wider text-parchment/80">
           Керування чатом
         </p>
@@ -106,7 +101,7 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
       </div>
 
       {/* Send Mode (Free / Slow-mode / Admin-only) & Clear Chat */}
-      <div className="order-3 flex items-center justify-between gap-3 flex-wrap">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs font-medium text-paper flex items-center gap-1.5 whitespace-nowrap">
             <Clock className="w-3.5 h-3.5 text-silver" />
@@ -179,7 +174,7 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
       </div>
 
       {/* Quick User Search & Mute */}
-      <div className="order-4 space-y-2">
+      <div className="space-y-2">
         <p className="text-xs font-semibold text-parchment flex items-center gap-1.5">
           <VolumeX className="w-3.5 h-3.5 text-amber-300" />
           <span>Блокування учасника</span>
@@ -268,7 +263,7 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
 
       {/* Muted Users */}
       {activeMutedList.length > 0 && (
-        <div className="order-5 space-y-1.5">
+        <div className="space-y-1.5">
           <p className="text-xs font-semibold text-parchment">
             Обмежені читачі ({activeMutedList.length})
           </p>
@@ -303,27 +298,15 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
       )}
 
       {/* Reports */}
-      <div className="order-2 space-y-2 rounded-xl border border-white/10 bg-white/[0.025] p-3">
-        <div className="flex items-center justify-between gap-2">
-          <p className="text-xs font-semibold text-paper">
-            Черга скарг <span className="ml-1 rounded-md bg-amber-400/15 px-1.5 py-0.5 text-amber-200 tabular-nums">{unresolvedReportsCount}</span>
-          </p>
-          <div className="flex items-center gap-1 rounded-lg bg-white/[0.04] p-0.5">
-            <button type="button" onClick={() => setReportFilter('new')} aria-pressed={reportFilter === 'new'} className={`rounded-md px-2 py-1 text-[11px] ${reportFilter === 'new' ? 'bg-white/10 text-paper' : 'text-parchment/65 hover:text-paper'}`}>
-              Нові
-            </button>
-            <button type="button" onClick={() => setReportFilter('resolved')} aria-pressed={reportFilter === 'resolved'} className={`rounded-md px-2 py-1 text-[11px] ${reportFilter === 'resolved' ? 'bg-white/10 text-paper' : 'text-parchment/65 hover:text-paper'}`}>
-              Архів{resolvedReportsCount ? ` · ${resolvedReportsCount}` : ''}
-            </button>
-          </div>
-        </div>
-        {loadingReports && reports.length === 0 ? (
-          <p className="text-xs text-parchment/70">Завантаження скарг…</p>
-        ) : visibleReports.length === 0 ? (
-          <p className="text-xs text-parchment/70">{reportFilter === 'new' ? 'Нових скарг немає.' : 'Архів поки порожній.'}</p>
+      <div className="space-y-1.5">
+        <p className="text-xs font-semibold text-parchment">
+          Скарги ({unresolvedReportsCount} нових)
+        </p>
+        {reports.length === 0 ? (
+          <p className="text-xs text-parchment/70">Скарг поки немає.</p>
         ) : (
           <div className="space-y-1.5">
-            {visibleReports.map((rep) => (
+            {reports.slice(0, 10).map((rep) => (
               <div
                 key={rep.id}
                 className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${
@@ -346,8 +329,7 @@ export const ChatModerationPanel = memo(function ChatModerationPanel({
                     </button>
                   )}
                 </div>
-                <p className="text-cream/90 line-clamp-3">«{rep.messageText}»</p>
-                <p className="text-[11px] text-parchment/55">{rep.reason || 'Порушення правил спілкування'} · {new Date(rep.createdAt).toLocaleString('uk-UA', { dateStyle: 'short', timeStyle: 'short' })}</p>
+                <p className="text-cream/90 line-clamp-2">«{rep.messageText}»</p>
                 <div className="flex items-center gap-3 pt-0.5">
                   <button
                     type="button"

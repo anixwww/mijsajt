@@ -438,52 +438,6 @@ export async function extractImagePalette(
   return null;
 }
 
-export function prewarmImageAndPalette(
-  imageUrl?: string,
-  storedPalette?: PoemImagePalette
-): void {
-  if (typeof window === 'undefined') return;
-  const cleanUrl = imageUrl?.trim() || '';
-  if (!cleanUrl) return;
-
-  const conn = (navigator as Navigator & {
-    connection?: { saveData?: boolean; effectiveType?: string };
-  }).connection;
-  if (
-    conn?.saveData ||
-    conn?.effectiveType === 'slow-2g' ||
-    conn?.effectiveType === '2g'
-  ) {
-    return;
-  }
-
-  if (storedPalette?.background) {
-    paletteMemoryCache.set(cleanUrl, storedPalette);
-    const img = new Image();
-    img.decoding = 'async';
-    img.referrerPolicy = 'no-referrer';
-    img.src = cleanUrl;
-    if (typeof img.decode === 'function') {
-      img.decode().catch(() => {});
-    }
-    return;
-  }
-
-  if (!paletteMemoryCache.has(cleanUrl)) {
-    const authState = useAuthStore.getState();
-    const shouldUseProxy = !isSameOriginOrInlineUrl(cleanUrl) && Boolean(authState.guestUser);
-    const proxyOptions = shouldUseProxy
-      ? {
-          proxyUrl: `/api/poems/image-proxy?url=${encodeURIComponent(cleanUrl)}`,
-          proxyHeaders: authState.guestSessionToken
-            ? { Authorization: `Bearer ${authState.guestSessionToken}` }
-            : undefined,
-        }
-      : undefined;
-    void extractImagePalette(cleanUrl, proxyOptions);
-  }
-}
-
 export function usePoemImagePalette(
   imageUrl?: string,
   storedPalette?: PoemImagePalette
@@ -576,40 +530,6 @@ export function buildRepeaterRibbonColors(
     textColor: rgbToHex(textRgb.r, textRgb.g, textRgb.b),
     trackColor: `rgba(${textRgb.r}, ${textRgb.g}, ${textRgb.b}, 0.18)`,
     barColor: `rgba(${textRgb.r}, ${textRgb.g}, ${textRgb.b}, 0.86)`,
-  };
-}
-
-export interface RepeaterCardTheme {
-  backgroundColor: string;
-  backgroundImage?: string;
-  textColor: string;
-  mutedColor: string;
-  subtleColor: string;
-  trackColor: string;
-  barColor: string;
-  borderColor: string;
-  isDark: boolean;
-}
-
-export function buildRepeaterCardTheme(
-  palette: PoemImagePalette | null | undefined
-): RepeaterCardTheme | null {
-  if (!palette?.background) return null;
-  const isDark = palette.isDark ?? isHexColorDark(palette.background);
-  return {
-    backgroundColor: palette.background,
-    ...(palette.secondaryBackground
-      ? {
-          backgroundImage: `linear-gradient(145deg, ${palette.background} 0%, ${palette.secondaryBackground} 100%)`,
-        }
-      : {}),
-    textColor: palette.text || (isDark ? '#FDFCFA' : '#141413'),
-    mutedColor: isDark ? 'rgba(253, 252, 250, 0.80)' : 'rgba(20, 20, 19, 0.74)',
-    subtleColor: isDark ? 'rgba(253, 252, 250, 0.64)' : 'rgba(20, 20, 19, 0.58)',
-    trackColor: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(20, 20, 19, 0.16)',
-    barColor: isDark ? 'rgba(255, 255, 255, 0.88)' : 'rgba(20, 20, 19, 0.78)',
-    borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(20, 20, 19, 0.10)',
-    isDark,
   };
 }
 

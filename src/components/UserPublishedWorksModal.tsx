@@ -12,7 +12,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
 import type {
   ChatUserWorksTarget,
@@ -28,12 +28,9 @@ import {
   parseJsonResponseSafe,
 } from '../utils/safeFetchJson.ts';
 import { preserveFormattedText } from '../utils/textFormatting.ts';
+import { ReviewsBlock } from './ReviewsBlock.tsx';
 import { SwipeStarRating } from './SwipeStarRating.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
-
-const ReviewsBlock = lazy(() =>
-  import('./ReviewsBlock.tsx').then((m) => ({ default: m.ReviewsBlock }))
-);
 
 interface UserPublishedWorksModalProps {
   targetUser: ChatUserWorksTarget | null;
@@ -736,31 +733,29 @@ export const UserPublishedWorksModal = memo(function UserPublishedWorksModal({
 
               {/* Reviews / Comments Block */}
               <div className="border-t border-white/10 pt-2">
-                <Suspense fallback={null}>
-                  <ReviewsBlock
-                    targetType={activePoem ? 'poem' : 'prose'}
-                    targetId={activePoem ? activePoem.id : activeProse!.id}
-                    ratingAverage={currentAverage}
-                    ratingCount={currentRatingCount}
-                    reviews={activePoem ? activePoem.reviews : activeProse!.reviews}
-                    guestUser={guestUser}
-                    getGuestToken={getGuestToken}
-                    isAdmin={isAdmin}
-                    getAdminToken={getAdminToken}
-                    onOpenAuthModal={onOpenAuthModal}
-                    compact
-                    hideRatingSummary
-                    linkedRating={pendingRating}
-                    onLinkedRatingChange={setPendingRating}
-                    userHasRated={currentUserRating !== null}
-                    userRatingValue={currentUserRating}
-                    withdrawingRating={ratingSubmitting}
-                    onReviewSubmitted={({ poem: updatedP, prose: updatedPr }) => {
-                      if (updatedP) handleUpdatedPoem(updatedP);
-                      if (updatedPr) handleUpdatedProse(updatedPr);
-                    }}
-                  />
-                </Suspense>
+                <ReviewsBlock
+                  targetType={activePoem ? 'poem' : 'prose'}
+                  targetId={activePoem ? activePoem.id : activeProse!.id}
+                  ratingAverage={currentAverage}
+                  ratingCount={currentRatingCount}
+                  reviews={activePoem ? activePoem.reviews : activeProse!.reviews}
+                  guestUser={guestUser}
+                  getGuestToken={getGuestToken}
+                  isAdmin={isAdmin}
+                  getAdminToken={getAdminToken}
+                  onOpenAuthModal={onOpenAuthModal}
+                  compact
+                  hideRatingSummary
+                  linkedRating={pendingRating}
+                  onLinkedRatingChange={setPendingRating}
+                  userHasRated={currentUserRating !== null}
+                  userRatingValue={currentUserRating}
+                  withdrawingRating={ratingSubmitting}
+                  onReviewSubmitted={({ poem: updatedP, prose: updatedPr }) => {
+                    if (updatedP) handleUpdatedPoem(updatedP);
+                    if (updatedPr) handleUpdatedProse(updatedPr);
+                  }}
+                />
               </div>
             </div>
           ) : totalWorksCount === 0 ? (

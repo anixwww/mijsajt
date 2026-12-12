@@ -6,13 +6,14 @@ import {
   ChevronRight,
   Copy,
   MessageSquare,
+  Send,
   Star,
   Trash2,
   X,
   ZoomIn,
 } from 'lucide-react';
 import { AnimatePresence, m, useReducedMotion, type PanInfo } from 'motion/react';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   GuestUser,
@@ -22,7 +23,7 @@ import type {
 } from '../types.ts';
 import { setActiveMoment, trackClick } from '../utils/analytics.ts';
 import { triggerLikeHapticFeedback } from '../utils/haptics.ts';
-import { isHexColorDark, prewarmImageAndPalette, usePoemImagePalette } from '../utils/imagePalette.ts';
+import { isHexColorDark, usePoemImagePalette } from '../utils/imagePalette.ts';
 import {
   extractSafeApiError,
   fetchJsonWithRetry,
@@ -30,23 +31,15 @@ import {
 } from '../utils/safeFetchJson.ts';
 import { EmptySectionState } from './EmptySectionState.tsx';
 import { HeartBloomIcon } from './HeartBloomIcon.tsx';
+import { PoemSoundCloudPlayer } from './PoemSoundCloudPlayer.tsx';
+import { ReviewsBlock } from './ReviewsBlock.tsx';
 import { ShareButton } from './ShareButton.tsx';
-import { SocialPlatformIcon } from './SocialIcons.tsx';
+import { SubmitPoemModal } from './SubmitPoemModal.tsx';
 import { SwipeStarRating } from './SwipeStarRating.tsx';
 import {
   EditorialDiamondDivider,
   WEEKLY_ICON_BTN_CLASS,
 } from './WeeklyAtmosphericCard.tsx';
-
-const PoemSoundCloudPlayer = lazy(() =>
-  import('./PoemSoundCloudPlayer.tsx').then((m) => ({ default: m.PoemSoundCloudPlayer }))
-);
-const ReviewsBlock = lazy(() =>
-  import('./ReviewsBlock.tsx').then((m) => ({ default: m.ReviewsBlock }))
-);
-const SubmitPoemModal = lazy(() =>
-  import('./SubmitPoemModal.tsx').then((m) => ({ default: m.SubmitPoemModal }))
-);
 
 interface PoetrySectionProps {
   poems: Poem[];
@@ -302,18 +295,18 @@ export const PoetrySection = memo(function PoetrySection({
   );
 
   const currentWeekLeaderPoem = useMemo(() => {
-    const rated = communityPoems.filter((p) => {
-      const date = p.publishedAt?.slice(0, 10);
-      return p.ratingCount > 0 && date && weeklyCurrentPeriod &&
-        date >= weeklyCurrentPeriod.periodStart && date <= weeklyCurrentPeriod.periodEnd;
-    });
+    const rated = communityPoems.filter((p) => p.ratingCount > 0);
     if (rated.length === 0) return null;
     return [...rated].sort((a, b) => {
       const avgDiff = (b.ratingAverage || 0) - (a.ratingAverage || 0);
-      if (avgDiff !== 0) return avgDiff;
+      if (Math.abs(avgDiff) > 0.001) return avgDiff;
+      const countDiff = (b.ratingCount || 0) - (a.ratingCount || 0);
+      if (countDiff !== 0) return countDiff;
+      const revDiff = b.reviews.length - a.reviews.length;
+      if (revDiff !== 0) return revDiff;
       return (b.viewsCount || 0) - (a.viewsCount || 0);
     })[0];
-  }, [communityPoems, weeklyCurrentPeriod]);
+  }, [communityPoems]);
 
   const activePool = useMemo(
     () => (poemSourceTab === 'author' ? authorPoems : communityPoems),
@@ -491,7 +484,7 @@ export const PoetrySection = memo(function PoetrySection({
     [onPoemUpdated]
   );
 
-  // Lazy-load full text of truncated poems on display and prefetch immediate neighbors (text + palette/image)
+  // Lazy-load full text of truncated poems on display and prefetch immediate neighbors
   useEffect(() => {
     if (!currentPoem) return;
     if (currentPoem.contentTruncated) {
@@ -506,16 +499,8 @@ export const PoetrySection = memo(function PoetrySection({
       if (prevPoem && prevPoem.id !== nextPoem?.id && prevPoem.contentTruncated) {
         void hydratePoemContent(prevPoem, false);
       }
-      if (!isHomeSurfaceTab) {
-        if (nextPoem?.imageUrl) {
-          prewarmImageAndPalette(nextPoem.imageUrl, nextPoem.imagePalette);
-        }
-        if (prevPoem && prevPoem.id !== nextPoem?.id && prevPoem.imageUrl) {
-          prewarmImageAndPalette(prevPoem.imageUrl, prevPoem.imagePalette);
-        }
-      }
     }
-  }, [currentPoem, safeIndex, sortedPoems, hydratePoemContent, isHomeSurfaceTab]);
+  }, [currentPoem, safeIndex, sortedPoems, hydratePoemContent]);
 
   const goToIndex = useCallback(
     (nextIdx: number, dir: number) => {
@@ -1039,139 +1024,149 @@ export const PoetrySection = memo(function PoetrySection({
 
   return (
     <section id="poetry">
-      {/* Top Switcher & Controls Bar */}
-      <div className={`transition-[margin] duration-700 ease-out ${immersionMode ? 'mb-2' : 'mb-4'}`}>
-        <AnimatePresence initial={false}>
-          {!immersionMode && (
-            <m.div
-              key="poetry-top-controls"
-              initial={{ opacity: 0 }}
-              animate={{
-                opacity: 1,
-                height: 'auto',
-                transition: { duration: 0.65, ease: [0.22, 1, 0.36, 1] },
-              }}
-              exit={{
-                opacity: 0,
-                height: 0,
-                overflow: 'hidden',
-                pointerEvents: 'none',
-                transition: {
-                  opacity: { duration: 1.1, ease: [0.22, 1, 0.36, 1] },
-                  height: { duration: 0.75, delay: 0.4, ease: [0.22, 1, 0.36, 1] },
-                },
-              }}
-            >
-              <div className="flex items-center justify-between gap-2 pb-3">
-                <div
-                  role="tablist"
-                  aria-label="Джерело віршів"
-                  className="inline-flex items-center gap-3 sm:gap-4 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={poemSourceTab === 'author'}
-                    onClick={() => handleSourceTabChange('author')}
-                    style={activeTextColor ? { color: activeTextColor } : undefined}
-                    className={`px-0.5 py-1 text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer bg-transparent border-0 ${
-                      poemSourceTab === 'author'
-                        ? `font-semibold ${activeTextColor ? 'opacity-100' : 'text-pine-night dark:text-cream'}`
-                        : `font-medium ${activeTextColor ? 'opacity-60 hover:opacity-100' : 'text-ink-muted/75 dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'}`
-                    }`}
-                  >
-                    <span>Мої вірші</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={poemSourceTab === 'community'}
-                    onClick={() => handleSourceTabChange('community')}
-                    style={activeTextColor ? { color: activeTextColor } : undefined}
-                    className={`px-0.5 py-1 text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer bg-transparent border-0 ${
-                      poemSourceTab === 'community'
-                        ? `font-semibold ${activeTextColor ? 'opacity-100' : 'text-pine-night dark:text-cream'}`
-                        : `font-medium ${activeTextColor ? 'opacity-60 hover:opacity-100' : 'text-ink-muted/75 dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'}`
-                    }`}
-                  >
-                    <span>Стрічка</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={poemSourceTab === 'weekly'}
-                    onClick={() => handleSourceTabChange('weekly')}
-                    style={activeTextColor ? { color: activeTextColor } : undefined}
-                    className={`px-0.5 py-1 text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer bg-transparent border-0 ${
-                      poemSourceTab === 'weekly'
-                        ? `font-semibold ${activeTextColor ? 'opacity-100' : 'text-pine-night dark:text-cream'}`
-                        : `font-medium ${activeTextColor ? 'opacity-60 hover:opacity-100' : 'text-ink-muted/75 dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'}`
-                    }`}
-                  >
-                    <span>Вірш тижня</span>
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleOpenSubmitModal}
-                    title="Надіслати вірш"
-                    aria-label="Надіслати вірш"
-                    style={activeTextColor ? { color: activeTextColor } : undefined}
-                    className={`inline-flex items-center gap-1 px-1 py-1 text-xs font-medium whitespace-nowrap bg-transparent border-0 active:scale-[0.95] transition-all cursor-pointer shrink-0 ${
-                      activeTextColor
-                        ? 'opacity-75 hover:opacity-100'
-                        : 'text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-cream'
-                    }`}
-                  >
-                    <span>Надіслати</span>
-                    <SocialPlatformIcon platform="telegram" className="w-3.5 h-3.5 shrink-0" />
-                  </button>
-                </div>
-              </div>
-            </m.div>
-          )}
-        </AnimatePresence>
-
-        <div className="flex flex-nowrap items-center justify-between gap-2">
-          <button
+      {/* Immersion Toggle (slowly appears borderless & translucent when immersed) */}
+      <AnimatePresence>
+        {immersionMode && (
+          <m.button
+            key="poetry-immersion-floating"
             type="button"
+            initial={{ opacity: 0 }}
+            animate={{
+              opacity: 0.42,
+              transition: { duration: 1.8, delay: 0.45, ease: [0.22, 1, 0.36, 1] },
+            }}
+            exit={{
+              opacity: 0,
+              transition: { duration: 0.45, ease: [0.4, 0, 0.2, 1] },
+            }}
+            whileHover={{ opacity: 0.85, transition: { duration: 0.2 } }}
+            whileFocus={{ opacity: 0.85, transition: { duration: 0.2 } }}
             onClick={handleToggleImmersionClick}
             aria-pressed={immersionMode}
-            aria-label={immersionMode ? 'Вийти із занурення в простір' : 'Занурення в простір'}
-            title={immersionMode ? 'Повернути елементи керування' : 'Занурення в простір'}
-            style={
-              immersionMode
-                ? { color: '#F4F1EA' }
-                : activeTextColor
-                  ? { color: activeTextColor }
-                  : undefined
-            }
-            className={`group touch-surface -ml-1.5 inline-flex items-center justify-center w-8 h-8 bg-transparent border-0 active:scale-[0.94] transition-all duration-300 shrink-0 cursor-pointer ${
-              immersionMode
-                ? 'opacity-45 hover:opacity-85'
-                : activeTextColor
-                  ? 'opacity-75 hover:opacity-100'
-                  : 'text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-cream'
-            }`}
+            aria-label="Вийти із занурення в простір"
+            title="Повернути елементи керування"
+            className="fixed top-4 right-4 sm:top-6 sm:right-6 z-50 inline-flex items-center justify-center w-10 h-10 bg-transparent border-0 shadow-none ring-0 p-0 text-cream active:scale-[0.94] cursor-pointer"
           >
             {renderImmersionIcon(true)}
-          </button>
+          </m.button>
+        )}
+      </AnimatePresence>
 
-          <AnimatePresence initial={false}>
-            {!immersionMode && poemSourceTab !== 'weekly' && sortedPoems.length > 0 && (
-              <m.div
-                key="poetry-sort-controls"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1, transition: { duration: 0.45 } }}
-                exit={{
-                  opacity: 0,
-                  pointerEvents: 'none',
-                  transition: { duration: 0.85, ease: [0.22, 1, 0.36, 1] },
-                }}
+      {/* Top Switcher & Controls Bar (slowly dims out when entering immersion) */}
+      <AnimatePresence initial={false}>
+        {!immersionMode && (
+          <m.div
+            key="poetry-top-controls"
+            initial={{ opacity: 0 }}
+            animate={{
+              opacity: 1,
+              height: 'auto',
+              marginBottom: 16,
+              transition: { duration: 0.65, ease: [0.22, 1, 0.36, 1] },
+            }}
+            exit={{
+              opacity: 0,
+              height: 0,
+              marginBottom: 0,
+              overflow: 'hidden',
+              pointerEvents: 'none',
+              transition: {
+                opacity: { duration: 1.4, ease: [0.22, 1, 0.36, 1] },
+                height: { duration: 0.9, delay: 0.55, ease: [0.22, 1, 0.36, 1] },
+                marginBottom: { duration: 0.9, delay: 0.55, ease: [0.22, 1, 0.36, 1] },
+              },
+            }}
+            className="mb-4 space-y-3"
+          >
+          <div className="flex items-center justify-between gap-2">
+          <div
+            role="tablist"
+            aria-label="Джерело віршів"
+            className="inline-flex items-center gap-3 sm:gap-4 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={poemSourceTab === 'author'}
+              onClick={() => handleSourceTabChange('author')}
+              style={activeTextColor ? { color: activeTextColor } : undefined}
+              className={`px-0.5 py-1 text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer bg-transparent border-0 ${
+                poemSourceTab === 'author'
+                  ? `font-semibold ${activeTextColor ? 'opacity-100' : 'text-pine-night dark:text-cream'}`
+                  : `font-medium ${activeTextColor ? 'opacity-60 hover:opacity-100' : 'text-ink-muted/75 dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'}`
+              }`}
+            >
+              <span>Мої вірші</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={poemSourceTab === 'community'}
+              onClick={() => handleSourceTabChange('community')}
+              style={activeTextColor ? { color: activeTextColor } : undefined}
+              className={`px-0.5 py-1 text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer bg-transparent border-0 ${
+                poemSourceTab === 'community'
+                  ? `font-semibold ${activeTextColor ? 'opacity-100' : 'text-pine-night dark:text-cream'}`
+                  : `font-medium ${activeTextColor ? 'opacity-60 hover:opacity-100' : 'text-ink-muted/75 dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'}`
+              }`}
+            >
+              <span>Стрічка</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={poemSourceTab === 'weekly'}
+              onClick={() => handleSourceTabChange('weekly')}
+              style={activeTextColor ? { color: activeTextColor } : undefined}
+              className={`px-0.5 py-1 text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer bg-transparent border-0 ${
+                poemSourceTab === 'weekly'
+                  ? `font-semibold ${activeTextColor ? 'opacity-100' : 'text-pine-night dark:text-cream'}`
+                  : `font-medium ${activeTextColor ? 'opacity-60 hover:opacity-100' : 'text-ink-muted/75 dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'}`
+              }`}
+            >
+              <span>Вірш тижня</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleImmersionClick}
+              aria-pressed={immersionMode}
+              aria-label="Занурення в простір"
+              title="Занурення в простір"
+              style={activeTextColor ? { color: activeTextColor } : undefined}
+              className={`group touch-surface inline-flex items-center justify-center w-8 h-8 bg-transparent border-0 active:scale-[0.94] transition-all duration-150 shrink-0 cursor-pointer ${
+                activeTextColor
+                  ? 'opacity-75 hover:opacity-100'
+                  : 'text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-cream'
+              }`}
+            >
+              {renderImmersionIcon(true)}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenSubmitModal}
+              title="Запропонувати вірш"
+              aria-label="Запропонувати вірш"
+              style={activeTextColor ? { color: activeTextColor } : undefined}
+              className={`w-8 h-8 inline-flex items-center justify-center bg-transparent border-0 active:scale-[0.95] transition-all cursor-pointer shrink-0 ${
+                activeTextColor
+                  ? 'opacity-75 hover:opacity-100'
+                  : 'text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-cream'
+              }`}
+            >
+              <Send className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+            </button>
+          </div>
+          </div>
+
+          {poemSourceTab !== 'weekly' && sortedPoems.length > 0 && (
+            <div className="flex flex-nowrap items-center justify-end gap-1.5 sm:gap-3">
+              <div
                 className="inline-flex shrink-0 items-center gap-3 sm:gap-4"
                 role="group"
                 aria-label="Сортування віршів"
@@ -1202,11 +1197,12 @@ export const PoetrySection = memo(function PoetrySection({
                 >
                   За рейтингом
                 </button>
-              </m.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </div>
+              </div>
+            </div>
+          )}
+        </m.div>
+      )}
+      </AnimatePresence>
 
       {poemSourceTab === 'weekly' ? (
         activeWeeklyWinner || currentWeekLeaderPoem ? (
@@ -1236,7 +1232,7 @@ export const PoetrySection = memo(function PoetrySection({
               : SWIPE_VARIANTS;
 
             return (
-              <div className={immersionMode ? 'min-h-[calc(100dvh-7.5rem)] flex flex-col' : ''}>
+              <div className={immersionMode ? 'min-h-[calc(100dvh-4.5rem)] flex flex-col' : ''}>
               <m.div
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -1567,9 +1563,7 @@ export const PoetrySection = memo(function PoetrySection({
 
                           {scList.length > 0 && (
                             <div className="mb-5">
-                              <Suspense fallback={null}>
-                                <PoemSoundCloudPlayer tracks={scList} />
-                              </Suspense>
+                              <PoemSoundCloudPlayer tracks={scList} />
                             </div>
                           )}
 
@@ -1695,7 +1689,7 @@ export const PoetrySection = memo(function PoetrySection({
           )}
 
       {currentPoem && (
-        <div className={immersionMode ? 'min-h-[calc(100dvh-7.5rem)] flex flex-col' : ''}>
+        <div className={immersionMode ? 'min-h-[calc(100dvh-4.5rem)] flex flex-col' : ''}>
           <m.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -1981,20 +1975,18 @@ export const PoetrySection = memo(function PoetrySection({
                   {/* SoundCloud Song Player (if attached) */}
                   {((currentPoem.soundcloudTracks && currentPoem.soundcloudTracks.length > 0) ||
                     currentPoem.soundcloudTrack) && (
-                    <Suspense fallback={null}>
-                      <PoemSoundCloudPlayer
-                        tracks={
-                          currentPoem.soundcloudTracks && currentPoem.soundcloudTracks.length > 0
-                            ? currentPoem.soundcloudTracks
-                            : currentPoem.soundcloudTrack
-                              ? [currentPoem.soundcloudTrack]
-                              : []
-                        }
-                        hasCustomBackground={hasCustomSurface}
-                        isDarkBackground={isDarkSurface}
-                        textColor={activeTextColor}
-                      />
-                    </Suspense>
+                    <PoemSoundCloudPlayer
+                      tracks={
+                        currentPoem.soundcloudTracks && currentPoem.soundcloudTracks.length > 0
+                          ? currentPoem.soundcloudTracks
+                          : currentPoem.soundcloudTrack
+                            ? [currentPoem.soundcloudTrack]
+                            : []
+                      }
+                      hasCustomBackground={hasCustomSurface}
+                      isDarkBackground={isDarkSurface}
+                      textColor={activeTextColor}
+                    />
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2.5 py-1">
@@ -2058,21 +2050,31 @@ export const PoetrySection = memo(function PoetrySection({
                         )}
 
                         {currentPoem.userRating !== null && (
-                          <button
-                            type="button"
-                            disabled={ratingSubmittingId === currentPoem.id}
-                            onClick={() => handleWithdrawRating(currentPoem)}
-                            title="Відкликати свою оцінку"
-                            aria-label="Відкликати свою оцінку"
-                            style={activeTextColor ? { color: activeTextColor } : undefined}
-                            className={`inline-flex items-center justify-center p-1 rounded-md text-xs font-sans font-medium bg-transparent transition-colors cursor-pointer disabled:opacity-50 ${
-                              activeTextColor
-                                ? 'opacity-80 hover:opacity-100'
-                                : 'text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400'
-                            }`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.8} />
-                          </button>
+                          <>
+                            <span aria-hidden="true" className="opacity-50">·</span>
+                            <span
+                              style={activeTextColor ? { color: activeTextColor } : undefined}
+                              className={`font-medium ${activeTextColor ? '' : 'text-pine-deep dark:text-silver'}`}
+                            >
+                              Ваша: {currentPoem.userRating.toFixed(1)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={ratingSubmittingId === currentPoem.id}
+                              onClick={() => handleWithdrawRating(currentPoem)}
+                              title="Відкликати свою оцінку"
+                              aria-label="Відкликати свою оцінку"
+                              style={activeTextColor ? { color: activeTextColor } : undefined}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-sans font-medium bg-transparent transition-colors cursor-pointer disabled:opacity-50 ${
+                                activeTextColor
+                                  ? 'opacity-80 hover:opacity-100'
+                                  : 'text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400'
+                              }`}
+                            >
+                              <Trash2 className="w-3 h-3" strokeWidth={1.8} />
+                              <span>Прибрати</span>
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -2298,30 +2300,28 @@ export const PoetrySection = memo(function PoetrySection({
                 {/* Inline Collapsible Comments */}
                 {commentsOpen && (
                   <div className="pt-2">
-                    <Suspense fallback={null}>
-                      <ReviewsBlock
-                        targetType="poem"
-                        targetId={currentPoem.id}
-                        ratingAverage={currentPoem.ratingAverage}
-                        ratingCount={currentPoem.ratingCount}
-                        reviews={currentPoem.reviews}
-                        guestUser={guestUser}
-                        getGuestToken={getGuestToken}
-                        isAdmin={isAdmin}
-                        getAdminToken={getAdminToken}
-                        onOpenAuthModal={onOpenAuthModal}
-                        compact
-                        hideRatingSummary
-                        transparent
-                        textColor={activeTextColor}
-                        userHasRated={currentPoem.userRating !== null}
-                        userRatingValue={currentPoem.userRating}
-                        withdrawingRating={ratingSubmittingId === currentPoem.id}
-                        onReviewSubmitted={({ poem }) => {
-                          if (poem) onPoemUpdated(poem);
-                        }}
-                      />
-                    </Suspense>
+                    <ReviewsBlock
+                      targetType="poem"
+                      targetId={currentPoem.id}
+                      ratingAverage={currentPoem.ratingAverage}
+                      ratingCount={currentPoem.ratingCount}
+                      reviews={currentPoem.reviews}
+                      guestUser={guestUser}
+                      getGuestToken={getGuestToken}
+                      isAdmin={isAdmin}
+                      getAdminToken={getAdminToken}
+                      onOpenAuthModal={onOpenAuthModal}
+                      compact
+                      hideRatingSummary
+                      transparent
+                      textColor={activeTextColor}
+                      userHasRated={currentPoem.userRating !== null}
+                      userRatingValue={currentPoem.userRating}
+                      withdrawingRating={ratingSubmittingId === currentPoem.id}
+                      onReviewSubmitted={({ poem }) => {
+                        if (poem) onPoemUpdated(poem);
+                      }}
+                    />
                   </div>
                 )}
                 </div>
@@ -2405,18 +2405,14 @@ export const PoetrySection = memo(function PoetrySection({
           document.body
         )}
 
-      {submitModalOpen && (
-        <Suspense fallback={null}>
-          <SubmitPoemModal
-            isOpen={submitModalOpen}
-            guestUser={guestUser}
-            getGuestToken={getGuestToken}
-            onClose={() => setSubmitModalOpen(false)}
-            onOpenAuthModal={onOpenAuthModal}
-            onOpenPublishedPoem={handleOpenPublishedFromModal}
-          />
-        </Suspense>
-      )}
+      <SubmitPoemModal
+        isOpen={submitModalOpen}
+        guestUser={guestUser}
+        getGuestToken={getGuestToken}
+        onClose={() => setSubmitModalOpen(false)}
+        onOpenAuthModal={onOpenAuthModal}
+        onOpenPublishedPoem={handleOpenPublishedFromModal}
+      />
     </section>
   );
 });

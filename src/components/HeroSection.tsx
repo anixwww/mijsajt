@@ -1,14 +1,23 @@
 import {
+  Headphones,
+  Heart,
   LayoutDashboard,
   LogIn,
   Menu,
+  MessageSquare,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  SkipBack,
+  SkipForward,
+  X,
 } from 'lucide-react';
 import { m } from 'motion/react';
 import {
   lazy,
   memo,
   Suspense,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -24,30 +33,19 @@ import { trackClick } from '../utils/analytics.ts';
 import { triggerHapticFeedback } from '../utils/haptics.ts';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
-import { EditorialImage } from './EditorialImage.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import type { HeroModalKind } from './HeroActionModals.tsx';
-import { HeadphonesMiniPlayer } from './HeadphonesMiniPlayer.tsx';
 import { SignatureLogo } from './SignatureLogo.tsx';
-
-const SongsWindow = lazy(() =>
-  import('./SongsWindow.tsx').then((mod) => ({ default: mod.SongsWindow }))
-);
-
-export const loadTopUtilityDropdown = () => import('./TopUtilityDropdown.tsx');
-export const loadHeroCommunityHub = () => import('./HeroCommunityHub.tsx');
+import { SongsWindow } from './SongsWindow.tsx';
 
 const TopUtilityDropdown = lazy(() =>
-  loadTopUtilityDropdown().then((mod) => ({ default: mod.TopUtilityDropdown }))
-);
-const HeroGalleryCarousel = lazy(() =>
-  import('./HeroGalleryCarousel.tsx').then((mod) => ({ default: mod.HeroGalleryCarousel }))
+  import('./TopUtilityDropdown.tsx').then((mod) => ({ default: mod.TopUtilityDropdown }))
 );
 const HeroActionModals = lazy(() =>
   import('./HeroActionModals.tsx').then((mod) => ({ default: mod.HeroActionModals }))
 );
 const HeroCommunityHub = lazy(() =>
-  loadHeroCommunityHub().then((mod) => ({ default: mod.HeroCommunityHub }))
+  import('./HeroCommunityHub.tsx').then((mod) => ({ default: mod.HeroCommunityHub }))
 );
 
 interface HeroSectionProps {
@@ -72,7 +70,6 @@ interface HeroSectionProps {
   onAuthorAboutUpdated: (nextAbout: string) => void;
   onContactEmailUpdated?: (nextEmail: string) => void;
   onSocialLinksUpdated?: (nextLinks: SocialLinkItem[]) => void;
-  onMonobankJarUpdated?: (nextUrl: string) => void;
   onOpenAuthorStudio: () => void;
   onOpenAuthModal: () => void;
   onSecretAdminTrigger: () => void;
@@ -89,6 +86,7 @@ interface HeroSectionProps {
   showcaseNode?: ReactNode;
   renderShowcase?: (quickActionsNode: ReactNode) => ReactNode;
   onOpenLeaderboard: () => void;
+  onOpenChat: () => void;
   onLogout?: (mode?: 'lock' | 'forget') => Promise<void> | void;
   activeSong?: Song | null;
   songPlaylist?: Song[];
@@ -149,11 +147,8 @@ function HomeActionIcon({ kind }: { kind: HeroModalKind }) {
           strokeLinejoin="round"
           aria-hidden="true"
         >
-          <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
-          <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V8z" />
-          <line x1="6" y1="2" x2="6" y2="4" />
-          <line x1="10" y1="2" x2="10" y2="4" />
-          <line x1="14" y1="2" x2="14" y2="4" />
+          <path d="M12 20.1s-7.25-4.55-7.25-10.1a4.35 4.35 0 0 1 7.25-3.22A4.35 4.35 0 0 1 19.25 10c0 5.55-7.25 10.1-7.25 10.1Z" />
+          <path d="M8.4 9.75a1.9 1.9 0 0 1 1.7-1.4" strokeOpacity={0.75} />
         </svg>
       )}
 
@@ -180,14 +175,14 @@ function HomeActionIcon({ kind }: { kind: HeroModalKind }) {
 export const HeroSection = memo(function HeroSection({
   heroLeadText: _heroLeadText,
   authorAboutText,
-  authorPhotoUrl,
-  authorPhotos = [],
+  authorPhotoUrl: _authorPhotoUrl,
+  authorPhotos: _authorPhotos = [],
   socialLinks,
   monobankJarUrl = '',
-  monobankModalTitle = 'Підтримати через Монобанк',
-  monobankModalSubtitle = '',
-  monobankCardLabel = 'Банка Монобанку',
-  monobankModalText = '',
+  monobankModalTitle: _monobankModalTitle = 'Підтримати через Монобанк',
+  monobankModalSubtitle: _monobankModalSubtitle = '',
+  monobankCardLabel: _monobankCardLabel = 'Банка Монобанку',
+  monobankModalText: _monobankModalText = '',
   monobankEmptyText = '',
   contactEmail = '',
   interviews = [],
@@ -199,7 +194,6 @@ export const HeroSection = memo(function HeroSection({
   onAuthorAboutUpdated,
   onContactEmailUpdated,
   onSocialLinksUpdated,
-  onMonobankJarUpdated,
   onOpenAuthorStudio,
   onOpenAuthModal,
   onSecretAdminTrigger,
@@ -216,6 +210,7 @@ export const HeroSection = memo(function HeroSection({
   showcaseNode,
   renderShowcase,
   onOpenLeaderboard,
+  onOpenChat,
   onLogout,
   activeSong = null,
   songPlaylist = [],
@@ -231,13 +226,30 @@ export const HeroSection = memo(function HeroSection({
 }: HeroSectionProps) {
   const [activeModal, setActiveModal] = useState<HeroModalKind | null>(null);
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false);
-  const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, true>>({});
   const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
-  const homeChatVisible = useUiStore((s) => s.homeChatVisible);
   const authSessionChecked = useAuthStore((s) => s.authSessionChecked);
-  const heroNewsVisible = useUiStore((s) => s.heroNewsVisible);
+  const heroChatMinimized = useUiStore((s) => s.heroChatMinimized);
+  const toggleHeroChatMinimized = useUiStore((s) => s.toggleHeroChatMinimized);
+  const heroChatUnreadPing = useUiStore((s) => s.heroChatUnreadPing);
   const homeSongsMinimized = useUiStore((s) => s.homeSongsMinimized);
   const toggleHomeSongsMinimized = useUiStore((s) => s.toggleHomeSongsMinimized);
+
+  const handleExpandMinimizedChat = () => {
+    triggerHapticFeedback(10);
+    if (guestUser?.uid) {
+      try {
+        localStorage.setItem(
+          `dankiv_last_read_chat_reply:${guestUser.uid}`,
+          Date.now().toString()
+        );
+      } catch {
+        // Ignore storage error
+      }
+    }
+    useAuthStore.getState().setHasUnreadReply(false);
+    useAuthStore.getState().setUnreadChatMentionsCount(0);
+    toggleHeroChatMinimized();
+  };
 
   const handleExpandMinimizedSongs = () => {
     triggerHapticFeedback(10);
@@ -246,22 +258,6 @@ export const HeroSection = memo(function HeroSection({
     } else {
       toggleHomeSongsMinimized();
     }
-  };
-
-  const galleryPhotos = useMemo(() => {
-    const raw = (authorPhotos && authorPhotos.length > 0 ? authorPhotos : [authorPhotoUrl])
-      .map((url) => (typeof url === 'string' ? url.trim() : ''))
-      .filter(Boolean);
-    const unique = Array.from(new Set(raw)).filter((url) => !failedPhotoUrls[url]);
-    if (unique.length > 0) return unique;
-    const fallbackPortrait = '/src/assets/images/author_portrait_desk_1795025673568.webp';
-    if (!failedPhotoUrls[authorPhotoUrl] && authorPhotoUrl) return [authorPhotoUrl];
-    return [fallbackPortrait];
-  }, [authorPhotos, authorPhotoUrl, failedPhotoUrls]);
-
-  const handleMarkPhotoFailed = (url: string) => {
-    if (!url || url.startsWith('/src/assets/')) return;
-    setFailedPhotoUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
   };
 
   const tapCounterRef = useRef<{ count: number; lastTap: number }>({ count: 0, lastTap: 0 });
@@ -285,24 +281,6 @@ export const HeroSection = memo(function HeroSection({
     trackClick(`home_action:${modal}`, `Головна: ${modal}`, 'action');
     setActiveModal(modal);
   };
-
-  const primaryPhoto = galleryPhotos[0] || authorPhotoUrl;
-  const firstPhotoElement = (
-    <div className="relative w-full h-full">
-      <EditorialImage
-        src={primaryPhoto}
-        alt={`Андрій Даньків — фото автора${galleryPhotos.length > 1 ? ` (1 з ${galleryPhotos.length})` : ''}`}
-        titleFallback="Андрій Даньків"
-        priority
-        transparentBg
-        width={1200}
-        height={800}
-        aspectClassName="w-full h-full"
-        className="w-full h-full"
-        onImageError={() => handleMarkPhotoFailed(primaryPhoto)}
-      />
-    </div>
-  );
 
   const utilityDropdownFallback = (
     <div className="relative flex flex-col items-end gap-2">
@@ -346,34 +324,36 @@ export const HeroSection = memo(function HeroSection({
       className="hero-pine-bg w-full relative flex-1 flex flex-col justify-between overflow-hidden text-pine-night dark:text-cream transition-colors duration-200"
     >
       {/* Top Utility Strip with Auth Button or Minimized Logo (left) and Settings Burger Menu (right) */}
-      <header className="relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 flex flex-col items-stretch gap-2">
-        <div className="w-full flex items-start sm:items-center justify-between gap-2 sm:gap-3 min-w-0">
+      <header className="relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 flex flex-col items-end gap-2">
+        <div
+          className={`w-full flex items-center ${
+            !guestUser || homeCommunityHubEnabled ? 'justify-between' : 'justify-end'
+          } gap-2 sm:gap-3 min-w-0`}
+        >
           {!guestUser ? (
             authSessionChecked ? (
-              <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-2.5">
-                <div
-                  className="inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl gap-1 min-w-0"
-                  role="group"
-                  aria-label="Акаунт гостя"
+              <div
+                className="inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl gap-1 min-w-0"
+                role="group"
+                aria-label="Акаунт гостя"
+              >
+                <button
+                  type="button"
+                  onClick={onOpenAuthModal}
+                  aria-label="Увійти в акаунт гостя"
+                  title="Увійти через Google або 6-значний ПІН-код"
+                  className="touch-surface inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer font-medium text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream"
                 >
-                  <button
-                    type="button"
-                    onClick={onOpenAuthModal}
-                    aria-label="Увійти в акаунт гостя"
-                    title="Увійти через Google або 6-значний ПІН-код"
-                    className="touch-surface inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer font-medium text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream"
-                  >
-                    <LogIn className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
-                    <span>Увійти</span>
-                  </button>
-                </div>
+                  <LogIn className="w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                  <span>Увійти</span>
+                </button>
               </div>
             ) : (
               <div aria-hidden="true" />
             )
           ) : (
-            <div className="min-w-0 flex-1 flex flex-col items-start gap-1">
-              {homeCommunityHubEnabled && (
+            homeCommunityHubEnabled && (
+              <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-2.5">
                 <m.h1
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -390,37 +370,229 @@ export const HeroSection = memo(function HeroSection({
                     <SignatureLogo compact />
                   </button>
                 </m.h1>
-              )}
 
-              {!activeSong && (
-                <HeadphonesMiniPlayer
-                  activeSong={null}
-                  songPlaylist={songPlaylist}
-                  isPlaying={isPlaying}
-                  isLoopingSong={isLoopingSong}
-                  songsAriaExpanded={!homeSongsMinimized}
-                  onOpenSongs={handleExpandMinimizedSongs}
-                  onPlaySong={onPlaySong}
-                  onPause={onPause}
-                  onStopSong={onStopSong}
-                  onToggleLoopSong={onToggleLoopSong}
-                  onToggleSongLike={onToggleSongLike}
-                />
-              )}
-            </div>
+                {(heroChatMinimized || homeSongsMinimized) && (
+                  <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-wrap">
+                    {heroChatMinimized && (
+                      <button
+                        type="button"
+                        onClick={handleExpandMinimizedChat}
+                        aria-expanded={false}
+                        aria-label={
+                          heroChatUnreadPing
+                            ? 'Розгорнути чат — є нове згадування'
+                            : 'Розгорнути чат'
+                        }
+                        title={
+                          heroChatUnreadPing
+                            ? 'Розгорнути чат · Вас згадали в чаті'
+                            : 'Розгорнути чат'
+                        }
+                        className="relative touch-surface inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/10 transition-colors duration-150 cursor-pointer shrink-0"
+                      >
+                        <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                        {heroChatUnreadPing && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-[1.5px] ring-paper dark:ring-night"
+                          />
+                        )}
+                      </button>
+                    )}
+
+                    {homeSongsMinimized && (() => {
+                      const effectivePlaylist =
+                        songPlaylist.length > 0
+                          ? songPlaylist
+                          : activeSong
+                            ? [activeSong]
+                            : [];
+                      const activeSongIdx = activeSong
+                        ? effectivePlaylist.findIndex(
+                            (item) =>
+                              item.id === activeSong.id ||
+                              (Boolean(activeSong.soundcloudUrl) &&
+                                item.soundcloudUrl === activeSong.soundcloudUrl)
+                          )
+                        : -1;
+                      const canStepSong = effectivePlaylist.length > 1 && activeSongIdx >= 0;
+
+                      return (
+                        <div className="inline-flex items-center gap-1 sm:gap-1.5 min-w-0">
+                          <button
+                            type="button"
+                            onClick={handleExpandMinimizedSongs}
+                            aria-expanded={false}
+                            aria-label="Відкрити розділ пісень"
+                            title={activeSong ? `Пісні · ${activeSong.title}` : 'Пісні'}
+                            className={`relative touch-surface inline-flex items-center justify-center p-0.5 transition-colors duration-150 cursor-pointer shrink-0 bg-transparent border-0 ${
+                              activeSong && isPlaying
+                                ? 'text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 dark:hover:text-emerald-300'
+                                : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream'
+                            }`}
+                          >
+                            <Headphones className="w-[18px] h-[18px]" strokeWidth={1.9} />
+                          </button>
+
+                          {activeSong && (
+                            <div
+                              role="group"
+                              aria-label={`Мініплеєр: ${activeSong.title}`}
+                              className="inline-flex items-center gap-0.5 rounded-xl bg-ink/[0.05] dark:bg-white/[0.06] border border-ink/10 dark:border-white/10 px-1 py-0.5 shrink-0"
+                            >
+                              <button
+                                type="button"
+                                disabled={!canStepSong}
+                                onClick={() => {
+                                  if (!canStepSong) return;
+                                  triggerHapticFeedback(10);
+                                  const prevIdx =
+                                    (activeSongIdx - 1 + effectivePlaylist.length) %
+                                    effectivePlaylist.length;
+                                  onPlaySong?.(effectivePlaylist[prevIdx], effectivePlaylist);
+                                }}
+                                aria-label="Попередня пісня"
+                                title="Попередня пісня"
+                                className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-ink-muted dark:text-parchment/80 hover:text-ink dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                              >
+                                <SkipBack className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  triggerHapticFeedback(10);
+                                  if (isPlaying) {
+                                    onPause?.();
+                                  } else {
+                                    onPlaySong?.(activeSong, effectivePlaylist);
+                                  }
+                                }}
+                                aria-pressed={isPlaying}
+                                aria-label={isPlaying ? 'Пауза' : 'Старт'}
+                                title={`${isPlaying ? 'Пауза' : 'Старт'} · ${activeSong.title} — ${activeSong.artist}`}
+                                className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                                  isPlaying
+                                    ? 'text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 dark:hover:text-emerald-300'
+                                    : 'text-ink dark:text-cream hover:text-emerald-600 dark:hover:text-emerald-300'
+                                }`}
+                              >
+                                {isPlaying ? (
+                                  <Pause className="w-3.5 h-3.5 fill-current" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={!canStepSong}
+                                onClick={() => {
+                                  if (!canStepSong) return;
+                                  triggerHapticFeedback(10);
+                                  const nextIdx =
+                                    (activeSongIdx + 1) % effectivePlaylist.length;
+                                  onPlaySong?.(effectivePlaylist[nextIdx], effectivePlaylist);
+                                }}
+                                aria-label="Наступна пісня"
+                                title="Наступна пісня"
+                                className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-ink-muted dark:text-parchment/80 hover:text-ink dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                              >
+                                <SkipForward className="w-3.5 h-3.5" />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  triggerHapticFeedback(8);
+                                  onToggleLoopSong?.(activeSong.id);
+                                }}
+                                aria-pressed={isLoopingSong}
+                                aria-label={
+                                  isLoopingSong ? 'Вимкнути зациклення' : 'Зациклити пісню'
+                                }
+                                title={
+                                  isLoopingSong ? 'Зациклення увімкнено' : 'Зациклити пісню'
+                                }
+                                className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                                  isLoopingSong
+                                    ? 'text-amber-600 dark:text-amber-300 hover:text-amber-500'
+                                    : 'text-ink-muted dark:text-parchment/80 hover:text-ink dark:hover:text-white'
+                                }`}
+                              >
+                                {isLoopingSong ? (
+                                  <Repeat1 className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Repeat className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+
+                              {onToggleSongLike && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    triggerHapticFeedback(12);
+                                    onToggleSongLike(activeSong);
+                                  }}
+                                  aria-pressed={Boolean(activeSong.likedByMe)}
+                                  aria-label={
+                                    activeSong.likedByMe
+                                      ? 'Прибрати з Вподобано'
+                                      : 'Вподобати пісню'
+                                  }
+                                  title={
+                                    activeSong.likedByMe ? 'Вподобано' : 'Вподобати пісню'
+                                  }
+                                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                                    activeSong.likedByMe
+                                      ? 'text-rose-500 hover:text-rose-400'
+                                      : 'text-ink-muted dark:text-parchment/80 hover:text-rose-500 dark:hover:text-rose-400'
+                                  }`}
+                                >
+                                  <Heart
+                                    className={`w-3.5 h-3.5 ${
+                                      activeSong.likedByMe ? 'fill-current' : ''
+                                    }`}
+                                  />
+                                </button>
+                              )}
+
+                              {onStopSong && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    triggerHapticFeedback(8);
+                                    onStopSong();
+                                  }}
+                                  aria-label="Закрити мініплеєр"
+                                  title="Зупинити"
+                                  className="w-5 h-6 sm:w-6 sm:h-7 rounded-lg inline-flex items-center justify-center text-ink-muted/65 dark:text-parchment/60 hover:text-ink dark:hover:text-white transition-colors cursor-pointer shrink-0"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+            )
           )}
 
           <Suspense fallback={utilityDropdownFallback}>
             <TopUtilityDropdown
               guestUser={guestUser}
               getGuestToken={getGuestToken}
-              getAdminToken={getAdminToken}
               onUserUpdated={onUserUpdated}
               onCatalogUpdated={onCatalogUpdated}
               siteFeedbackItems={siteFeedbackItems}
               onSiteFeedbackItemsChange={onSiteFeedbackItemsChange}
               unreadFeedbackRepliesCount={unreadFeedbackRepliesCount}
               isAdmin={isAdmin}
+              getAdminToken={getAdminToken}
               onFeedbackRepliesMarkedRead={onFeedbackRepliesMarkedRead}
               onOpenAuthorStudio={onOpenAuthorStudio}
               initialMenuOpen={pendingMenuOpen}
@@ -429,49 +601,28 @@ export const HeroSection = memo(function HeroSection({
             />
           </Suspense>
         </div>
-
-        {activeSong && (
-          <div className="w-full min-w-0">
-            <HeadphonesMiniPlayer
-              fullWidth
-              activeSong={activeSong}
-              songPlaylist={songPlaylist}
-              isPlaying={isPlaying}
-              isLoopingSong={isLoopingSong}
-              songsAriaExpanded={!homeSongsMinimized}
-              onOpenSongs={handleExpandMinimizedSongs}
-              onPlaySong={onPlaySong}
-              onPause={onPause}
-              onStopSong={onStopSong}
-              onToggleLoopSong={onToggleLoopSong}
-              onToggleSongLike={onToggleSongLike}
-            />
-          </div>
-        )}
       </header>
 
-      {guestUser ? (
+      {guestUser && homeCommunityHubEnabled ? (
         <ErrorBoundary
           variant="section"
-          message="Стрічка новин тимчасово недоступна."
-          resetKeys={[guestUser.uid, homeCommunityHubEnabled, heroNewsVisible]}
+          message="Чат спільноти тимчасово недоступний."
+          resetKeys={[guestUser.uid, homeCommunityHubEnabled]}
         >
           <Suspense
             fallback={
-              <div
-                className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 min-h-[160px]"
-                aria-hidden="true"
-              />
+              <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 py-10 text-xs text-ink-muted dark:text-parchment/60">
+                Завантаження чату і топ-10...
+              </div>
             }
           >
             <HeroCommunityHub
               guestUser={guestUser}
               isAdmin={isAdmin}
-              showNews={heroNewsVisible && homeCommunityHubEnabled}
-              showMarquee={homeCommunityHubEnabled}
-              showChat={homeChatVisible}
+              showChat
               getGuestToken={getGuestToken}
               getAdminToken={getAdminToken}
+              onOpenChat={onOpenChat}
               onOpenLeaderboard={onOpenLeaderboard}
               activePlayingSongId={activePlayingSongId}
               activePlayingSongUrl={activeSong?.soundcloudUrl ?? null}
@@ -489,67 +640,42 @@ export const HeroSection = memo(function HeroSection({
           message="Розділ пісень тимчасово недоступний."
           resetKeys={[guestUser.uid]}
         >
-          <Suspense fallback={null}>
-            <SongsWindow
-              onOpenAuthModal={onOpenAuthModal}
-              onExpand={onExpandSongsTab}
-              isAdmin={isAdmin}
-              getAdminToken={getAdminToken}
-              getGuestToken={getGuestToken}
-              activePlayingSongId={activePlayingSongId}
-              isPlaying={isPlaying}
-              isLooping={isLoopingSong}
-              onPlaySong={onPlaySong}
-              onPause={onPause}
-              onToggleLoop={onToggleLoopSong}
-            />
-          </Suspense>
+          <SongsWindow
+            onOpenAuthModal={onOpenAuthModal}
+            onExpand={onExpandSongsTab}
+            isAdmin={isAdmin}
+            getAdminToken={getAdminToken}
+            getGuestToken={getGuestToken}
+            activePlayingSongId={activePlayingSongId}
+            isPlaying={isPlaying}
+            isLooping={isLoopingSong}
+            onPlaySong={onPlaySong}
+            onPause={onPause}
+            onToggleLoop={onToggleLoopSong}
+          />
         </ErrorBoundary>
       )}
 
       {!guestUser && authSessionChecked && (
-        <>
-          {/* Author Identity & Full-Width Frameless Gallery */}
-          <div className="relative z-10 w-full flex flex-col items-center">
-            <m.div
-              initial={{ opacity: 0, y: 22 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 sm:pb-8 flex flex-col items-center text-center"
-            >
-              <h1 onClick={handleColophonTap} className="flex flex-col items-center">
-                <span className="sr-only">Андрій Даньків — Письменник</span>
-                <SignatureLogo />
-              </h1>
-              <nav aria-label="Розділи сайту" className="sr-only">
-                <a href="/poetry">Поезія</a>
-                <a href="/prose">Проза</a>
-                <a href="/blog">БДК (Будда дивиться кіно)</a>
-                <a href="/store">Крамниця</a>
-              </nav>
-            </m.div>
-
-            {/* Full-Width Frameless Author Photo Gallery */}
-            <m.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.42, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
-              className="group relative z-10 w-full h-[340px] sm:h-[440px] md:h-[520px] lg:h-[580px] overflow-hidden select-none"
-            >
-              {galleryPhotos.length > 1 ? (
-                <Suspense fallback={firstPhotoElement}>
-                  <HeroGalleryCarousel
-                    photos={galleryPhotos}
-                    pausedByModal={activeModal !== null}
-                    onPhotoFailed={handleMarkPhotoFailed}
-                  />
-                </Suspense>
-              ) : (
-                firstPhotoElement
-              )}
-            </m.div>
-          </div>
-        </>
+        <div className="relative z-10 w-full flex flex-col items-center">
+          <m.div
+            initial={{ opacity: 0, y: 22 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+            className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 sm:pb-8 flex flex-col items-center text-center"
+          >
+            <h1 onClick={handleColophonTap} className="flex flex-col items-center">
+              <span className="sr-only">Андрій Даньків — Письменник</span>
+              <SignatureLogo />
+            </h1>
+            <nav aria-label="Розділи сайту" className="sr-only">
+              <a href="/poetry">Поезія</a>
+              <a href="/prose">Проза</a>
+              <a href="/blog">БДК (Будда дивиться кіно)</a>
+              <a href="/store">Крамниця</a>
+            </nav>
+          </m.div>
+        </div>
       )}
 
       {/* Home Repeaters, Quick Actions, Store Highlights & Latest Feedback */}
@@ -619,13 +745,10 @@ export const HeroSection = memo(function HeroSection({
           <HeroActionModals
             activeModal={activeModal}
             onClose={() => setActiveModal(null)}
+            onSwitchModal={setActiveModal}
             authorAboutText={authorAboutText}
             socialLinks={socialLinks}
             monobankJarUrl={monobankJarUrl}
-            monobankModalTitle={monobankModalTitle}
-            monobankModalSubtitle={monobankModalSubtitle}
-            monobankCardLabel={monobankCardLabel}
-            monobankModalText={monobankModalText}
             monobankEmptyText={monobankEmptyText}
             contactEmail={contactEmail}
             interviews={interviews}
@@ -633,7 +756,6 @@ export const HeroSection = memo(function HeroSection({
             onAuthorAboutUpdated={onAuthorAboutUpdated}
             onContactEmailUpdated={onContactEmailUpdated}
             onSocialLinksUpdated={onSocialLinksUpdated}
-            onMonobankJarUpdated={onMonobankJarUpdated}
             onOpenAuthorStudio={onOpenAuthorStudio}
             guestUser={guestUser}
             getGuestToken={getGuestToken}

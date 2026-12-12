@@ -55,30 +55,6 @@ export default defineConfig(() => {
             '**/assets/BehaviorAnalyticsTab-*.js',
             '**/assets/vendor-recharts-*.js',
             '**/assets/vendor-d3-*.js',
-            // Keep code-split sections out of the install-time precache; CacheFirst below
-            // stores them after the user actually opens a section.
-            '**/assets/PoetrySection-*.js',
-            '**/assets/ProseSection-*.js',
-            '**/assets/BlogSection-*.js',
-            '**/assets/StoreSection-*.js',
-            '**/assets/SongsWindow-*.js',
-            '**/assets/AppOverlays-*.js',
-            '**/assets/PoetrySpaceBackdrop-*.js',
-            '**/assets/GlobalChatModal-*.js',
-            '**/assets/CartLibraryDrawer-*.js',
-            '**/assets/GuestAuthModal-*.js',
-            '**/assets/TelegramVerifyModal-*.js',
-            '**/assets/UserLeaderboardModal-*.js',
-            '**/assets/UserPublishedWorksModal-*.js',
-            '**/assets/SubmitPoemModal-*.js',
-            '**/assets/SubmitProseModal-*.js',
-            '**/assets/PoemSoundCloudPlayer-*.js',
-            '**/assets/ReviewsBlock-*.js',
-            '**/assets/ProseLightboxModal-*.js',
-            '**/assets/ChatSearchBar-*.js',
-            '**/assets/ChatModerationPanel-*.js',
-            '**/assets/SongProposeTab-*.js',
-            '**/assets/SongCollectionEditor-*.js',
           ],
           importScripts: ['/sw-notifications.js'],
           navigateFallback: '/index.html',
@@ -93,20 +69,6 @@ export default defineConfig(() => {
           clientsClaim: false,
           skipWaiting: false,
           runtimeCaching: [
-            {
-              urlPattern: /\/assets\/(?:PoetrySection|ProseSection|BlogSection|StoreSection|SongsWindow|AppOverlays|PoetrySpaceBackdrop|GlobalChatModal|CartLibraryDrawer|GuestAuthModal|TelegramVerifyModal|UserLeaderboardModal|UserPublishedWorksModal|SubmitPoemModal|SubmitProseModal|PoemSoundCloudPlayer|ReviewsBlock|ProseLightboxModal|ChatSearchBar|ChatModerationPanel|SongProposeTab|SongCollectionEditor)-[^/]+\.js$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'lazy-section-assets',
-                expiration: {
-                  maxEntries: 40,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [200],
-                },
-              },
-            },
             {
               urlPattern: /^https?:\/\/[^/]+\/api\/(?:home|catalog)(?:\?.*)?$/i,
               handler: 'NetworkFirst',

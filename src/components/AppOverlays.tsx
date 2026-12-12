@@ -1,6 +1,6 @@
+import { X } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { lazy, memo, Suspense, useCallback, useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useCartStore } from '../store/useCartStore.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
@@ -9,7 +9,6 @@ import { useUiStore } from '../store/useUiStore.ts';
 import type {
   ChatMessageAttachment,
   GuestUser,
-  HomeMarqueeConfig,
   HomePayload,
   HomeRepeatersConfig,
   InterviewLinkItem,
@@ -39,18 +38,20 @@ import {
   UserLeaderboardModal,
   UserPublishedWorksModal,
 } from './ConnectedSections.tsx';
+import { CozySnowfallOverlay } from './CozySnowfallOverlay.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import { OfflineIndicator } from './OfflineIndicator.tsx';
 import { SiteBottomNav } from './SiteBottomNav.tsx';
 
-const CozySnowfallOverlay = lazy(() =>
-  import('./CozySnowfallOverlay.tsx').then((mod) => ({
-    default: mod.CozySnowfallOverlay,
-  }))
-);
 const WarmReadingLightOverlay = lazy(() =>
   import('./WarmReadingLightOverlay.tsx').then((mod) => ({
     default: mod.WarmReadingLightOverlay,
+  }))
+);
+
+const PWAUpdateToast = lazy(() =>
+  import('./PWAUpdateToast.tsx').then((mod) => ({
+    default: mod.PWAUpdateToast,
   }))
 );
 
@@ -65,7 +66,6 @@ export interface AppOverlaysProps {
   cartProducts: StoreProduct[];
   unlockedItems: PurchasedAccess[];
   isPoetryImmersed: boolean;
-  isDoorVisible?: boolean;
   getAdminToken: (forceRefresh?: boolean) => Promise<string | null>;
   getGuestToken: (forceRefresh?: boolean) => Promise<string | null>;
   ensureActiveSession?: () => Promise<boolean>;
@@ -105,7 +105,6 @@ export interface AppOverlaysProps {
   handleHomeActionMonobankUpdated: (title: string) => void;
   handleHomeActionInterviewsUpdated: (title: string) => void;
   handleHomeRepeatersUpdated: (nextRepeaters: HomeRepeatersConfig) => void;
-  handleHomeMarqueeUpdated?: (nextMarquee: HomeMarqueeConfig) => void;
   handleShowVisitorCounterUpdated?: (show: boolean) => void;
   activePlayingSongId?: string | null;
   activePlayingSongUrl?: string | null;
@@ -120,7 +119,6 @@ export const AppOverlays = memo(function AppOverlays({
   cartProducts,
   unlockedItems,
   isPoetryImmersed,
-  isDoorVisible = false,
   getAdminToken,
   getGuestToken,
   ensureActiveSession,
@@ -151,7 +149,6 @@ export const AppOverlays = memo(function AppOverlays({
   handleHomeActionMonobankUpdated,
   handleHomeActionInterviewsUpdated,
   handleHomeRepeatersUpdated,
-  handleHomeMarqueeUpdated,
   handleShowVisitorCounterUpdated,
   activePlayingSongId = null,
   activePlayingSongUrl = null,
@@ -160,6 +157,9 @@ export const AppOverlays = memo(function AppOverlays({
   onPauseSong,
 }: AppOverlaysProps) {
   const catalog = useCatalogStore((s) => s.catalog);
+  const adminDonationNotification = useUiStore((s) => s.adminDonationNotification);
+  const setAdminDonationNotification = useUiStore((s) => s.setAdminDonationNotification);
+  const markDonationsSeen = useUiStore((s) => s.markDonationsSeen);
 
   const activeSection = useUiStore((s) => s.activeSection);
   const drawerOpen = useUiStore((s) => s.drawerOpen);
@@ -193,30 +193,8 @@ export const AppOverlays = memo(function AppOverlays({
   const removeFromCartStore = useCartStore((s) => s.removeFromCart);
   const clearDeviceLibraryStore = useCartStore((s) => s.clearDeviceLibrary);
   const [unseenStoreCount, setUnseenStoreCount] = useState(0);
-  const [chatMount, setChatMount] = useState<HTMLElement | null>(null);
 
   useEffect(() => retainPwaUpdater(), []);
-
-  useEffect(() => {
-    if (activeSection !== 'home' || isDoorVisible || !guestUser) {
-      setChatMount(null);
-      return;
-    }
-
-    const findMount = () => {
-      const nextMount = document.getElementById('home-inline-chat');
-      if (!nextMount) return false;
-      setChatMount(nextMount);
-      return true;
-    };
-
-    if (findMount()) return;
-    const observer = new MutationObserver(() => {
-      if (findMount()) observer.disconnect();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, [activeSection, guestUser?.uid, isDoorVisible]);
 
   useEffect(() => {
     const cartIds = cartProducts.map((p) => p.id);
@@ -239,15 +217,6 @@ export const AppOverlays = memo(function AppOverlays({
 
   const snowfallEnabled = useUiStore((s) => s.snowfallEnabled);
   const setSnowfallEnabled = useUiStore((s) => s.setSnowfallEnabled);
-  const [snowfallLoadedOnce, setSnowfallLoadedOnce] = useState(
-    () => !isDoorVisible && snowfallEnabled && !isPoetryImmersed
-  );
-
-  useEffect(() => {
-    if (!isDoorVisible && snowfallEnabled && !isPoetryImmersed) {
-      setSnowfallLoadedOnce(true);
-    }
-  }, [isDoorVisible, snowfallEnabled, isPoetryImmersed]);
 
   useEffect(() => {
     const handleEvent = (e: Event) => {
@@ -310,7 +279,7 @@ export const AppOverlays = memo(function AppOverlays({
   const handleCloseAuthModal = useCallback(() => setAuthModalOpen(false), [setAuthModalOpen]);
   const handleCloseTelegramModal = useCallback(() => setTelegramModalOpen(false), [setTelegramModalOpen]);
   const handleCloseLeaderboard = useCallback(() => setLeaderboardOpen(false), [setLeaderboardOpen]);
-  const handleCloseChat = useCallback(() => setChatOpen(false, true), [setChatOpen]);
+  const handleCloseChat = useCallback(() => setChatOpen(false), [setChatOpen]);
   const handleCloseUserWorks = useCallback(() => setUserWorksTarget(null), [setUserWorksTarget]);
 
   const handleOpenAuthModalStable = useCallback(() => setAuthModalOpen(true), [setAuthModalOpen]);
@@ -436,47 +405,42 @@ export const AppOverlays = memo(function AppOverlays({
     [guestUser?.uid, handleNavigate, handleOpenSectionItem, setChatOpen]
   );
 
-  const chatContent = activeSection === 'home' && !isDoorVisible && chatOpen && Boolean(guestUser) ? (
-    <ErrorBoundary
-      variant="modal"
-      message="Чат тимчасово недоступний."
-      onCloseModal={handleCloseChat}
-      resetKeys={[chatOpen, guestUser?.uid]}
-    >
+  if (!guestUser) {
+    return authModalOpen ? (
       <Suspense fallback={null}>
-        <GlobalChatModal
-          isOpen={chatOpen && Boolean(guestUser)}
-          inline={Boolean(chatMount)}
-          onClose={handleCloseChat}
+        <GuestAuthModal
+          isOpen={authModalOpen}
+          onClose={handleCloseAuthModal}
           guestUser={guestUser}
+          rememberedGuest={rememberedGuest}
           isAdmin={isAdmin}
+          requiresGoogleForAdmin={requiresGoogleForAdmin}
           getGuestToken={getGuestToken}
-          getAdminToken={getAdminToken}
-          onOpenAuthModal={handleOpenAuthModalStable}
-          onGuestUserUpdated={handleGuestUserUpdated}
-          onOpenAttachment={handleOpenChatAttachment}
-          onPlaySongAttachment={handlePlayChatSongAttachment}
-          activePlayingSongId={activePlayingSongId}
-          activePlayingSongUrl={activePlayingSongUrl}
-          isSongPlaying={isSongPlaying}
+          onEnsureSession={ensureActiveSession}
+          onAuthenticated={handleAuthenticatedGuest}
+          onForgetRemembered={handleForgetRememberedGuest}
+          onAccountDeleted={handleAccountDeleted}
+          poems={catalog?.poems ?? []}
+          proseList={catalog?.prose ?? []}
+          unlockedItems={unlockedItems}
+          onPurchasedAccessMerged={handleRestoreOrders}
+          onOpenPoem={handleOpenPoemFromAuth}
+          onOpenProse={handleOpenProseFromAuth}
+          onCatalogUpdated={handleCatalogRefresh}
         />
       </Suspense>
-    </ErrorBoundary>
-  ) : null;
+    ) : null;
+  }
 
   return (
     <>
-      {!isDoorVisible && snowfallLoadedOnce && (
-        <Suspense fallback={null}>
-          <CozySnowfallOverlay active={snowfallEnabled && !isPoetryImmersed} />
-        </Suspense>
-      )}
-      {!isDoorVisible && warmLightLoadedOnce && (
+      <CozySnowfallOverlay active={snowfallEnabled && !isPoetryImmersed} />
+      {warmLightLoadedOnce && (
         <Suspense fallback={null}>
           <WarmReadingLightOverlay active={warmReadingLightEnabled} />
         </Suspense>
       )}
-      {!isDoorVisible && drawerOpen && (
+      {drawerOpen && (
         <Suspense fallback={null}>
           <CartLibraryDrawer
             isOpen={drawerOpen}
@@ -499,7 +463,7 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {!isDoorVisible && authorStudioOpen && isAdmin && (
+      {authorStudioOpen && isAdmin && (
         <Suspense fallback={null}>
           <AuthorStudioModalConnected
             isOpen={authorStudioOpen && isAdmin}
@@ -523,7 +487,6 @@ export const AppOverlays = memo(function AppOverlays({
             onHomeActionMonobankUpdated={handleHomeActionMonobankUpdated}
             onHomeActionInterviewsUpdated={handleHomeActionInterviewsUpdated}
             onHomeRepeatersUpdated={handleHomeRepeatersUpdated}
-            onHomeMarqueeUpdated={handleHomeMarqueeUpdated}
             onShowVisitorCounterUpdated={handleShowVisitorCounterUpdated}
           />
         </Suspense>
@@ -554,7 +517,7 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {!isDoorVisible && telegramModalOpen && (
+      {telegramModalOpen && (
         <Suspense fallback={null}>
           <TelegramVerifyModal
             isOpen={telegramModalOpen}
@@ -572,7 +535,7 @@ export const AppOverlays = memo(function AppOverlays({
       )}
 
       {/* User Leaderboard Modal */}
-      {!isDoorVisible && leaderboardOpen && Boolean(guestUser) && (
+      {leaderboardOpen && Boolean(guestUser) && (
         <Suspense fallback={null}>
           <UserLeaderboardModal
             isOpen={leaderboardOpen && Boolean(guestUser)}
@@ -586,11 +549,36 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {/* Chat expands below home news and collapses back to its header icon. */}
-      {chatContent && chatMount ? createPortal(chatContent, chatMount) : null}
+      {/* Chat Modal */}
+      {chatOpen && Boolean(guestUser) && (
+        <ErrorBoundary
+          variant="modal"
+          message="Чат тимчасово недоступний."
+          onCloseModal={handleCloseChat}
+          resetKeys={[chatOpen, guestUser?.uid]}
+        >
+          <Suspense fallback={null}>
+            <GlobalChatModal
+              isOpen={chatOpen && Boolean(guestUser)}
+              onClose={handleCloseChat}
+              guestUser={guestUser}
+              isAdmin={isAdmin}
+              getGuestToken={getGuestToken}
+              getAdminToken={getAdminToken}
+              onOpenAuthModal={handleOpenAuthModalStable}
+              onGuestUserUpdated={handleGuestUserUpdated}
+              onOpenAttachment={handleOpenChatAttachment}
+              onPlaySongAttachment={handlePlayChatSongAttachment}
+              activePlayingSongId={activePlayingSongId}
+              activePlayingSongUrl={activePlayingSongUrl}
+              isSongPlaying={isSongPlaying}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* User Published Works Modal (from chat user click) */}
-      {!isDoorVisible && userWorksTarget && (
+      {userWorksTarget && (
         <Suspense fallback={null}>
           <UserPublishedWorksModal
             targetUser={userWorksTarget}
@@ -608,54 +596,108 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {!isDoorVisible && (
-        <AnimatePresence>
-          {!isPoetryImmersed && (
-            <m.div
-              key="offline-indicator-fade"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: { duration: 0.45 } }}
-              exit={{
-                opacity: 0,
-                pointerEvents: 'none',
-                transition: { duration: 1.4, ease: [0.22, 1, 0.36, 1] },
-              }}
-            >
-              <OfflineIndicator />
-            </m.div>
-          )}
-        </AnimatePresence>
-      )}
+      <AnimatePresence>
+        {!isPoetryImmersed && (
+          <m.div
+            key="offline-indicator-fade"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: { duration: 0.45 } }}
+            exit={{
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: { duration: 1.4, ease: [0.22, 1, 0.36, 1] },
+            }}
+          >
+            <OfflineIndicator />
+            <Suspense fallback={null}>
+              <PWAUpdateToast />
+            </Suspense>
+          </m.div>
+        )}
+      </AnimatePresence>
 
-      {!isDoorVisible && (
-        <AnimatePresence>
-          {!isPoetryImmersed && (
-            <m.div
-              key="site-bottom-nav-fade"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: { duration: 0.55, ease: [0.22, 1, 0.36, 1] } }}
-              exit={{
-                opacity: 0,
-                pointerEvents: 'none',
-                transition: { duration: 1.5, ease: [0.22, 1, 0.36, 1] },
-              }}
-              className="relative z-40"
-            >
-              <SiteBottomNav
-                activeSection={activeSection}
-                onNavigate={handleNavigate}
-                onPrefetchSection={handlePrefetchSection}
-                cartCount={cartProducts.length}
-                unlockedCount={unlockedItems.length}
-                unseenStoreCount={unseenStoreCount}
-                newCounts={newSectionCounts}
-                onOpenDrawer={handleOpenDrawerFromNav}
-              />
-            </m.div>
-          )}
-        </AnimatePresence>
-      )}
+      <AnimatePresence>
+        {!isPoetryImmersed && (
+          <m.div
+            key="site-bottom-nav-fade"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: { duration: 0.55, ease: [0.22, 1, 0.36, 1] } }}
+            exit={{
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: { duration: 1.5, ease: [0.22, 1, 0.36, 1] },
+            }}
+            className="relative z-40"
+          >
+            <SiteBottomNav
+              activeSection={activeSection}
+              onNavigate={handleNavigate}
+              onPrefetchSection={handlePrefetchSection}
+              cartCount={cartProducts.length}
+              unlockedCount={unlockedItems.length}
+              unseenStoreCount={unseenStoreCount}
+              newCounts={newSectionCounts}
+              onOpenDrawer={handleOpenDrawerFromNav}
+            />
+          </m.div>
+        )}
+      </AnimatePresence>
 
+      {/* Admin Donation Notification Toast */}
+      <AnimatePresence>
+        {isAdmin && adminDonationNotification && (
+          <m.div
+            key={`admin-donation-${adminDonationNotification.id}`}
+            initial={{ opacity: 0, y: 30, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.95 }}
+            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            className="fixed bottom-20 right-4 sm:right-6 z-50 max-w-sm w-full bg-paper dark:bg-night-panel border border-amber-500/30 dark:border-amber-400/30 rounded-2xl shadow-2xl p-4 text-ink dark:text-cream flex items-start gap-3"
+          >
+            <div className="w-9 h-9 rounded-xl bg-amber-500/10 dark:bg-amber-400/20 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5 font-bold">
+              ☕
+            </div>
+            <div className="flex-1 min-w-0 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                  Новий донат!
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setAdminDonationNotification(null)}
+                  className="text-ink-muted dark:text-sandstone hover:text-ink dark:hover:text-white p-1 rounded transition-colors cursor-pointer"
+                  aria-label="Закрити сповіщення"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-xs sm:text-sm font-medium text-ink dark:text-cream-soft">
+                {adminDonationNotification.donorName} підтримав(ла) проєкт на{' '}
+                <strong className="font-mono text-amber-700 dark:text-amber-400 tabular-nums">
+                  {adminDonationNotification.amountUah} ₴
+                </strong>
+              </p>
+              {adminDonationNotification.message && (
+                <p className="text-xs text-ink-muted dark:text-sandstone line-clamp-2 italic">
+                  «{adminDonationNotification.message}»
+                </p>
+              )}
+              <div className="pt-1.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    markDonationsSeen(adminDonationNotification.id);
+                    setLeaderboardOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors cursor-pointer shadow-xs"
+                >
+                  Переглянути донати
+                </button>
+              </div>
+            </div>
+          </m.div>
+        )}
+      </AnimatePresence>
     </>
   );
 });
