@@ -12,7 +12,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { AnimatePresence, m, useReducedMotion, type PanInfo } from 'motion/react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   GuestUser,
@@ -30,16 +30,23 @@ import {
 } from '../utils/safeFetchJson.ts';
 import { EmptySectionState } from './EmptySectionState.tsx';
 import { HeartBloomIcon } from './HeartBloomIcon.tsx';
-import { PoemSoundCloudPlayer } from './PoemSoundCloudPlayer.tsx';
-import { ReviewsBlock } from './ReviewsBlock.tsx';
 import { ShareButton } from './ShareButton.tsx';
 import { SocialPlatformIcon } from './SocialIcons.tsx';
-import { SubmitPoemModal } from './SubmitPoemModal.tsx';
 import { SwipeStarRating } from './SwipeStarRating.tsx';
 import {
   EditorialDiamondDivider,
   WEEKLY_ICON_BTN_CLASS,
 } from './WeeklyAtmosphericCard.tsx';
+
+const PoemSoundCloudPlayer = lazy(() =>
+  import('./PoemSoundCloudPlayer.tsx').then((m) => ({ default: m.PoemSoundCloudPlayer }))
+);
+const ReviewsBlock = lazy(() =>
+  import('./ReviewsBlock.tsx').then((m) => ({ default: m.ReviewsBlock }))
+);
+const SubmitPoemModal = lazy(() =>
+  import('./SubmitPoemModal.tsx').then((m) => ({ default: m.SubmitPoemModal }))
+);
 
 interface PoetrySectionProps {
   poems: Poem[];
@@ -1552,7 +1559,9 @@ export const PoetrySection = memo(function PoetrySection({
 
                           {scList.length > 0 && (
                             <div className="mb-5">
-                              <PoemSoundCloudPlayer tracks={scList} />
+                              <Suspense fallback={null}>
+                                <PoemSoundCloudPlayer tracks={scList} />
+                              </Suspense>
                             </div>
                           )}
 
@@ -1964,18 +1973,20 @@ export const PoetrySection = memo(function PoetrySection({
                   {/* SoundCloud Song Player (if attached) */}
                   {((currentPoem.soundcloudTracks && currentPoem.soundcloudTracks.length > 0) ||
                     currentPoem.soundcloudTrack) && (
-                    <PoemSoundCloudPlayer
-                      tracks={
-                        currentPoem.soundcloudTracks && currentPoem.soundcloudTracks.length > 0
-                          ? currentPoem.soundcloudTracks
-                          : currentPoem.soundcloudTrack
-                            ? [currentPoem.soundcloudTrack]
-                            : []
-                      }
-                      hasCustomBackground={hasCustomSurface}
-                      isDarkBackground={isDarkSurface}
-                      textColor={activeTextColor}
-                    />
+                    <Suspense fallback={null}>
+                      <PoemSoundCloudPlayer
+                        tracks={
+                          currentPoem.soundcloudTracks && currentPoem.soundcloudTracks.length > 0
+                            ? currentPoem.soundcloudTracks
+                            : currentPoem.soundcloudTrack
+                              ? [currentPoem.soundcloudTrack]
+                              : []
+                        }
+                        hasCustomBackground={hasCustomSurface}
+                        isDarkBackground={isDarkSurface}
+                        textColor={activeTextColor}
+                      />
+                    </Suspense>
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2.5 py-1">
@@ -2279,28 +2290,30 @@ export const PoetrySection = memo(function PoetrySection({
                 {/* Inline Collapsible Comments */}
                 {commentsOpen && (
                   <div className="pt-2">
-                    <ReviewsBlock
-                      targetType="poem"
-                      targetId={currentPoem.id}
-                      ratingAverage={currentPoem.ratingAverage}
-                      ratingCount={currentPoem.ratingCount}
-                      reviews={currentPoem.reviews}
-                      guestUser={guestUser}
-                      getGuestToken={getGuestToken}
-                      isAdmin={isAdmin}
-                      getAdminToken={getAdminToken}
-                      onOpenAuthModal={onOpenAuthModal}
-                      compact
-                      hideRatingSummary
-                      transparent
-                      textColor={activeTextColor}
-                      userHasRated={currentPoem.userRating !== null}
-                      userRatingValue={currentPoem.userRating}
-                      withdrawingRating={ratingSubmittingId === currentPoem.id}
-                      onReviewSubmitted={({ poem }) => {
-                        if (poem) onPoemUpdated(poem);
-                      }}
-                    />
+                    <Suspense fallback={null}>
+                      <ReviewsBlock
+                        targetType="poem"
+                        targetId={currentPoem.id}
+                        ratingAverage={currentPoem.ratingAverage}
+                        ratingCount={currentPoem.ratingCount}
+                        reviews={currentPoem.reviews}
+                        guestUser={guestUser}
+                        getGuestToken={getGuestToken}
+                        isAdmin={isAdmin}
+                        getAdminToken={getAdminToken}
+                        onOpenAuthModal={onOpenAuthModal}
+                        compact
+                        hideRatingSummary
+                        transparent
+                        textColor={activeTextColor}
+                        userHasRated={currentPoem.userRating !== null}
+                        userRatingValue={currentPoem.userRating}
+                        withdrawingRating={ratingSubmittingId === currentPoem.id}
+                        onReviewSubmitted={({ poem }) => {
+                          if (poem) onPoemUpdated(poem);
+                        }}
+                      />
+                    </Suspense>
                   </div>
                 )}
                 </div>
@@ -2384,14 +2397,18 @@ export const PoetrySection = memo(function PoetrySection({
           document.body
         )}
 
-      <SubmitPoemModal
-        isOpen={submitModalOpen}
-        guestUser={guestUser}
-        getGuestToken={getGuestToken}
-        onClose={() => setSubmitModalOpen(false)}
-        onOpenAuthModal={onOpenAuthModal}
-        onOpenPublishedPoem={handleOpenPublishedFromModal}
-      />
+      {submitModalOpen && (
+        <Suspense fallback={null}>
+          <SubmitPoemModal
+            isOpen={submitModalOpen}
+            guestUser={guestUser}
+            getGuestToken={getGuestToken}
+            onClose={() => setSubmitModalOpen(false)}
+            onOpenAuthModal={onOpenAuthModal}
+            onOpenPublishedPoem={handleOpenPublishedFromModal}
+          />
+        </Suspense>
+      )}
     </section>
   );
 });

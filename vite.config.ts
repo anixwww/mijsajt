@@ -70,6 +70,11 @@ export default defineConfig(() => {
             '**/assets/TelegramVerifyModal-*.js',
             '**/assets/UserLeaderboardModal-*.js',
             '**/assets/UserPublishedWorksModal-*.js',
+            '**/assets/SubmitPoemModal-*.js',
+            '**/assets/SubmitProseModal-*.js',
+            '**/assets/PoemSoundCloudPlayer-*.js',
+            '**/assets/ReviewsBlock-*.js',
+            '**/assets/ProseLightboxModal-*.js',
           ],
           importScripts: ['/sw-notifications.js'],
           navigateFallback: '/index.html',
@@ -85,7 +90,7 @@ export default defineConfig(() => {
           skipWaiting: false,
           runtimeCaching: [
             {
-              urlPattern: /\/assets\/(?:PoetrySection|ProseSection|BlogSection|StoreSection|SongsWindow|AppOverlays|PoetrySpaceBackdrop|GlobalChatModal|CartLibraryDrawer|GuestAuthModal|TelegramVerifyModal|UserLeaderboardModal|UserPublishedWorksModal)-[^/]+\.js$/i,
+              urlPattern: /\/assets\/(?:PoetrySection|ProseSection|BlogSection|StoreSection|SongsWindow|AppOverlays|PoetrySpaceBackdrop|GlobalChatModal|CartLibraryDrawer|GuestAuthModal|TelegramVerifyModal|UserLeaderboardModal|UserPublishedWorksModal|SubmitPoemModal|SubmitProseModal|PoemSoundCloudPlayer|ReviewsBlock|ProseLightboxModal)-[^/]+\.js$/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'lazy-section-assets',

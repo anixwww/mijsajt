@@ -23,9 +23,11 @@ import {
   ProductPriceDisplay,
   ProductPromoBadges,
 } from './ProductPromoDisplay.tsx';
-import { ReviewsBlock } from './ReviewsBlock.tsx';
 import { SwipeStarRating } from './SwipeStarRating.tsx';
 
+const ReviewsBlock = lazy(() =>
+  import('./ReviewsBlock.tsx').then((m) => ({ default: m.ReviewsBlock }))
+);
 const StoreProductQuickEditor = lazy(() =>
   import('./StoreProductQuickEditor.tsx').then((m) => ({ default: m.StoreProductQuickEditor }))
 );
@@ -954,26 +956,28 @@ export const StoreSection = memo(function StoreSection({
                     );
                   })()}
 
-                  <ReviewsBlock
-                    targetType="product"
-                    targetId={inspectProduct.id}
-                    ratingAverage={inspectProduct.ratingAverage}
-                    ratingCount={inspectProduct.ratingCount}
-                    reviews={inspectProduct.reviews}
-                    guestUser={guestUser}
-                    getGuestToken={getGuestToken}
-                    isAdmin={isAdmin}
-                    getAdminToken={getAdminToken}
-                    onOpenAuthModal={onOpenAuthModal}
-                    linkedRating={pendingProductRating}
-                    onLinkedRatingChange={setPendingProductRating}
-                    userHasRated={inspectProduct.userRating !== null}
-                    userRatingValue={inspectProduct.userRating}
-                    withdrawingRating={productRatingSubmittingId === inspectProduct.id}
-                    onReviewSubmitted={({ product }) => {
-                      if (product) onProductUpdated(product);
-                    }}
-                  />
+                  <Suspense fallback={null}>
+                    <ReviewsBlock
+                      targetType="product"
+                      targetId={inspectProduct.id}
+                      ratingAverage={inspectProduct.ratingAverage}
+                      ratingCount={inspectProduct.ratingCount}
+                      reviews={inspectProduct.reviews}
+                      guestUser={guestUser}
+                      getGuestToken={getGuestToken}
+                      isAdmin={isAdmin}
+                      getAdminToken={getAdminToken}
+                      onOpenAuthModal={onOpenAuthModal}
+                      linkedRating={pendingProductRating}
+                      onLinkedRatingChange={setPendingProductRating}
+                      userHasRated={inspectProduct.userRating !== null}
+                      userRatingValue={inspectProduct.userRating}
+                      withdrawingRating={productRatingSubmittingId === inspectProduct.id}
+                      onReviewSubmitted={({ product }) => {
+                        if (product) onProductUpdated(product);
+                      }}
+                    />
+                  </Suspense>
                 </div>
               </div>
               )}

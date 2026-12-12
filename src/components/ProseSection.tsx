@@ -43,9 +43,7 @@ import { parseInitialReaderMode } from '../utils/urlRouting.ts';
 import { useTouchFeedback } from '../utils/useTouchFeedback.ts';
 import { EmptySectionState } from './EmptySectionState.tsx';
 import { SocialPlatformIcon } from './SocialIcons.tsx';
-import { SubmitProseModal } from './SubmitProseModal.tsx';
 import { ProseCard } from './prose/ProseCard.tsx';
-import { ProseLightboxModal } from './prose/ProseLightboxModal.tsx';
 import {
   getWorkAccessMode,
   isWorkAuthorizedOnly,
@@ -60,6 +58,12 @@ import {
 
 const ProseWeeklyShowcase = lazy(() => import('./prose/ProseWeeklyShowcase.tsx'));
 const ProseReaderModal = lazy(() => import('./prose/ProseReaderModal.tsx'));
+const ProseLightboxModal = lazy(() =>
+  import('./prose/ProseLightboxModal.tsx').then((m) => ({ default: m.ProseLightboxModal }))
+);
+const SubmitProseModal = lazy(() =>
+  import('./SubmitProseModal.tsx').then((m) => ({ default: m.SubmitProseModal }))
+);
 
 interface ProseSectionProps {
   proseList: ProseWork[];
@@ -153,6 +157,10 @@ export const ProseSection = memo(function ProseSection({
   const [activePageIndex, setActivePageIndex] = useState(0);
   const [largeText, setLargeText] = useState(false);
   const [lightboxState, setLightboxState] = useState<ProseLightboxState | null>(null);
+  const [lightboxLoadedOnce, setLightboxLoadedOnce] = useState(false);
+  useEffect(() => {
+    if (lightboxState) setLightboxLoadedOnce(true);
+  }, [lightboxState]);
 
   const [loadedContents, setLoadedContents] = useState<Record<string, string>>({});
   const [loadedChapters, setLoadedChapters] = useState<Record<string, ProseChapter[]>>({});
@@ -1794,16 +1802,24 @@ export const ProseSection = memo(function ProseSection({
         </Suspense>
       )}
 
-      <ProseLightboxModal lightboxState={lightboxState} setLightboxState={setLightboxState} />
+      {lightboxLoadedOnce && (
+        <Suspense fallback={null}>
+          <ProseLightboxModal lightboxState={lightboxState} setLightboxState={setLightboxState} />
+        </Suspense>
+      )}
 
-      <SubmitProseModal
-        isOpen={submitModalOpen}
-        guestUser={guestUser}
-        getGuestToken={getGuestToken}
-        onClose={() => setSubmitModalOpen(false)}
-        onOpenAuthModal={onOpenAuthModal}
-        onOpenPublishedProse={handleOpenPublishedFromModal}
-      />
+      {submitModalOpen && (
+        <Suspense fallback={null}>
+          <SubmitProseModal
+            isOpen={submitModalOpen}
+            guestUser={guestUser}
+            getGuestToken={getGuestToken}
+            onClose={() => setSubmitModalOpen(false)}
+            onOpenAuthModal={onOpenAuthModal}
+            onOpenPublishedProse={handleOpenPublishedFromModal}
+          />
+        </Suspense>
+      )}
     </section>
   );
 });

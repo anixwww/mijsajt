@@ -18,15 +18,14 @@ import {
 import { CosmicDoorButton, type DoorEnterOutcome } from './components/CosmicDoorButton.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { HeadphonesMiniPlayer } from './components/HeadphonesMiniPlayer.tsx';
-import {
-  HeroSection,
-  loadHeroCommunityHub,
-  loadTopUtilityDropdown,
-} from './components/HeroSection.tsx';
-import { HomeShowcaseSection } from './components/HomeShowcaseSection.tsx';
+import { HeroSection, loadHeroCommunityHub, loadTopUtilityDropdown } from './components/HeroSection.tsx';
 import { SectionSkeleton } from './components/SectionSkeleton.tsx';
 import { FALLBACK_SOCIAL_LINKS } from './components/SocialIcons.tsx';
 
+const loadHomeShowcaseSection = () => import('./components/HomeShowcaseSection.tsx');
+const HomeShowcaseSection = lazy(() =>
+  loadHomeShowcaseSection().then((mod) => ({ default: mod.HomeShowcaseSection }))
+);
 const loadAppOverlays = () => import('./components/AppOverlays.tsx');
 const AppOverlays = lazy(() =>
   loadAppOverlays().then((mod) => ({ default: mod.AppOverlays }))
@@ -108,6 +107,7 @@ const ignorePreloadError = () => {
 };
 
 function preloadHomeChunks(options: { includeCommunity: boolean; includeChat: boolean }): void {
+  void loadHomeShowcaseSection().catch(ignorePreloadError);
   void loadAppOverlays().catch(ignorePreloadError);
   void loadTopUtilityDropdown().catch(ignorePreloadError);
   if (options.includeCommunity) {
@@ -1342,6 +1342,54 @@ export default function App() {
     return undefined;
   }, [activeSection, chatOpen, guestUser, isDoorVisible]);
 
+  const hasCatalogData = Boolean(catalog);
+  useEffect(() => {
+    if (isDoorVisible || activeSection !== 'home' || !hasCatalogData) return;
+    if (typeof navigator !== 'undefined') {
+      const conn = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } })
+        .connection;
+      if (conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') {
+        return;
+      }
+    }
+
+    let cancelled = false;
+    let stepTimerId: number | null = null;
+    const loaders = [loadPoetrySection, loadProseSection, loadBlogSection, loadStoreSection];
+
+    const runStep = (idx: number) => {
+      if (cancelled || idx >= loaders.length) return;
+      void loaders[idx]().catch(ignorePreloadError);
+      if (idx + 1 < loaders.length) {
+        stepTimerId = window.setTimeout(() => runStep(idx + 1), 320);
+      }
+    };
+
+    const w =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+
+    if (w?.requestIdleCallback) {
+      const idleId = w.requestIdleCallback(() => runStep(0), { timeout: 2200 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+        if (stepTimerId !== null) window.clearTimeout(stepTimerId);
+      };
+    }
+
+    const startTimerId = window.setTimeout(() => runStep(0), 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimerId);
+      if (stepTimerId !== null) window.clearTimeout(stepTimerId);
+    };
+  }, [activeSection, hasCatalogData, isDoorVisible]);
+
   return (
     <LazyMotion features={loadMotionFeatures}>
       <MotionConfig reducedMotion="user">
@@ -1469,29 +1517,31 @@ export default function App() {
                       message="Не вдалося відобразити ретранслятори головної сторінки."
                       resetKeys={[catalog?.poems?.length, catalog?.prose?.length, catalog?.products?.length]}
                     >
-                      <HomeShowcaseSection
-                        poems={catalog?.poems ?? []}
-                        weeklyPoems={catalog?.weeklyPoems ?? []}
-                        prose={catalog?.prose ?? []}
-                        weeklyProse={catalog?.weeklyProse ?? []}
-                        proseTags={catalog?.proseTags ?? []}
-                        blog={catalog?.blog ?? []}
-                        products={catalog?.products ?? []}
-                        recentFeedback={catalog?.recentFeedback ?? []}
-                        homeRepeaters={catalog?.homeRepeaters ?? homeViewData?.homeRepeaters}
-                        catalogLoaded={Boolean(catalog)}
-                        onRequestCatalog={fetchCatalog}
-                        cartIds={cartIds}
-                        unlockedMap={unlockedMap}
-                        onNavigateSection={handleNavigate}
-                        onOpenPoem={handleOpenPoem}
-                        onOpenProse={handleOpenProse}
-                        onOpenBlog={handleOpenBlog}
-                        onOpenProduct={handleOpenProduct}
-                        onAddToCart={handleAddToCart}
-                        onOpenLibrary={handleOpenLibrary}
-                        quickActionsNode={quickActionsNode}
-                      />
+                      <Suspense fallback={<div className="w-full min-h-[420px]" aria-hidden="true" />}>
+                        <HomeShowcaseSection
+                          poems={catalog?.poems ?? []}
+                          weeklyPoems={catalog?.weeklyPoems ?? []}
+                          prose={catalog?.prose ?? []}
+                          weeklyProse={catalog?.weeklyProse ?? []}
+                          proseTags={catalog?.proseTags ?? []}
+                          blog={catalog?.blog ?? []}
+                          products={catalog?.products ?? []}
+                          recentFeedback={catalog?.recentFeedback ?? []}
+                          homeRepeaters={catalog?.homeRepeaters ?? homeViewData?.homeRepeaters}
+                          catalogLoaded={Boolean(catalog)}
+                          onRequestCatalog={fetchCatalog}
+                          cartIds={cartIds}
+                          unlockedMap={unlockedMap}
+                          onNavigateSection={handleNavigate}
+                          onOpenPoem={handleOpenPoem}
+                          onOpenProse={handleOpenProse}
+                          onOpenBlog={handleOpenBlog}
+                          onOpenProduct={handleOpenProduct}
+                          onAddToCart={handleAddToCart}
+                          onOpenLibrary={handleOpenLibrary}
+                          quickActionsNode={quickActionsNode}
+                        />
+                      </Suspense>
                     </ErrorBoundary>
                   )}
                 />

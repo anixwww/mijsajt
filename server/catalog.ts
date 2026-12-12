@@ -2896,7 +2896,7 @@ export function registerCatalogRoutes(app: express.Express): void {
     res.setHeader('Vary', 'Authorization, Cookie');
 
     if (!optionalAuth) {
-      const etag = `W/"lb-pub-${getCatalogRevision()}"`;
+      const etag = `W/"lb-pub-${getCatalogRevision()}-${db.guestAccounts.length}-${db.donations.length}-${db.orders.length}"`;
       res.setHeader('ETag', etag);
       res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
       if (req.headers['if-none-match'] === etag) {

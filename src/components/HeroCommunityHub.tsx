@@ -658,13 +658,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const fetchMarqueeData = useCallback(async () => {
     if (!isMarqueeActive) return;
     try {
-      const token = await resolveToken();
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
       const result = await fetchJsonWithRetry<UserLeaderboardResponse>('/api/leaderboard', {
-        headers,
-        credentials: 'include',
-        cache: 'no-store',
+        credentials: 'omit',
         retries: 1,
       });
       if (result.ok && result.data) {
@@ -681,7 +676,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     } catch {
       // Ignore transient leaderboard fetch failures for optional marquee
     }
-  }, [isMarqueeActive, resolveToken]);
+  }, [isMarqueeActive]);
 
   useEffect(() => {
     if (!isMarqueeActive) return;
@@ -694,7 +689,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
       if (document.visibilityState === 'visible') {
         void fetchMarqueeData();
       }
-    }, 30000);
+    }, 60000);
     return () => {
       window.removeEventListener(LEADERBOARD_REFRESH_EVENT, onRefresh);
       window.clearInterval(interval);

@@ -25,6 +25,8 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, m, useMotionValue, useSpring } from 'motion/react';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -60,7 +62,6 @@ import { getProseTagPreset } from '../../utils/proseTagColors.ts';
 import { preserveFormattedText } from '../../utils/textFormatting.ts';
 import { getProseReaderWindowUrl } from '../../utils/urlRouting.ts';
 import { EditorialImage } from '../EditorialImage.tsx';
-import { ReviewsBlock } from '../ReviewsBlock.tsx';
 import { SwipeStarRating } from '../SwipeStarRating.tsx';
 import {
   formatFileSize,
@@ -69,6 +70,10 @@ import {
   type ProseLightboxState,
 } from './proseHelpers.ts';
 import { ProsePaywallPanel, type ProsePaywallPanelProps } from './ProsePaywallPanel.tsx';
+
+const ReviewsBlock = lazy(() =>
+  import('../ReviewsBlock.tsx').then((m) => ({ default: m.ReviewsBlock }))
+);
 
 export interface ProseReaderModalProps
   extends Omit<
@@ -1856,30 +1861,32 @@ export function ProseReaderModal({
 
                 {commentsOpen && (
                   <div className="pt-2">
-                    <ReviewsBlock
-                      targetType="prose"
-                      targetId={activeWork.id}
-                      ratingAverage={activeWork.ratingAverage}
-                      ratingCount={activeWork.ratingCount}
-                      reviews={activeWork.reviews}
-                      guestUser={guestUser}
-                      getGuestToken={getGuestToken}
-                      isAdmin={isAdmin}
-                      getAdminToken={getAdminToken}
-                      onOpenAuthModal={onOpenAuthModal}
-                      compact
-                      hideRatingSummary
-                      transparent
-                      orderCode={activeOrderCode}
-                      linkedRating={pendingRating}
-                      onLinkedRatingChange={setPendingRating}
-                      userHasRated={activeWork.userRating !== null}
-                      userRatingValue={activeWork.userRating}
-                      withdrawingRating={ratingSubmittingId === activeWork.id}
-                      onReviewSubmitted={({ prose }) => {
-                        if (prose) onProseUpdated(prose);
-                      }}
-                    />
+                    <Suspense fallback={null}>
+                      <ReviewsBlock
+                        targetType="prose"
+                        targetId={activeWork.id}
+                        ratingAverage={activeWork.ratingAverage}
+                        ratingCount={activeWork.ratingCount}
+                        reviews={activeWork.reviews}
+                        guestUser={guestUser}
+                        getGuestToken={getGuestToken}
+                        isAdmin={isAdmin}
+                        getAdminToken={getAdminToken}
+                        onOpenAuthModal={onOpenAuthModal}
+                        compact
+                        hideRatingSummary
+                        transparent
+                        orderCode={activeOrderCode}
+                        linkedRating={pendingRating}
+                        onLinkedRatingChange={setPendingRating}
+                        userHasRated={activeWork.userRating !== null}
+                        userRatingValue={activeWork.userRating}
+                        withdrawingRating={ratingSubmittingId === activeWork.id}
+                        onReviewSubmitted={({ prose }) => {
+                          if (prose) onProseUpdated(prose);
+                        }}
+                      />
+                    </Suspense>
                   </div>
                 )}
               </div>
