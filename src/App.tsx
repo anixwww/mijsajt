@@ -1308,7 +1308,26 @@ export default function App() {
 
   useEffect(() => {
     if (isDoorVisible) {
-      void preloadGoogleAuthBundle().catch(() => {});
+      const idleWindow =
+        typeof window !== 'undefined'
+          ? (window as unknown as {
+              requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+              cancelIdleCallback?: (id: number) => void;
+            })
+          : null;
+      if (idleWindow?.requestIdleCallback) {
+        idleWindow.requestIdleCallback(
+          () => {
+            void preloadGoogleAuthBundle().catch(() => {});
+          },
+          { timeout: 2000 }
+        );
+      } else {
+        window.setTimeout(() => {
+          void preloadGoogleAuthBundle().catch(() => {});
+        }, 600);
+      }
+
       const hasRememberedGuest = Boolean(useAuthStore.getState().rememberedGuest);
       const shouldIncludeChat = hasRememberedGuest && useUiStore.getState().chatOpen;
       const runWarmup = () => {
@@ -1317,17 +1336,10 @@ export default function App() {
           includeChat: shouldIncludeChat,
         });
       };
-      const w =
-        typeof window !== 'undefined'
-          ? (window as unknown as {
-              requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-              cancelIdleCallback?: (id: number) => void;
-            })
-          : null;
-      if (w?.requestIdleCallback) {
-        const idleId = w.requestIdleCallback(runWarmup, { timeout: 1500 });
+      if (idleWindow?.requestIdleCallback) {
+        const idleId = idleWindow.requestIdleCallback(runWarmup, { timeout: 1500 });
         return () => {
-          w.cancelIdleCallback?.(idleId);
+          idleWindow.cancelIdleCallback?.(idleId);
         };
       }
       const timerId = window.setTimeout(runWarmup, 250);
