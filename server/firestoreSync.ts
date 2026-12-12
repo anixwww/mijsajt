@@ -552,6 +552,28 @@ async function resolveServerOnlyAuthToken(
   return null;
 }
 
+async function runWithServerOrOverrideAuth<T>(
+  override: string | undefined,
+  attempt: (auth: { token: string; isServerToken: boolean }) => Promise<{
+    ok: boolean;
+    status: number;
+    value: T;
+  }>
+): Promise<{ ok: boolean; status: number; value: T; usedFallback?: boolean } | null> {
+  const auth = await resolveServerOnlyAuthToken(override);
+  if (!auth) return null;
+  const first = await attempt(auth);
+  if (!first.ok && auth.isServerToken && (first.status === 401 || first.status === 403)) {
+    markServerFirestoreTokenForbidden();
+    const fallbackToken = typeof override === 'string' ? override.trim() : '';
+    if (fallbackToken && fallbackToken !== auth.token) {
+      const second = await attempt({ token: fallbackToken, isServerToken: false });
+      return { ok: second.ok, status: second.status, value: second.value, usedFallback: true };
+    }
+  }
+  return { ok: first.ok, status: first.status, value: first.value, usedFallback: false };
+}
+
 async function resolveFirestoreWriteToken(fallback?: string): Promise<string> {
   return (await getServerFirestoreAccessToken()) || fallback || '';
 }
@@ -2442,7 +2464,7 @@ export async function syncDatabaseToFirestoreDetailed(
       return { ok: false, failedGroups: [], error: 'Missing Firestore project URL' };
     }
 
-    const auth = await resolveServerOnlyAuthToken(idToken);
+    let auth = await resolveServerOnlyAuthToken(idToken);
     if (!auth) {
       cloudSyncState.lastSyncOk = false;
       cloudSyncState.lastSyncError = 'Missing Firestore auth token for sync';
@@ -2451,7 +2473,14 @@ export async function syncDatabaseToFirestoreDetailed(
 
     // Probe siteConfig/main before writing to verify remote state (anti-wipe & auto-recovery check)
     if (cloudSyncState.cloudConfigVerification === 'unknown' || cloudSyncState.cloudConfigVerification === 'error') {
-      const probe = await fetchFsGet('siteConfig/main', auth.token);
+      let probe = await fetchFsGet('siteConfig/main', auth.token);
+      if (auth.isServerToken && (probe.status === 401 || probe.status === 403)) {
+        markServerFirestoreTokenForbidden();
+        if (idToken && idToken.trim() && idToken.trim() !== auth.token) {
+          auth = { token: idToken.trim(), isServerToken: false };
+          probe = await fetchFsGet('siteConfig/main', auth.token);
+        }
+      }
       if (probe.status === 200) {
         cloudSyncState.cloudConfigExists = true;
         cloudSyncState.cloudConfigVerification = 'verified_exists';
@@ -2459,9 +2488,6 @@ export async function syncDatabaseToFirestoreDetailed(
         cloudSyncState.cloudConfigExists = false;
         cloudSyncState.cloudConfigVerification = 'verified_absent';
       } else {
-        if (auth.isServerToken && (probe.status === 401 || probe.status === 403)) {
-          markServerFirestoreTokenForbidden();
-        }
         cloudSyncState.cloudConfigVerification = 'error';
         cloudSyncState.lastSyncOk = false;
         cloudSyncState.lastSyncError = `Remote verification probe failed (HTTP ${probe.status})`;
@@ -3006,7 +3032,18 @@ export async function syncDatabaseToFirestoreDetailed(
       return { ok: true, failedGroups: [] };
     }
 
-    const commitRes = await commitWritesDetailed(writes, auth.token);
+    let commitRes = await commitWritesDetailed(writes, auth.token);
+    if (
+      !commitRes.ok &&
+      auth.isServerToken &&
+      (commitRes.status === 401 || commitRes.status === 403)
+    ) {
+      markServerFirestoreTokenForbidden();
+      if (idToken && idToken.trim() && idToken.trim() !== auth.token) {
+        auth = { token: idToken.trim(), isServerToken: false };
+        commitRes = await commitWritesDetailed(writes, auth.token);
+      }
+    }
     if (!commitRes.ok) {
       if ((commitRes.status === 400 || commitRes.status === 403) && nonEmptyGroups.length > 1) {
         const failedLabels: string[] = [];
@@ -3152,17 +3189,37 @@ export async function hydrateAdminSecretsFromFirestore(
   if (pendingAdminSecretsHydration) return pendingAdminSecretsHydration;
 
   pendingAdminSecretsHydration = (async () => {
-    const auth = await resolveServerOnlyAuthToken(tokenOverride);
+    let auth = await resolveServerOnlyAuthToken(tokenOverride);
     if (!auth) return false;
 
     let changed = false;
     try {
-      const [prodSecretsRes, prosePrivRes, telegramRes, monobankRes] = await Promise.all([
+      let [prodSecretsRes, prosePrivRes, telegramRes, monobankRes] = await Promise.all([
         fetchFsList('productSecrets', auth.token),
         fetchFsList('prosePrivate', auth.token),
         fetchFsGet('adminSecrets/telegram', auth.token),
         fetchFsGet('adminSecrets/monobank', auth.token),
       ]);
+      if (
+        auth.isServerToken &&
+        [prodSecretsRes.status, prosePrivRes.status, telegramRes.status, monobankRes.status].some(
+          (st) => st === 401 || st === 403
+        )
+      ) {
+        markServerFirestoreTokenForbidden();
+        const fallback = tokenOverride?.trim();
+        if (fallback && fallback !== auth.token) {
+          auth = { token: fallback, isServerToken: false };
+          [prodSecretsRes, prosePrivRes, telegramRes, monobankRes] = await Promise.all([
+            fetchFsList('productSecrets', auth.token),
+            fetchFsList('prosePrivate', auth.token),
+            fetchFsGet('adminSecrets/telegram', auth.token),
+            fetchFsGet('adminSecrets/monobank', auth.token),
+          ]);
+        } else {
+          return false;
+        }
+      }
 
       if (prodSecretsRes.ok && prodSecretsRes.docs.length > 0 && Array.isArray(db.products)) {
         const secretsById = new Map<string, Record<string, any>>();
@@ -3304,19 +3361,23 @@ export async function syncAdminTelegramTokenToFirestore(
   if (!isFirestorePersistenceActive()) return false;
   const urls = getBaseUrls();
   if (!urls) return false;
-  const auth = await resolveServerOnlyAuthToken(adminToken);
-  if (!auth) return false;
 
-  const res = await commitWritesDetailed(
-    [
-      buildUpdateWithServerUpdatedAt(`${urls.docRoot}/adminSecrets/telegram`, {
-        id: 'telegram',
-        telegramBotToken: String(botToken || '').trim().slice(0, 200),
-      }),
-    ],
-    auth.token
-  );
-  return res.ok;
+  const outcome = await runWithServerOrOverrideAuth(adminToken, async (auth) => {
+    const res = await commitWritesDetailed(
+      [
+        buildUpdateWithServerUpdatedAt(`${urls.docRoot}/adminSecrets/telegram`, {
+          id: 'telegram',
+          telegramBotToken: String(botToken || '').trim().slice(0, 200),
+        }),
+      ],
+      auth.token
+    );
+    if (!res.ok && !(auth.isServerToken && (res.status === 401 || res.status === 403)) && res.status !== 429 && !isFirestoreQuotaBlocked()) {
+      logFirestoreError('syncAdminTelegramTokenToFirestore', `Commit failed (${res.status}): ${res.errorText || ''}`);
+    }
+    return { ok: res.ok, status: res.status, value: res.ok };
+  });
+  return outcome?.value ?? false;
 }
 
 export async function syncAdminMonobankStateToFirestore(
@@ -3326,8 +3387,6 @@ export async function syncAdminMonobankStateToFirestore(
   if (!isFirestorePersistenceActive()) return false;
   const urls = getBaseUrls();
   if (!urls) return false;
-  const auth = await resolveServerOnlyAuthToken(adminToken);
-  if (!auth) return false;
 
   const cleanTxIds = Array.isArray(db.processedMonobankTxIds)
     ? Array.from(
@@ -3367,11 +3426,17 @@ export async function syncAdminMonobankStateToFirestore(
     ...(cleanTxIds.length > 0 ? { processedMonobankTxIds: cleanTxIds } : {}),
   };
 
-  const res = await commitWritesDetailed(
-    [buildUpdateWithServerUpdatedAt(`${urls.docRoot}/adminSecrets/monobank`, fieldsObj)],
-    auth.token
-  );
-  return res.ok;
+  const outcome = await runWithServerOrOverrideAuth(adminToken, async (auth) => {
+    const res = await commitWritesDetailed(
+      [buildUpdateWithServerUpdatedAt(`${urls.docRoot}/adminSecrets/monobank`, fieldsObj)],
+      auth.token
+    );
+    if (!res.ok && !(auth.isServerToken && (res.status === 401 || res.status === 403)) && res.status !== 429 && !isFirestoreQuotaBlocked()) {
+      logFirestoreError('syncAdminMonobankStateToFirestore', `Commit failed (${res.status}): ${res.errorText || ''}`);
+    }
+    return { ok: res.ok, status: res.status, value: res.ok };
+  });
+  return outcome?.value ?? false;
 }
 
 export async function hydrateSingleAuthorizedProse(
@@ -4548,14 +4613,8 @@ export async function syncDonationToFirestore(
     if (!isFirestorePersistenceActive()) return true;
     const urls = getBaseUrls();
     if (!urls) return false;
-    const auth = await resolveServerOnlyAuthToken(adminToken);
-    if (!auth) return false;
-
     const donId = sanitizeId(donation.id);
     if (!donId) return false;
-    const existing = await fetchFsGet(`donations/${donId}`, auth.token);
-    if (existing.status !== 200 && existing.status !== 404) return false;
-    const existingCreatedAt = existing.doc?.fields?.createdAt;
     const photoUrl = sanitizeMediaUrl(donation.photoUrl, 500);
     const guestUid = sanitizeId(donation.guestUid);
     const monobankTxId =
@@ -4575,48 +4634,66 @@ export async function syncDonationToFirestore(
       donatedAt: String(donation.donatedAt || new Date().toISOString()).slice(0, 64),
     };
 
-    if (existingCreatedAt) {
+    const outcome = await runWithServerOrOverrideAuth(adminToken, async (auth) => {
+      const existing = await fetchFsGet(`donations/${donId}`, auth.token);
+      if (existing.status !== 200 && existing.status !== 404) {
+        if (!(auth.isServerToken && (existing.status === 401 || existing.status === 403)) && existing.status !== 429 && !isFirestoreQuotaBlocked()) {
+          logFirestoreError('syncDonationToFirestore', `GET status ${existing.status} for ${donId}`);
+        }
+        return { ok: false, status: existing.status, value: false };
+      }
+      const existingCreatedAt = existing.doc?.fields?.createdAt;
+
+      if (existingCreatedAt) {
+        const res = await commitWritesDetailed(
+          [
+            {
+              update: {
+                name: `${urls.docRoot}/donations/${donId}`,
+                fields: { ...toFsFields(fieldsObj), createdAt: existingCreatedAt },
+              },
+              updateMask: {
+                fieldPaths: [
+                  'guestUid',
+                  'displayName',
+                  'photoUrl',
+                  'amountUah',
+                  'note',
+                  'monobankTxId',
+                  'isAnonymous',
+                  'donatedAt',
+                ],
+              },
+            },
+          ],
+          auth.token
+        );
+        if (res.ok) invalidateCollectionDiffCache('donations');
+        else if (!(auth.isServerToken && (res.status === 401 || res.status === 403)) && res.status !== 429 && !isFirestoreQuotaBlocked()) {
+          logFirestoreError('syncDonationToFirestore', `Commit update failed (${res.status}) for ${donId}: ${res.errorText || ''}`);
+        }
+        return { ok: res.ok, status: res.status, value: res.ok };
+      }
+
       const res = await commitWritesDetailed(
         [
           {
             update: {
               name: `${urls.docRoot}/donations/${donId}`,
-              fields: { ...toFsFields(fieldsObj), createdAt: existingCreatedAt },
+              fields: toFsFields(fieldsObj),
             },
-            updateMask: {
-              fieldPaths: [
-                'guestUid',
-                'displayName',
-                'photoUrl',
-                'amountUah',
-                'note',
-                'monobankTxId',
-                'isAnonymous',
-                'donatedAt',
-              ],
-            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
           },
         ],
         auth.token
       );
       if (res.ok) invalidateCollectionDiffCache('donations');
-      return res.ok;
-    }
-
-    const res = await commitWritesDetailed(
-      [
-        {
-          update: {
-            name: `${urls.docRoot}/donations/${donId}`,
-            fields: toFsFields(fieldsObj),
-          },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-      ],
-      auth.token
-    );
-    if (res.ok) invalidateCollectionDiffCache('donations');
-    return res.ok;
+      else if (!(auth.isServerToken && (res.status === 401 || res.status === 403)) && res.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('syncDonationToFirestore', `Commit create failed (${res.status}) for ${donId}: ${res.errorText || ''}`);
+      }
+      return { ok: res.ok, status: res.status, value: res.ok };
+    });
+    return outcome?.value ?? false;
   });
 }
 
@@ -4625,13 +4702,14 @@ export async function deleteDonationInFirestore(donationId: string, adminToken?:
     if (!isFirestorePersistenceActive()) return true;
     const urls = getBaseUrls();
     if (!urls) return false;
-    const auth = await resolveServerOnlyAuthToken(adminToken);
-    if (!auth) return false;
     const donId = sanitizeId(donationId);
     if (!donId) return false;
-    const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/donations/${donId}` }], auth.token);
-    if (res.ok) invalidateCollectionDiffCache('donations');
-    return res.ok;
+    const outcome = await runWithServerOrOverrideAuth(adminToken, async (auth) => {
+      const res = await commitWritesDetailed([{ delete: `${urls.docRoot}/donations/${donId}` }], auth.token);
+      if (res.ok) invalidateCollectionDiffCache('donations');
+      return { ok: res.ok, status: res.status, value: res.ok };
+    });
+    return outcome?.value ?? false;
   });
 }
 
@@ -4699,13 +4777,9 @@ export async function syncOrderToFirestore(
   if (!isFirestorePersistenceActive()) return true;
   const urls = getBaseUrls();
   if (!urls) return false;
-  const auth = await resolveServerOnlyAuthToken(adminToken);
-  if (!auth) return false;
 
   const orderId = sanitizeId(orderRecord.orderCode);
   if (!orderId) return false;
-  const existing = await fetchFsGet(`orders/${orderId}`, auth.token);
-  const existingCreatedAt = existing.doc?.fields?.createdAt;
 
   const guestUid = sanitizeId(targetUid || orderRecord.guestUid);
   const validItems = (Array.isArray(orderRecord.items) ? orderRecord.items : [])
@@ -4770,19 +4844,34 @@ export async function syncOrderToFirestore(
     items: validItems,
   };
 
-  const res = await commitWritesDetailed(
-    [
-      buildUpdateWithServerUpdatedAt(
-        `${urls.docRoot}/orders/${orderId}`,
-        fieldsObj,
-        existingCreatedAt
-          ? { timestampCreatedAtField: existingCreatedAt }
-          : { transformCreatedAt: true }
-      ),
-    ],
-    auth.token
-  );
-  return res.ok;
+  const outcome = await runWithServerOrOverrideAuth(adminToken, async (auth) => {
+    const existing = await fetchFsGet(`orders/${orderId}`, auth.token);
+    if (existing.status !== 200 && existing.status !== 404) {
+      if (!(auth.isServerToken && (existing.status === 401 || existing.status === 403)) && existing.status !== 429 && !isFirestoreQuotaBlocked()) {
+        logFirestoreError('syncOrderToFirestore', `GET status ${existing.status} for ${orderId}`);
+      }
+      return { ok: false, status: existing.status, value: false };
+    }
+    const existingCreatedAt = existing.doc?.fields?.createdAt;
+
+    const res = await commitWritesDetailed(
+      [
+        buildUpdateWithServerUpdatedAt(
+          `${urls.docRoot}/orders/${orderId}`,
+          fieldsObj,
+          existingCreatedAt
+            ? { timestampCreatedAtField: existingCreatedAt }
+            : { transformCreatedAt: true }
+        ),
+      ],
+      auth.token
+    );
+    if (!res.ok && !(auth.isServerToken && (res.status === 401 || res.status === 403)) && res.status !== 429 && !isFirestoreQuotaBlocked()) {
+      logFirestoreError('syncOrderToFirestore', `Commit failed (${res.status}) for ${orderId}: ${res.errorText || ''}`);
+    }
+    return { ok: res.ok, status: res.status, value: res.ok };
+  });
+  return outcome?.value ?? false;
 }
 
 export function hydrateAdminOrdersFromFirestore(
@@ -4797,13 +4886,14 @@ async function hydrateAdminOrdersFromFirestoreImpl(
   adminToken?: string
 ): Promise<boolean> {
   if (!isFirestorePersistenceActive()) return false;
-  const auth = await resolveServerOnlyAuthToken(adminToken);
-  if (!auth) return false;
-  const res = await fetchFsList('orders', auth.token);
-  if (!res.ok) return false;
+  const outcome = await runWithServerOrOverrideAuth(adminToken, async (auth) => {
+    const res = await fetchFsList('orders', auth.token);
+    return { ok: res.ok, status: res.status, value: res };
+  });
+  if (!outcome || !outcome.ok) return false;
   cloudSyncState.hydratedSlices.add('orders');
   cloudSyncState.ordersHydrationRevision += 1;
-  return mergeHydratedOrders(db, res.docs);
+  return mergeHydratedOrders(db, outcome.value.docs);
 }
 
 export async function hydrateGuestOrdersFromFirestore(
@@ -4910,9 +5000,11 @@ export async function syncPendingDonationsAndOrdersToFirestore(
     flushedSlices: [],
   };
   if (!isFirestorePersistenceActive() || isFirestoreQuotaBlocked()) return emptyResult;
-  const auth = await resolveServerOnlyAuthToken(adminToken);
+  const callerOverride = adminToken?.trim() || undefined;
+  const auth = await resolveServerOnlyAuthToken(callerOverride);
   if (!auth) return emptyResult;
-  adminToken = auth.token;
+  const effectiveToken = callerOverride || auth.token;
+  adminToken = effectiveToken;
 
   const pending = db.pendingFirestoreSync && typeof db.pendingFirestoreSync === 'object'
     ? db.pendingFirestoreSync

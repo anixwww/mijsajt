@@ -9,6 +9,7 @@ import test from 'node:test';
 import express, { type Request } from 'express';
 import {
   checkRateLimit,
+  enqueuePendingFirestoreSync,
   ensureDatabase,
   getClientIpHash,
   saveDatabase,
@@ -20,6 +21,9 @@ import {
   cloudSyncState,
   resetFirestoreSyncStateForTest,
   setFirestoreSyncFetchForTest,
+  syncAdminMonobankStateToFirestore,
+  syncDonationToFirestore,
+  syncPendingDonationsAndOrdersToFirestore,
 } from './firestoreSync.ts';
 import {
   finalizePendingStoreOrder,
@@ -3449,4 +3453,100 @@ test('reconcileMonobankJarIfConfigured hydrates Firestore watermark and processe
     else process.env.FIRESTORE_ACCESS_TOKEN = prevFsToken;
   }
 });
+
+test('syncAdminMonobankStateToFirestore and syncDonationToFirestore fall back to adminToken when server token gets 403', async () => {
+  const prevEnable = process.env.ENABLE_FIRESTORE_IN_TESTS;
+  const prevFsToken = process.env.FIRESTORE_ACCESS_TOKEN;
+  process.env.ENABLE_FIRESTORE_IN_TESTS = '1';
+  process.env.FIRESTORE_ACCESS_TOKEN = 'forbidden-sa-token';
+  resetFirestoreSyncStateForTest();
+
+  const db = ensureDatabase();
+  const savedSnapshot = JSON.stringify(db);
+  const authHeadersSeen: Array<{ url: string; auth: string }> = [];
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = init?.headers as Record<string, string> | undefined;
+    const auth = headers?.Authorization || headers?.authorization || '';
+    authHeadersSeen.push({ url, auth });
+
+    if (auth === 'Bearer forbidden-sa-token') {
+      return new Response(
+        JSON.stringify({ error: { code: 403, message: 'Missing or insufficient permissions.' } }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/donations/')) {
+      return new Response(JSON.stringify({ error: { code: 404, message: 'Not found' } }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url.includes(':commit')) {
+      return new Response(JSON.stringify({ writeResults: [{}] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  setFirestoreSyncFetchForTest(mockFetch);
+
+  try {
+    db.monobankJarWatermark = {
+      jarId: 'jarFallbackTest1',
+      lastAmountKopecks: 12000,
+      reconciledAt: '2026-04-10T10:00:00.000Z',
+      updatedAt: '2026-04-10T10:00:00.000Z',
+    };
+    db.processedMonobankTxIds = ['tx_fallback_1'];
+
+    const monobankOk = await syncAdminMonobankStateToFirestore(db, 'admin-id-token');
+    assert.strictEqual(monobankOk, true);
+
+    const testDonation = {
+      id: 'don_fallback_1',
+      displayName: 'Тестовий Добродій',
+      amountUah: 120,
+      note: 'Донат у банку Монобанку',
+      donatedAt: '2026-04-10T10:00:00.000Z',
+      monobankTxId: 'tx_fallback_1',
+    };
+    const donationOk = await syncDonationToFirestore(testDonation, 'admin-id-token');
+    assert.strictEqual(donationOk, true);
+
+    db.donations = [testDonation, ...db.donations.filter((d) => d.id !== testDonation.id)];
+    enqueuePendingFirestoreSync(db, { donationIds: [testDonation.id], monobankDirty: true });
+    const flushRes = await syncPendingDonationsAndOrdersToFirestore(db, 'admin-id-token');
+    assert.strictEqual(flushRes.flushedMonobank, true);
+    assert.ok(flushRes.flushedDonationIds.includes(testDonation.id));
+
+    assert.ok(
+      authHeadersSeen.filter((h) => h.auth === 'Bearer forbidden-sa-token').length === 1,
+      'forbidden server token should only be attempted once before falling back'
+    );
+    assert.ok(
+      authHeadersSeen.some((h) => h.auth === 'Bearer admin-id-token' && h.url.includes(':commit')),
+      'admin override token should perform the Firestore commits'
+    );
+  } finally {
+    setFirestoreSyncFetchForTest(null);
+    Object.assign(db, JSON.parse(savedSnapshot));
+    saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'community'], ordersDirty: true });
+    resetFirestoreSyncStateForTest();
+    if (prevEnable === undefined) delete process.env.ENABLE_FIRESTORE_IN_TESTS;
+    else process.env.ENABLE_FIRESTORE_IN_TESTS = prevEnable;
+    if (prevFsToken === undefined) delete process.env.FIRESTORE_ACCESS_TOKEN;
+    else process.env.FIRESTORE_ACCESS_TOKEN = prevFsToken;
+  }
+});
+
 

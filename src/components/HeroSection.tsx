@@ -408,6 +408,7 @@ export const HeroSection = memo(function HeroSection({
             <TopUtilityDropdown
               guestUser={guestUser}
               getGuestToken={getGuestToken}
+              getAdminToken={getAdminToken}
               onUserUpdated={onUserUpdated}
               onCatalogUpdated={onCatalogUpdated}
               siteFeedbackItems={siteFeedbackItems}

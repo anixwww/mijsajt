@@ -451,7 +451,9 @@ export const ReviewsBlock = memo(function ReviewsBlock({
     const el = commentTextareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+    const nextHeight = Math.min(el.scrollHeight, 144);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 144 ? 'auto' : 'hidden';
   }, [comment]);
 
   useEffect(() => {
@@ -904,12 +906,12 @@ export const ReviewsBlock = memo(function ReviewsBlock({
               style={isTransparent && textColor ? { color: textColor } : undefined}
               className={
                 isTransparent
-                  ? `min-w-0 flex-1 bg-transparent px-0 py-1.5 text-sm leading-snug focus:outline-none resize-none max-h-36 overflow-y-auto ${
+                  ? `min-w-0 flex-1 bg-transparent border-0 shadow-none appearance-none px-0 py-1.5 text-sm leading-snug outline-none focus:outline-none focus-visible:outline-none resize-none max-h-36 overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
                       textColor
                         ? 'placeholder:text-current/55'
                         : 'text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80]'
                     }`
-                  : 'min-w-0 flex-1 bg-transparent px-0.5 py-1.5 text-sm leading-snug text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80] focus:outline-none resize-none max-h-36 overflow-y-auto'
+                  : 'min-w-0 flex-1 bg-transparent border-0 shadow-none appearance-none px-0.5 py-1.5 text-sm leading-snug text-ink dark:text-cream placeholder:text-ink-subtle dark:placeholder:text-[#8E8A80] outline-none focus:outline-none focus-visible:outline-none resize-none max-h-36 overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
               }
             />
             <button
@@ -918,7 +920,7 @@ export const ReviewsBlock = memo(function ReviewsBlock({
               aria-label={submitLabel}
               title={submitLabel}
               style={isTransparent && textColor ? { color: textColor } : undefined}
-              className={`inline-flex items-center justify-center gap-1 h-10 px-2 sm:px-2.5 bg-transparent border-0 hover:opacity-80 active:scale-[0.95] transition-all shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none text-xs font-medium tabular-nums whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1 h-10 px-2 sm:px-2.5 bg-transparent border-0 shadow-none ring-0 outline-none focus:outline-none focus-visible:outline-none hover:opacity-80 active:scale-[0.95] transition-all shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none text-xs font-medium tabular-nums whitespace-nowrap ${
                 isTransparent && textColor ? '' : 'text-ink dark:text-paper'
               }`}
             >

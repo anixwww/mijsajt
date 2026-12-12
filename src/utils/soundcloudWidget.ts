@@ -168,7 +168,7 @@ const ALLOWED_EMBED_HOSTS = new Set([
   'm.soundcloud.com',
 ]);
 
-export function getSoundCloudPlayerSrc(embedTargetUrl: string, autoPlay = false): string | null {
+export function unwrapSoundCloudTrackUrl(embedTargetUrl: string): string | null {
   try {
     let parsed = new URL(embedTargetUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
@@ -190,24 +190,31 @@ export function getSoundCloudPlayerSrc(embedTargetUrl: string, autoPlay = false)
       parsed.hostname = 'soundcloud.com';
     }
 
-    const params = new URLSearchParams({
-      url: parsed.toString(),
-      auto_play: autoPlay ? 'true' : 'false',
-      hide_related: 'true',
-      show_comments: 'false',
-      show_user: 'true',
-      show_reposts: 'false',
-      show_teaser: 'false',
-      show_artwork: 'true',
-      visual: 'false',
-      buying: 'false',
-      sharing: 'false',
-      download: 'false',
-    });
-    return `https://w.soundcloud.com/player/?${params.toString()}`;
+    return parsed.toString();
   } catch {
     return null;
   }
+}
+
+export function getSoundCloudPlayerSrc(embedTargetUrl: string, autoPlay = false): string | null {
+  const cleanUrl = unwrapSoundCloudTrackUrl(embedTargetUrl);
+  if (!cleanUrl) return null;
+
+  const params = new URLSearchParams({
+    url: cleanUrl,
+    auto_play: autoPlay ? 'true' : 'false',
+    hide_related: 'true',
+    show_comments: 'false',
+    show_user: 'true',
+    show_reposts: 'false',
+    show_teaser: 'false',
+    show_artwork: 'true',
+    visual: 'false',
+    buying: 'false',
+    sharing: 'false',
+    download: 'false',
+  });
+  return `https://w.soundcloud.com/player/?${params.toString()}`;
 }
 
 export function formatDurationMs(ms: number): string {

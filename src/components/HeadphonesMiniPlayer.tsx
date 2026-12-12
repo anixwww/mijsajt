@@ -52,11 +52,16 @@ export const HeadphonesMiniPlayer = memo(function HeadphonesMiniPlayer({
   const effectivePlaylist =
     songPlaylist.length > 0 ? songPlaylist : activeSong ? [activeSong] : [];
   const activeSongIdx = activeSong
-    ? effectivePlaylist.findIndex(
-        (item) =>
-          item.id === activeSong.id ||
-          (Boolean(activeSong.soundcloudUrl) && item.soundcloudUrl === activeSong.soundcloudUrl)
-      )
+    ? (() => {
+        const byRef = effectivePlaylist.indexOf(activeSong);
+        if (byRef >= 0) return byRef;
+        const byId = effectivePlaylist.findIndex((item) => item.id === activeSong.id);
+        if (byId >= 0) return byId;
+        if (activeSong.soundcloudUrl) {
+          return effectivePlaylist.findIndex((item) => item.soundcloudUrl === activeSong.soundcloudUrl);
+        }
+        return -1;
+      })()
     : -1;
   const canStepSong = effectivePlaylist.length > 1 && activeSongIdx >= 0;
   const stretchFullWidth = Boolean(activeSong && (fullWidth || wideOnMobile));

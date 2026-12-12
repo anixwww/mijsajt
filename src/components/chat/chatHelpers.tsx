@@ -229,6 +229,56 @@ export function SystemNewsIcon({
   return <Sparkles className={className} />;
 }
 
+export function getSystemNewsIconColorClass(
+  kind?: ChatSystemNewsKind,
+  surface: 'auto' | 'dark' = 'auto'
+): string {
+  if (kind === 'literary_news') {
+    return surface === 'dark' ? 'text-red-400' : 'text-red-600 dark:text-red-400';
+  }
+  if (kind === 'donation') {
+    return surface === 'dark' ? 'text-white' : 'text-ink dark:text-white';
+  }
+  if (kind === 'user_like') {
+    return surface === 'dark'
+      ? 'fill-rose-400 text-rose-400'
+      : 'fill-rose-600 text-rose-600 dark:fill-rose-400 dark:text-rose-400';
+  }
+  if (kind === 'user_rating') {
+    return 'fill-[#FACC15] text-[#EAB308]';
+  }
+  return surface === 'dark' ? 'text-parchment/80' : 'text-ink-muted dark:text-parchment/80';
+}
+
+export function getSystemNewsTextColorClass(
+  kind?: ChatSystemNewsKind,
+  interactive = false
+): string {
+  if (kind === 'literary_news') {
+    return interactive
+      ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
+      : 'text-red-600 dark:text-red-400';
+  }
+  if (kind === 'donation') {
+    return interactive
+      ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
+      : 'font-medium text-ink dark:text-white';
+  }
+  if (kind === 'user_like') {
+    return interactive
+      ? 'text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 decoration-rose-500/40'
+      : 'text-rose-600 dark:text-rose-400';
+  }
+  if (kind === 'user_rating') {
+    return interactive
+      ? 'text-amber-700 dark:text-[#FACC15] hover:text-amber-800 dark:hover:text-[#FDE047] decoration-amber-600/40 dark:decoration-[#FACC15]/40'
+      : 'text-amber-700 dark:text-[#FACC15]';
+  }
+  return interactive
+    ? 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
+    : 'text-ink-muted dark:text-parchment/75';
+}
+
 export function AttachmentBadgeIcon({ type }: { type: string }) {
   switch (type) {
     case 'poem':

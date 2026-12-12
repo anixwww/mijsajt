@@ -2867,6 +2867,8 @@ function processPersonalStatementItemsLocked(
       communityUpdated = true;
       processedSet.add(txId);
       processedChanged = true;
+      enqueuePaymentSyncIfNeeded(db, { donationIds: [recentUnlinkedDonation.id] });
+      pendingCloudWrites.push(persistAndSyncDonationRecord(db, recentUnlinkedDonation));
       continue;
     }
 

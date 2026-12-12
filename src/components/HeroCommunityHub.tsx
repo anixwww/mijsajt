@@ -58,6 +58,8 @@ import { fetchJsonWithRetry } from '../utils/safeFetchJson.ts';
 import {
   ChatAvatar,
   formatMessageTime,
+  getSystemNewsIconColorClass,
+  getSystemNewsTextColorClass,
   renderHighlightedText,
   SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
@@ -1240,7 +1242,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
               height: `${marqueeIconSize}px`,
               ...(iconColor ? { color: iconColor } : {}),
             }}
-            className={`${iconColor ? '' : 'text-amber-600 dark:text-amber-300'} shrink-0`}
+            className={`${iconColor ? '' : 'text-ink dark:text-white'} shrink-0`}
             aria-hidden="true"
           />
         )}
@@ -1251,7 +1253,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
               height: `${marqueeIconSize}px`,
               ...(iconColor ? { color: iconColor } : {}),
             }}
-            className={`${iconColor ? '' : 'text-amber-500 dark:text-amber-300'} shrink-0`}
+            className={`${iconColor ? '' : 'text-ink dark:text-white'} shrink-0`}
             aria-hidden="true"
           />
         )}
@@ -1302,7 +1304,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                     headerColor
                       ? ''
                       : item.icon === 'donation' || item.icon === 'activity'
-                        ? 'text-amber-700 dark:text-amber-300'
+                        ? 'text-ink dark:text-white'
                         : 'text-ink-muted dark:text-zinc-400'
                   }`
                 : 'font-medium text-ink-muted dark:text-zinc-400'
@@ -1525,13 +1527,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           {isSystemMsg ? (
                             <SystemNewsIcon
                               kind={pinnedSystemKind}
-                              className={`w-3.5 h-3.5 ${
-                                pinnedSystemKind === 'literary_news'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : pinnedSystemKind === 'donation'
-                                    ? 'text-ink dark:text-white'
-                                    : 'text-ink-muted dark:text-parchment/80'
-                              }`}
+                              className={`w-3.5 h-3.5 ${getSystemNewsIconColorClass(pinnedSystemKind)}`}
                             />
                           ) : (
                             <ChatAvatar
@@ -1646,7 +1642,9 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                     className={`self-center w-5 h-5 rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                                       isPinnedSongPlaying
                                         ? 'bg-emerald-500/20 text-emerald-500 dark:text-emerald-400 hover:bg-emerald-500/30'
-                                        : 'bg-ink/[0.07] dark:bg-white/10 text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-white hover:bg-ink/[0.12] dark:hover:bg-white/20'
+                                        : pinnedSystemKind === 'user_like'
+                                          ? 'bg-rose-500/12 dark:bg-rose-400/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 dark:hover:bg-rose-400/25'
+                                          : 'bg-ink/[0.07] dark:bg-white/10 text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-white hover:bg-ink/[0.12] dark:hover:bg-white/20'
                                     }`}
                                   >
                                     {isPinnedSongPlaying ? (
@@ -1662,13 +1660,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                       handleAttachmentClick(pinnedAttachment);
                                     }}
                                     title="Перейти до пісні"
-                                    className={`flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${
-                                      pinnedSystemKind === 'literary_news'
-                                        ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
-                                        : pinnedSystemKind === 'donation'
-                                          ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
-                                          : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
-                                    } hover:underline underline-offset-2`}
+                                    className={`flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${getSystemNewsTextColorClass(
+                                      pinnedSystemKind,
+                                      true
+                                    )} hover:underline underline-offset-2`}
                                   >
                                     {renderHighlightedText(
                                       pinnedMsg.text,
@@ -1693,13 +1688,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                       onOpenLeaderboard();
                                     }
                                   }}
-                                  className={`block w-full flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${
-                                    pinnedSystemKind === 'literary_news'
-                                      ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
-                                      : pinnedSystemKind === 'donation'
-                                        ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
-                                        : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
-                                  } hover:underline underline-offset-2`}
+                                  className={`block w-full flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${getSystemNewsTextColorClass(
+                                    pinnedSystemKind,
+                                    true
+                                  )} hover:underline underline-offset-2`}
                                 >
                                   {renderHighlightedText(pinnedMsg.text, '', guestUser.displayName)}
                                 </button>
@@ -1708,13 +1700,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           } else {
                             bodyNode = (
                               <p
-                                className={`flex-1 min-w-0 text-[13px] sm:text-sm leading-snug ${
-                                  pinnedSystemKind === 'literary_news'
-                                    ? 'text-red-600 dark:text-red-400'
-                                    : pinnedSystemKind === 'donation'
-                                      ? 'font-medium text-ink dark:text-white'
-                                      : 'text-ink-muted dark:text-parchment/75'
-                                } break-words whitespace-pre-wrap`}
+                                className={`flex-1 min-w-0 text-[13px] sm:text-sm leading-snug ${getSystemNewsTextColorClass(
+                                  pinnedSystemKind,
+                                  false
+                                )} break-words whitespace-pre-wrap`}
                               >
                                 {renderHighlightedText(pinnedMsg.text, '', guestUser.displayName)}
                               </p>
@@ -1865,13 +1854,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           {isSystemMsg ? (
                             <SystemNewsIcon
                               kind={msgSystemKind}
-                              className={`w-3.5 h-3.5 ${
-                                msgSystemKind === 'literary_news'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : msgSystemKind === 'donation'
-                                    ? 'text-ink dark:text-white'
-                                    : 'text-ink-muted dark:text-parchment/80'
-                              }`}
+                              className={`w-3.5 h-3.5 ${getSystemNewsIconColorClass(msgSystemKind)}`}
                             />
                           ) : (
                             <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
@@ -1968,7 +1951,9 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                     className={`self-center w-5 h-5 rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                                       isMsgSongPlaying
                                         ? 'bg-emerald-500/20 text-emerald-500 dark:text-emerald-400 hover:bg-emerald-500/30'
-                                        : 'bg-ink/[0.07] dark:bg-white/10 text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-white hover:bg-ink/[0.12] dark:hover:bg-white/20'
+                                        : msgSystemKind === 'user_like'
+                                          ? 'bg-rose-500/12 dark:bg-rose-400/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 dark:hover:bg-rose-400/25'
+                                          : 'bg-ink/[0.07] dark:bg-white/10 text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-white hover:bg-ink/[0.12] dark:hover:bg-white/20'
                                     }`}
                                   >
                                     {isMsgSongPlaying ? (
@@ -1982,13 +1967,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                     onClick={() => handleAttachmentClick(effectiveAttachment)}
                                     data-chat-news-content="true"
                                     title="Перейти до пісні"
-                                    className={`flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${
-                                      msgSystemKind === 'literary_news'
-                                        ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
-                                        : msgSystemKind === 'donation'
-                                          ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
-                                          : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
-                                    } hover:underline underline-offset-2`}
+                                    className={`flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${getSystemNewsTextColorClass(
+                                      msgSystemKind,
+                                      true
+                                    )} hover:underline underline-offset-2`}
                                   >
                                     {renderHighlightedText(msg.text, '', guestUser.displayName)}
                                   </button>
@@ -2009,13 +1991,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                                     }
                                   }}
                                   data-chat-news-content="true"
-                                  className={`block w-full flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${
-                                    msgSystemKind === 'literary_news'
-                                      ? 'text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 decoration-red-500/40'
-                                      : msgSystemKind === 'donation'
-                                        ? 'font-medium text-ink dark:text-white hover:text-pine-night dark:hover:text-white decoration-ink/35 dark:decoration-white/45'
-                                        : 'text-ink-muted dark:text-parchment/75 hover:text-ink dark:hover:text-paper decoration-ink/30 dark:decoration-white/35'
-                                  } hover:underline underline-offset-2`}
+                                  className={`block w-full flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-snug break-words whitespace-pre-wrap transition-colors cursor-pointer ${getSystemNewsTextColorClass(
+                                    msgSystemKind,
+                                    true
+                                  )} hover:underline underline-offset-2`}
                                 >
                                   {renderHighlightedText(msg.text, '', guestUser.displayName)}
                                 </button>
@@ -2024,13 +2003,10 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                           } else {
                             bodyNode = (
                               <p
-                                className={`flex-1 min-w-0 text-[13px] sm:text-sm leading-snug ${
-                                  msgSystemKind === 'literary_news'
-                                    ? 'text-red-600 dark:text-red-400'
-                                    : msgSystemKind === 'donation'
-                                      ? 'font-medium text-ink dark:text-white'
-                                      : 'text-ink-muted dark:text-parchment/75'
-                                } break-words whitespace-pre-wrap`}
+                                className={`flex-1 min-w-0 text-[13px] sm:text-sm leading-snug ${getSystemNewsTextColorClass(
+                                  msgSystemKind,
+                                  false
+                                )} break-words whitespace-pre-wrap`}
                               >
                                 {renderHighlightedText(msg.text, '', guestUser.displayName)}
                               </p>

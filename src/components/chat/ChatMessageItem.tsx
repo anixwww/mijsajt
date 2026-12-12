@@ -43,6 +43,7 @@ import {
   formatDateDivider,
   formatMessageTime,
   getDateKey,
+  getSystemNewsIconColorClass,
   renderHighlightedText,
   SystemNewsIcon,
 } from './chatHelpers.tsx';
@@ -408,7 +409,10 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-night-elevated ${avatarRingClass}`}
         >
           {isSystemMsg ? (
-            <SystemNewsIcon kind={resolveSystemNewsKind(msg)} className="w-4 h-4 text-parchment/80" />
+            <SystemNewsIcon
+              kind={resolveSystemNewsKind(msg)}
+              className={`w-4 h-4 ${getSystemNewsIconColorClass(resolveSystemNewsKind(msg), 'dark')}`}
+            />
           ) : (
             <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
           )}

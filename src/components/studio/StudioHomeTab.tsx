@@ -1144,7 +1144,7 @@ export function StudioHomeTab({
                                   color:
                                     marqueeDraft.activityIconColor ||
                                     marqueeDraft.activityHeaderColor ||
-                                    '#fcd34d',
+                                    '#ffffff',
                                 }}
                                 aria-hidden="true"
                               />
@@ -1152,7 +1152,7 @@ export function StudioHomeTab({
                             <span
                               style={{
                                 fontSize: `${previewMetaSize}px`,
-                                color: marqueeDraft.activityHeaderColor || '#fcd34d',
+                                color: marqueeDraft.activityHeaderColor || '#ffffff',
                               }}
                               className="font-bold uppercase tracking-[0.11em]"
                             >
@@ -1200,7 +1200,7 @@ export function StudioHomeTab({
                                   color:
                                     marqueeDraft.donationsIconColor ||
                                     marqueeDraft.donationsHeaderColor ||
-                                    '#fcd34d',
+                                    '#ffffff',
                                 }}
                                 aria-hidden="true"
                               />
@@ -1208,7 +1208,7 @@ export function StudioHomeTab({
                             <span
                               style={{
                                 fontSize: `${previewMetaSize}px`,
-                                color: marqueeDraft.donationsHeaderColor || '#fcd34d',
+                                color: marqueeDraft.donationsHeaderColor || '#ffffff',
                               }}
                               className="font-bold uppercase tracking-[0.11em]"
                             >

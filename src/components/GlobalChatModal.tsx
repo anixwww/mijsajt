@@ -52,6 +52,7 @@ import {
 import {
   ChatAvatar,
   formatMessageTime,
+  getSystemNewsIconColorClass,
   renderHighlightedText,
   SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
@@ -1050,7 +1051,9 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     const el = inputRef.current;
     if (!el || !isOpen) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+    const nextHeight = Math.min(el.scrollHeight, 128);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 128 ? 'auto' : 'hidden';
   }, [draft, isOpen]);
 
   // Fallback HTTP poll ONLY when BOTH WebSocket and Firestore real-time listener are disconnected
@@ -2482,7 +2485,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                   ) : (
                     <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-night-elevated">
                       {isSystemMsg ? (
-                        <SystemNewsIcon kind={resolveSystemNewsKind(pinnedMsg)} className="w-4 h-4 text-parchment/80" />
+                        <SystemNewsIcon
+                          kind={resolveSystemNewsKind(pinnedMsg)}
+                          className={`w-4 h-4 ${getSystemNewsIconColorClass(resolveSystemNewsKind(pinnedMsg), 'dark')}`}
+                        />
                       ) : (
                         <ChatAvatar
                           photoUrl={pinnedMsg.authorPhotoUrl}
@@ -2931,7 +2937,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                         : 'Повідомлення...'
                     }
                     rows={1}
-                    className="flex-1 min-w-0 max-h-32 px-2 py-2.5 text-sm text-paper placeholder:text-ink-subtle bg-transparent focus:outline-none resize-none leading-snug"
+                    className="flex-1 min-w-0 max-h-32 px-2 py-2.5 text-sm text-paper placeholder:text-ink-subtle bg-transparent border-0 shadow-none appearance-none outline-none focus:outline-none focus-visible:outline-none resize-none overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden leading-snug"
                   />
                   <button
                     type="submit"
@@ -2940,7 +2946,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                       (slowModeCooldownSec > 0 && !isAdmin)
                     }
                     aria-label="Відправити повідомлення"
-                    className="inline-flex items-center justify-center gap-1 h-10 px-2 sm:px-2.5 bg-transparent border-0 text-ink dark:text-paper hover:opacity-80 active:scale-[0.95] transition-all shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none text-xs font-medium tabular-nums whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1 h-10 px-2 sm:px-2.5 bg-transparent border-0 shadow-none ring-0 outline-none focus:outline-none focus-visible:outline-none text-ink dark:text-paper hover:opacity-80 active:scale-[0.95] transition-all shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none text-xs font-medium tabular-nums whitespace-nowrap"
                   >
                     {slowModeCooldownSec > 0 && !isAdmin ? (
                       <span>{slowModeCooldownSec} с</span>

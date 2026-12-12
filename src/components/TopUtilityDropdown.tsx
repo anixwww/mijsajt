@@ -34,6 +34,7 @@ import { getMessagingInstance } from '../firebase.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { useAuthStore, writeRememberedGuestHint } from '../store/useAuthStore.ts';
 import { retainPwaUpdater, usePwaUpdateStore } from '../store/usePwaUpdateStore.ts';
+import { useCatalogStore } from '../store/useCatalogStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import type { FeedbackRecord, GuestUser, UserTopBadges } from '../types.ts';
 import { SITE_VERSION } from '../constants/siteVersion.ts';
@@ -44,6 +45,7 @@ import {
   type FestiveLightsSettings,
 } from '../utils/festiveLights.ts';
 import { FestiveLightsSettingsPanel } from './FestiveLightsSettingsPanel.tsx';
+import { MarqueeSettingsPanel } from './MarqueeSettingsPanel.tsx';
 import { PinPad } from './PinPad.tsx';
 import { PWAInstallGuideModal } from './PWAInstallButton.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
@@ -55,6 +57,7 @@ const SiteFeedbackModal = lazy(() =>
 interface TopUtilityDropdownProps {
   guestUser?: GuestUser | null;
   getGuestToken?: (forceRefresh?: boolean) => Promise<string | null>;
+  getAdminToken?: () => Promise<string | null>;
   onUserUpdated?: (user: GuestUser) => void;
   onCatalogUpdated?: () => void;
   siteFeedbackItems?: FeedbackRecord[];
@@ -134,6 +137,7 @@ function ToggleSwitchControl({
 export function TopUtilityDropdown({
   guestUser,
   getGuestToken,
+  getAdminToken,
   onUserUpdated,
   onCatalogUpdated,
   siteFeedbackItems,
@@ -201,6 +205,8 @@ export function TopUtilityDropdown({
 
   const [festiveLights, updateFestiveLights] = useFestiveLightsSettings();
   const [festiveLightsExpanded, setFestiveLightsExpanded] = useState(false);
+  const [marqueeSettingsExpanded, setMarqueeSettingsExpanded] = useState(false);
+  const homeMarquee = useCatalogStore((s) => s.catalog?.homeMarquee ?? s.homeShell?.homeMarquee);
 
   const snowfallEnabled = useUiStore((s) => s.snowfallEnabled);
   const setSnowfallEnabled = useUiStore((s) => s.setSnowfallEnabled);
@@ -1545,36 +1551,85 @@ export function TopUtilityDropdown({
                   />
                 </div>
 
-                {guestUser && (
+                {(guestUser || isAdmin) && (
                   <>
                     <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
 
-                    {/* Marquee Visibility Toggle Row */}
-                    <div
-                      role="menuitem"
-                      onClick={handleToggleMarqueeVisible}
-                      className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
-                          <Activity className="w-4 h-4" strokeWidth={1.9} />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                            Біжуча стрічка
-                          </p>
-                          <p className="text-xs text-ink-muted dark:text-parchment truncate">
-                            {heroMarqueeVisible ? 'Показано' : 'Приховано'}
-                          </p>
+                    {/* Marquee Visibility Toggle & Admin Settings Row */}
+                    <div>
+                      <div
+                        role="menuitem"
+                        onClick={() => {
+                          if (isAdmin) {
+                            setMarqueeSettingsExpanded((prev) => !prev);
+                          } else {
+                            handleToggleMarqueeVisible();
+                          }
+                        }}
+                        className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                            <Activity className="w-4 h-4" strokeWidth={1.9} />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                              Біжуча стрічка
+                            </p>
+                            <p className="text-xs text-ink-muted dark:text-parchment truncate">
+                              {isAdmin && homeMarquee?.enabled === false
+                                ? 'Вимкнено для всіх'
+                                : heroMarqueeVisible
+                                  ? 'Показано'
+                                  : 'Приховано'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              aria-expanded={marqueeSettingsExpanded}
+                              aria-label="Налаштування біжучої стрічки"
+                              title="Налаштувати швидкість, кольори та блоки"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMarqueeSettingsExpanded((prev) => !prev);
+                              }}
+                              className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted dark:text-parchment hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                            >
+                              <ChevronDown
+                                className={`w-4 h-4 transition-transform duration-200 ${
+                                  marqueeSettingsExpanded ? 'rotate-180' : ''
+                                }`}
+                                strokeWidth={2}
+                              />
+                            </button>
+                          )}
+                          <ToggleSwitchControl
+                            checked={heroMarqueeVisible}
+                            label="Показувати або приховати біжучу стрічку"
+                            onToggle={handleToggleMarqueeVisible}
+                          />
                         </div>
                       </div>
-                      <ToggleSwitchControl
-                        checked={heroMarqueeVisible}
-                        label="Показувати або приховати біжучу стрічку"
-                        onToggle={handleToggleMarqueeVisible}
-                      />
-                    </div>
 
+                      {isAdmin && marqueeSettingsExpanded && (
+                        <MarqueeSettingsPanel
+                          config={homeMarquee}
+                          getAdminToken={getAdminToken}
+                          getFallbackToken={fetchValidToken}
+                          onSaved={(next) => {
+                            useCatalogStore.getState().updateHomeFields({ homeMarquee: next });
+                          }}
+                        />
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {guestUser && (
+                  <>
                     <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
 
                     {/* Home News Visibility Toggle Row */}

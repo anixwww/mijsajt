@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -599,6 +600,18 @@ export const SongsWindow = memo(function SongsWindow({
   }, [fetchSongsData]);
 
   const displayedSongs = activeTab === 'all' ? songs : likedSongs;
+  const collectionsPlaylistEntries = useMemo(
+    () =>
+      collections.map((col) => ({
+        collectionId: col.id,
+        tracks: col.tracks.map(toPlayableSong),
+      })),
+    [collections]
+  );
+  const allCollectionsPlaylist = useMemo(
+    () => collectionsPlaylistEntries.flatMap((entry) => entry.tracks),
+    [collectionsPlaylistEntries]
+  );
 
   useEffect(() => {
     if (!highlightedSongKey) return;
@@ -2696,8 +2709,10 @@ export const SongsWindow = memo(function SongsWindow({
                 </div>
               ) : (
                 <div className="space-y-5">
-                  {collections.map((col) => {
-                    const colPlaylist = col.tracks.map(toPlayableSong);
+                  {collections.map((col, colIndex) => {
+                    const colPlaylist = collectionsPlaylistEntries[colIndex]?.tracks ?? [];
+                    const continuousCollectionsPlaylist =
+                      allCollectionsPlaylist.length > 0 ? allCollectionsPlaylist : colPlaylist;
                     return (
                       <div
                         key={col.id}
@@ -2832,8 +2847,8 @@ export const SongsWindow = memo(function SongsWindow({
                         {/* Tracks */}
                         {col.tracks.length > 0 && (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1.5">
-                            {col.tracks.map((track) => {
-                              const songObj = toPlayableSong(track);
+                            {col.tracks.map((track, trackIdx) => {
+                              const songObj = colPlaylist[trackIdx] ?? toPlayableSong(track);
                               const playing = isCurrentPlaying(track.id, track.catalogSongId);
                               const trackActive = isSongActive(track.id, track.catalogSongId);
                               const isHighlighted =
@@ -2848,7 +2863,11 @@ export const SongsWindow = memo(function SongsWindow({
                                   data-catalog-song-id={track.catalogSongId || ''}
                                   data-song-url={track.soundcloudUrl}
                                   onClick={() =>
-                                    handleCardPlay(songObj, colPlaylist, track.catalogSongId)
+                                    handleCardPlay(
+                                      songObj,
+                                      continuousCollectionsPlaylist,
+                                      track.catalogSongId
+                                    )
                                   }
                                   className={`group relative flex items-center justify-between gap-2.5 py-1.5 px-1.5 rounded-xl transition-all duration-300 cursor-pointer ${
                                     isHighlighted
