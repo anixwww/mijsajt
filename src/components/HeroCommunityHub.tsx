@@ -45,10 +45,8 @@ import {
   deleteChatMessageDirectInFirestore,
   generateChatMessageId,
   getCachedGlobalChatState,
-  prewarmChatFirestore,
   saveCachedGlobalChatState,
   sendChatMessageDirectToFirestore,
-  subscribeGlobalChatMessages,
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
 import {
@@ -102,6 +100,512 @@ function formatPointsLabel(points: number): string {
   if (mod10 >= 2 && mod10 <= 4) return `${abs} бали`;
   return `${abs} балів`;
 }
+
+interface HeroChatMessageRowProps {
+  msg: GlobalChatMessage;
+  guestUid: string;
+  guestFirebaseUid?: string;
+  guestDisplayName: string;
+  isAdmin: boolean;
+  isPinnedMsg: boolean;
+  isActionMenuOpen: boolean;
+  isConfirmingDelete: boolean;
+  isMuteOpen: boolean;
+  showReactionPicker: boolean;
+  activePlayingSongId: string | null;
+  activePlayingSongUrl: string | null;
+  isSongPlaying: boolean;
+  onPointerDown: (e: ReactPointerEvent<HTMLDivElement>, msg: GlobalChatMessage) => void;
+  onPointerMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerCancel: () => void;
+  onOpenActionMenu: (msg: GlobalChatMessage) => void;
+  onToggleReactionPicker: (id: string) => void;
+  onReplyMessage: (msg: GlobalChatMessage) => void;
+  onPlaySongAttachment: (attachment: ChatMessageAttachment) => void;
+  onAttachmentClick: (attachment: ChatMessageAttachment) => void;
+  onOpenLeaderboard: () => void;
+  onToggleReaction: (id: string, emoji: string) => void;
+  onDeleteMessage: (id: string) => void;
+  onCloseConfirmDelete: () => void;
+  onMuteUser: (uid: string, displayName: string, minutes: number) => void;
+  onOpenMuteMenu: (id: string) => void;
+  onCloseMuteMenu: () => void;
+  onTogglePin: (msg: GlobalChatMessage) => void;
+  onCloseActionMenu: () => void;
+}
+
+const HeroChatMessageRow = memo(function HeroChatMessageRow({
+  msg,
+  guestUid,
+  guestFirebaseUid,
+  guestDisplayName,
+  isAdmin,
+  isPinnedMsg,
+  isActionMenuOpen,
+  isConfirmingDelete,
+  isMuteOpen,
+  showReactionPicker,
+  activePlayingSongId,
+  activePlayingSongUrl,
+  isSongPlaying,
+  onPointerDown,
+  onPointerMove,
+  onPointerCancel,
+  onOpenActionMenu,
+  onToggleReactionPicker,
+  onReplyMessage,
+  onPlaySongAttachment,
+  onAttachmentClick,
+  onOpenLeaderboard,
+  onToggleReaction,
+  onDeleteMessage,
+  onCloseConfirmDelete,
+  onMuteUser,
+  onOpenMuteMenu,
+  onCloseMuteMenu,
+  onTogglePin,
+  onCloseActionMenu,
+}: HeroChatMessageRowProps) {
+  const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
+  const isOwn =
+    !isSystemMsg &&
+    (msg.authorUid === guestUid || (Boolean(guestFirebaseUid) && msg.authorUid === guestFirebaseUid));
+  const isAdminMsg = Boolean(msg.isAdmin) && !isSystemMsg;
+  const canDelete = isOwn || isAdmin;
+  const showActionStrip = isActionMenuOpen || isConfirmingDelete || isMuteOpen;
+  const reactionEntries = msg.reactions
+    ? Object.entries(msg.reactions).filter(([, list]) => Array.isArray(list) && list.length > 0)
+    : [];
+
+  return (
+    <div
+      id={`hero-chat-msg-${msg.id}`}
+      onPointerDown={(e) => onPointerDown(e, msg)}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerCancel}
+      onPointerCancel={onPointerCancel}
+      onContextMenu={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, a, input, textarea')) return;
+        e.preventDefault();
+        triggerHapticFeedback(12);
+        onOpenActionMenu(msg);
+      }}
+      className={`group/msg relative flex items-start gap-2.5 min-w-0 rounded-xl px-2.5 py-2 transition-colors select-text ${
+        showActionStrip
+          ? 'bg-ink/[0.05] dark:bg-white/[0.055]'
+          : isOwn && !isAdminMsg
+            ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.03] dark:hover:bg-white/[0.055]'
+            : 'hover:bg-ink/[0.035] dark:hover:bg-white/[0.035]'
+      }`}
+    >
+      {!isSystemMsg && msg.authorUid ? (
+        <button
+          type="button"
+          onClick={() =>
+            useUiStore.getState().setUserWorksTarget({
+              uid: msg.authorUid,
+              displayName: msg.authorName,
+              photoUrl: msg.authorPhotoUrl,
+              badges: msg.authorBadges,
+              isAdmin: isAdminMsg,
+            })
+          }
+          title={`Опубліковані твори: ${msg.authorName}`}
+          aria-label={`Переглянути опубліковані твори ${msg.authorName}`}
+          className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-ink/[0.06] dark:bg-night-elevated cursor-pointer hover:ring-2 hover:ring-pine/40 dark:hover:ring-silver/45 transition-all"
+        >
+          <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
+        </button>
+      ) : (
+        <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-ink/[0.06] dark:bg-night-elevated">
+          {isSystemMsg ? (
+            <SystemNewsIcon
+              kind={msg.systemKind}
+              className="w-3.5 h-3.5 text-ink-muted dark:text-parchment/80"
+            />
+          ) : (
+            <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
+          )}
+        </span>
+      )}
+
+      <div className="min-w-0 flex-1 space-y-1">
+        <div className="flex items-center justify-between gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 flex-wrap leading-none min-w-0">
+            {!isSystemMsg && msg.authorUid ? (
+              <button
+                type="button"
+                onClick={() =>
+                  useUiStore.getState().setUserWorksTarget({
+                    uid: msg.authorUid,
+                    displayName: msg.authorName,
+                    photoUrl: msg.authorPhotoUrl,
+                    badges: msg.authorBadges,
+                    isAdmin: isAdminMsg,
+                  })
+                }
+                title={`Опубліковані твори: ${msg.authorName}`}
+                className={`inline-flex items-center text-[13px] leading-none font-semibold truncate max-w-[180px] sm:max-w-[240px] hover:underline decoration-ink/35 dark:decoration-white/40 underline-offset-2 cursor-pointer text-left ${
+                  isOwn ? 'text-pine dark:text-paper' : 'text-pine-night dark:text-cream'
+                }`}
+              >
+                {msg.authorName}
+              </button>
+            ) : (
+              <span
+                className={`inline-flex items-center text-[13px] leading-none font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
+                  isSystemMsg
+                    ? 'text-red-600 dark:text-red-400'
+                    : isOwn
+                      ? 'text-pine dark:text-paper'
+                      : 'text-pine-night dark:text-cream'
+                }`}
+              >
+                {msg.authorName}
+              </span>
+            )}
+            {!isSystemMsg && (
+              <>
+                {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
+                {isAdminMsg && (
+                  <span className="inline-flex items-center text-xs leading-none px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
+                    Адмін
+                  </span>
+                )}
+              </>
+            )}
+            {isPinnedMsg && (
+              <span className="inline-flex items-center gap-0.5 text-xs leading-none text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
+                <Pin className="w-2.5 h-2.5" />
+                Закріплено
+              </span>
+            )}
+            <span className="inline-flex items-center text-xs leading-none text-ink-muted/75 dark:text-parchment/60 tabular-nums whitespace-nowrap">
+              {formatMessageTime(msg.createdAt)}
+              {msg.editedAt ? ' · ред.' : ''}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onToggleReactionPicker(msg.id)}
+              aria-label="Додати реакцію"
+              title="Додати реакцію"
+              className={`w-7 h-7 rounded-md flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                showReactionPicker
+                  ? 'opacity-100 bg-ink/[0.08] text-pine-night dark:bg-white/15 dark:text-paper'
+                  : 'opacity-0 group-hover/msg:opacity-100 focus:opacity-100 text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/65 dark:hover:text-paper dark:hover:bg-white/10'
+              }`}
+            >
+              <SmilePlus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onReplyMessage(msg)}
+              aria-label={`Відповісти ${msg.authorName}`}
+              title="Відповісти"
+              className="opacity-0 group-hover/msg:opacity-100 focus:opacity-100 w-7 h-7 rounded-md flex items-center justify-center text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/65 dark:hover:text-paper dark:hover:bg-white/10 transition-all cursor-pointer shrink-0"
+            >
+              <CornerUpLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {msg.replyTo && (
+          <button
+            type="button"
+            onClick={() => {
+              const targetEl = document.getElementById(`hero-chat-msg-${msg.replyTo!.id}`);
+              targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }}
+            className="w-full text-left pl-2.5 py-0.5 border-l-2 border-pine/45 dark:border-silver/35 hover:opacity-80 transition-opacity cursor-pointer"
+          >
+            <span className="flex items-center gap-1 text-xs font-semibold text-pine dark:text-silver truncate">
+              <CornerUpLeft className="w-2.5 h-2.5 shrink-0 opacity-75" />
+              <span className="truncate">{msg.replyTo.authorName}</span>
+            </span>
+            <span className="block text-xs text-ink-muted dark:text-parchment/85 truncate">
+              {msg.replyTo.text}
+            </span>
+          </button>
+        )}
+
+        {(() => {
+          const resolvedMsgSongAttachment = isSystemMsg
+            ? resolveMessageSongAttachment(msg, guestUid)
+            : null;
+          const effectiveAttachment = resolvedMsgSongAttachment ?? msg.attachment;
+          const isSongAttachment = effectiveAttachment?.type === 'song';
+          const isMsgSongPlaying =
+            isSongAttachment &&
+            isSongPlaying &&
+            doesChatSongMatchActive(effectiveAttachment, activePlayingSongId, activePlayingSongUrl);
+
+          if (
+            isSystemMsg &&
+            ((effectiveAttachment && (effectiveAttachment.type as string) !== 'radio') ||
+              msg.systemKind === 'donation')
+          ) {
+            if (isSongAttachment && effectiveAttachment) {
+              return (
+                <div className="flex items-start gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPlaySongAttachment(effectiveAttachment);
+                    }}
+                    aria-label={isMsgSongPlaying ? 'Пауза пісні' : 'Увімкнути пісню'}
+                    title={isMsgSongPlaying ? 'Пауза' : 'Увімкнути пісню'}
+                    className={`mt-0.5 w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                      isMsgSongPlaying
+                        ? 'bg-emerald-500/20 text-emerald-500 dark:text-emerald-400 hover:bg-emerald-500/30'
+                        : 'bg-ink/[0.07] dark:bg-white/10 text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-white hover:bg-ink/[0.12] dark:hover:bg-white/20'
+                    }`}
+                  >
+                    {isMsgSongPlaying ? (
+                      <Pause className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Play className="w-3 h-3 fill-current ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAttachmentClick(effectiveAttachment)}
+                    title="Перейти до пісні"
+                    className="flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap transition-colors cursor-pointer text-ink/90 dark:text-cream/95 hover:text-ink dark:hover:text-paper hover:underline decoration-ink/30 dark:decoration-white/35 underline-offset-2"
+                  >
+                    {renderHighlightedText(msg.text, '', guestDisplayName)}
+                  </button>
+                </div>
+              );
+            }
+
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  if (effectiveAttachment && (effectiveAttachment.type as string) !== 'radio') {
+                    onAttachmentClick(effectiveAttachment);
+                  } else {
+                    onOpenLeaderboard();
+                  }
+                }}
+                className="block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap transition-colors cursor-pointer text-ink/90 dark:text-cream/95 hover:text-ink dark:hover:text-paper hover:underline decoration-ink/30 dark:decoration-white/35 underline-offset-2"
+              >
+                {renderHighlightedText(msg.text, '', guestDisplayName)}
+              </button>
+            );
+          }
+
+          return (
+            <p className="text-[13px] sm:text-sm leading-relaxed text-ink/90 dark:text-cream/95 break-words whitespace-pre-wrap">
+              {renderHighlightedText(msg.text, '', guestDisplayName)}
+            </p>
+          );
+        })()}
+
+        {reactionEntries.length > 0 && (
+          <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
+            {reactionEntries.map(([emoji, users]) => {
+              const reactedByMe = Boolean(
+                (guestUid && users.includes(guestUid)) ||
+                  (guestFirebaseUid && users.includes(guestFirebaseUid))
+              );
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  data-haptic-like="1"
+                  onClick={() => onToggleReaction(msg.id, emoji)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs border transition-colors cursor-pointer active:scale-95 ${
+                    reactedByMe
+                      ? 'bg-pine/12 border-pine/35 text-pine-night dark:bg-silver/20 dark:border-silver/50 dark:text-paper'
+                      : 'bg-ink/[0.04] border-ink/10 text-ink-muted hover:bg-ink/[0.08] dark:bg-white/[0.04] dark:border-white/10 dark:text-parchment dark:hover:bg-white/10'
+                  }`}
+                >
+                  <span>{emoji}</span>
+                  <span className="tabular-nums font-medium">{users.length}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {showReactionPicker && (
+          <div className="flex items-center gap-1 pt-1 flex-wrap">
+            {CHAT_REACTION_EMOJIS.map((emoji) => {
+              const users = msg.reactions?.[emoji] || [];
+              const reactedByMe = Boolean(
+                (guestUid && users.includes(guestUid)) ||
+                  (guestFirebaseUid && users.includes(guestFirebaseUid))
+              );
+              return (
+                <button
+                  key={emoji}
+                  type="button"
+                  data-haptic-like="1"
+                  onClick={() => onToggleReaction(msg.id, emoji)}
+                  className={`min-w-[34px] h-8 px-2 rounded-lg border text-sm transition-transform active:scale-90 cursor-pointer ${
+                    reactedByMe
+                      ? 'bg-pine/15 border-pine/40 dark:bg-silver/20 dark:border-silver/50'
+                      : 'bg-paper border-ink/12 hover:bg-ink/[0.06] dark:bg-night-deep dark:border-white/10 dark:hover:bg-white/10'
+                  }`}
+                >
+                  {emoji}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {showActionStrip && (
+          <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+            {isConfirmingDelete ? (
+              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                <span className="text-rose-700 dark:text-rose-200 mr-1">
+                  Видалити повідомлення?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onDeleteMessage(msg.id)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Видалити
+                </button>
+                <button
+                  type="button"
+                  onClick={onCloseConfirmDelete}
+                  className="px-2.5 py-1 rounded-lg bg-ink/10 hover:bg-ink/15 dark:bg-white/10 dark:hover:bg-white/15 text-pine-night dark:text-paper cursor-pointer whitespace-nowrap"
+                >
+                  Скасувати
+                </button>
+              </div>
+            ) : isMuteOpen && isAdmin ? (
+              <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                <span className="text-ink-muted dark:text-parchment mr-0.5">
+                  Мут для {msg.authorName}:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onMuteUser(msg.authorUid, msg.authorName, 15)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap"
+                >
+                  15 хв
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onMuteUser(msg.authorUid, msg.authorName, 60)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap"
+                >
+                  1 год
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onMuteUser(msg.authorUid, msg.authorName, 0)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 cursor-pointer whitespace-nowrap"
+                >
+                  Назавжди
+                </button>
+                <button
+                  type="button"
+                  onClick={onCloseMuteMenu}
+                  aria-label="Закрити меню муту"
+                  className="p-1 rounded-lg text-ink-muted hover:bg-ink/10 dark:text-parchment dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="w-full flex items-center gap-1 pb-0.5 flex-wrap">
+                  {CHAT_REACTION_EMOJIS.map((emoji) => {
+                    const users = msg.reactions?.[emoji] || [];
+                    const reactedByMe = Boolean(
+                      (guestUid && users.includes(guestUid)) ||
+                        (guestFirebaseUid && users.includes(guestFirebaseUid))
+                    );
+                    return (
+                      <button
+                        key={emoji}
+                        type="button"
+                        data-haptic-like="1"
+                        onClick={() => onToggleReaction(msg.id, emoji)}
+                        className={`min-w-[34px] h-8 px-2 rounded-lg border text-sm transition-transform active:scale-90 cursor-pointer ${
+                          reactedByMe
+                            ? 'bg-pine/15 border-pine/40 dark:bg-silver/20 dark:border-silver/50'
+                            : 'bg-ink/[0.05] border-ink/10 hover:bg-ink/[0.1] dark:bg-white/[0.06] dark:border-white/10 dark:hover:bg-white/12'
+                        }`}
+                      >
+                        {emoji}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onReplyMessage(msg)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-ink/[0.08] hover:bg-ink/[0.14] dark:bg-white/[0.08] dark:hover:bg-white/15 text-xs font-medium text-pine-night dark:text-paper transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <CornerUpLeft className="w-3.5 h-3.5" />
+                  <span>Відповісти</span>
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => onTogglePin(msg)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap ${
+                      isPinnedMsg
+                        ? 'bg-amber-500/18 text-amber-800 dark:bg-amber-400/15 dark:text-amber-200'
+                        : 'bg-ink/[0.06] hover:bg-ink/[0.12] dark:bg-white/[0.06] dark:hover:bg-white/12 text-pine-night dark:text-paper'
+                    }`}
+                  >
+                    {isPinnedMsg ? (
+                      <PinOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Pin className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isPinnedMsg ? 'Відкріпити' : 'Закріпити'}</span>
+                  </button>
+                )}
+                {isAdmin && !isOwn && !isAdminMsg && !isSystemMsg && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenMuteMenu(msg.id)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-ink/[0.06] hover:bg-amber-500/20 dark:bg-white/[0.06] dark:hover:bg-amber-500/20 text-xs text-amber-800 dark:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <VolumeX className="w-3.5 h-3.5" />
+                    <span>Обмежити</span>
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteMessage(msg.id)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-xs text-rose-700 dark:text-rose-200 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Видалити</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onCloseActionMenu}
+                  aria-label="Сховати дії"
+                  className="ml-auto p-1 rounded-lg text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.08] dark:text-parchment/70 dark:hover:text-paper dark:hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 export const HeroCommunityHub = memo(function HeroCommunityHub({
   guestUser,
@@ -350,30 +854,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
     let unmounted = false;
     let attempt = 0;
-    let unsubscribeFirestore: () => void = () => {};
-    prewarmChatFirestore();
-
-    void subscribeGlobalChatMessages({
-      limitCount: 60,
-      onConnected: () => {
-        if (!unmounted) setLoadingChat(false);
-      },
-      onMessages: (fsMessages) => {
-        if (unmounted) return;
-        setLoadingChat(false);
-        mergeIncomingRef.current(fsMessages, 'firestore');
-        if (shouldAutoScrollRef.current) {
-          window.requestAnimationFrame(scrollChatToBottom);
-        }
-      },
-      onError: () => {},
-    }).then((unsub) => {
-      if (unmounted) {
-        unsub();
-      } else {
-        unsubscribeFirestore = unsub;
-      }
-    });
 
     const fetchSnapshot = async () => {
       try {
@@ -656,7 +1136,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         releaseActiveWs();
         releaseActiveWs = null;
       }
-      unsubscribeFirestore();
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -1553,44 +2032,54 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     return () => observer.disconnect();
   }, [showChat, heroMarqueeVisible, chatMinimized, marqueeItems]);
 
+  const handleCloseConfirmDelete = useCallback(() => setConfirmDeleteId(null), []);
+  const handleOpenMuteMenu = useCallback((id: string) => setMuteMenuId(id), []);
+  const handleCloseMuteMenu = useCallback(() => setMuteMenuId(null), []);
+  const handleCloseActionMenu = useCallback(() => {
+    setLongPressMenuId(null);
+    setMuteMenuId(null);
+    setConfirmDeleteId(null);
+  }, []);
+
   const marqueeDurationSec = Math.max(14, Math.round(marqueeItems.length * 2.8));
 
-  const renderMarqueeItemContent = (item: (typeof marqueeItems)[number]) => (
-    <>
-      {item.icon === 'donation' && (
-        <Heart className="w-3 h-3 text-rose-500 fill-current shrink-0" aria-hidden="true" />
-      )}
-      {item.icon === 'activity' && (
-        <Crown className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
-      )}
-      {item.displayName ? (
-        <span className="inline-flex items-baseline gap-1">
-          <span className="text-ink-muted/80 dark:text-parchment/60 font-normal">
-            {item.rankPrefix}
+  const marqueeElement = useMemo(() => {
+    if (marqueeItems.length === 0) return null;
+    const renderMarqueeItemContent = (item: (typeof marqueeItems)[number]) => (
+      <>
+        {item.icon === 'donation' && (
+          <Heart className="w-3 h-3 text-rose-500 fill-current shrink-0" aria-hidden="true" />
+        )}
+        {item.icon === 'activity' && (
+          <Crown className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
+        )}
+        {item.displayName ? (
+          <span className="inline-flex items-baseline gap-1">
+            <span className="text-ink-muted/80 dark:text-parchment/60 font-normal">
+              {item.rankPrefix}
+            </span>
+            <span className="font-semibold text-pine-night dark:text-white">
+              {item.displayName}
+            </span>
+            <span className="text-ink-muted/80 dark:text-parchment/60 font-normal">
+              {item.valueSuffix}
+            </span>
           </span>
-          <span className="font-semibold text-pine-night dark:text-white">
-            {item.displayName}
+        ) : (
+          <span
+            className={
+              item.isHeader
+                ? 'font-semibold text-ink-muted dark:text-parchment/85'
+                : 'font-medium'
+            }
+          >
+            {item.text}
           </span>
-          <span className="text-ink-muted/80 dark:text-parchment/60 font-normal">
-            {item.valueSuffix}
-          </span>
-        </span>
-      ) : (
-        <span
-          className={
-            item.isHeader
-              ? 'font-semibold text-ink-muted dark:text-parchment/85'
-              : 'font-medium'
-          }
-        >
-          {item.text}
-        </span>
-      )}
-    </>
-  );
+        )}
+      </>
+    );
 
-  const marqueeElement =
-    marqueeItems.length > 0 ? (
+    return (
       <button
         type="button"
         onClick={onOpenLeaderboard}
@@ -1644,7 +2133,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
           </div>
         </div>
       </button>
-    ) : null;
+    );
+  }, [marqueeDurationSec, marqueeItems, onOpenLeaderboard, shouldScrollMarquee]);
 
   const hasMinimizedChat = Boolean(showChat && chatMinimized);
 
@@ -2044,484 +2534,41 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                     : 'Поки тихо. Напишіть перше повідомлення.'}
                 </p>
               ) : (
-                visibleMessages.map((msg) => {
-                  const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
-                  const isOwn =
-                    !isSystemMsg &&
-                    (msg.authorUid === guestUser.uid ||
-                      (Boolean(guestUser.firebaseUid) && msg.authorUid === guestUser.firebaseUid));
-                  const isAdminMsg = Boolean(msg.isAdmin) && !isSystemMsg;
-                  const canDelete = isOwn || isAdmin;
-                  const isPinnedMsg = chatMeta.pinnedMessage?.id === msg.id;
-                  const isConfirmingDelete = confirmDeleteId === msg.id;
-                  const isMuteOpen = muteMenuId === msg.id;
-                  const showReactionPicker = reactionPickerId === msg.id;
-                  const showActionStrip =
-                    longPressMenuId === msg.id || isConfirmingDelete || isMuteOpen;
-                  const reactionEntries = msg.reactions
-                    ? Object.entries(msg.reactions).filter(
-                        ([, list]) => Array.isArray(list) && list.length > 0
-                      )
-                    : [];
-                  return (
-                    <div
-                      id={`hero-chat-msg-${msg.id}`}
-                      key={msg.id}
-                      onPointerDown={(e) => handleMessagePointerDown(e, msg)}
-                      onPointerMove={handleMessagePointerMove}
-                      onPointerUp={cancelMessageLongPress}
-                      onPointerCancel={cancelMessageLongPress}
-                      onContextMenu={(e) => {
-                        const target = e.target as HTMLElement | null;
-                        if (target?.closest('button, a, input, textarea')) return;
-                        e.preventDefault();
-                        triggerHapticFeedback(12);
-                        openMessageActionMenu(msg);
-                      }}
-                      className={`group/msg relative flex items-start gap-2.5 min-w-0 rounded-xl px-2.5 py-2 transition-colors select-text ${
-                        showActionStrip
-                          ? 'bg-ink/[0.05] dark:bg-white/[0.055]'
-                          : isOwn && !isAdminMsg
-                            ? 'bg-ink/[0.025] hover:bg-ink/[0.045] dark:bg-white/[0.03] dark:hover:bg-white/[0.055]'
-                            : 'hover:bg-ink/[0.035] dark:hover:bg-white/[0.035]'
-                      }`}
-                    >
-                      {!isSystemMsg && msg.authorUid ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            useUiStore.getState().setUserWorksTarget({
-                              uid: msg.authorUid,
-                              displayName: msg.authorName,
-                              photoUrl: msg.authorPhotoUrl,
-                              badges: msg.authorBadges,
-                              isAdmin: isAdminMsg,
-                            })
-                          }
-                          title={`Опубліковані твори: ${msg.authorName}`}
-                          aria-label={`Переглянути опубліковані твори ${msg.authorName}`}
-                          className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-ink/[0.06] dark:bg-night-elevated cursor-pointer hover:ring-2 hover:ring-pine/40 dark:hover:ring-silver/45 transition-all"
-                        >
-                          <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
-                        </button>
-                      ) : (
-                        <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-ink/10 dark:border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 bg-ink/[0.06] dark:bg-night-elevated">
-                          {isSystemMsg ? (
-                            <SystemNewsIcon
-                              kind={msg.systemKind}
-                              className="w-3.5 h-3.5 text-ink-muted dark:text-parchment/80"
-                            />
-                          ) : (
-                            <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
-                          )}
-                        </span>
-                      )}
-
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center justify-between gap-1.5 min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap leading-none min-w-0">
-                            {!isSystemMsg && msg.authorUid ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  useUiStore.getState().setUserWorksTarget({
-                                    uid: msg.authorUid,
-                                    displayName: msg.authorName,
-                                    photoUrl: msg.authorPhotoUrl,
-                                    badges: msg.authorBadges,
-                                    isAdmin: isAdminMsg,
-                                  })
-                                }
-                                title={`Опубліковані твори: ${msg.authorName}`}
-                                className={`inline-flex items-center text-[13px] leading-none font-semibold truncate max-w-[180px] sm:max-w-[240px] hover:underline decoration-ink/35 dark:decoration-white/40 underline-offset-2 cursor-pointer text-left ${
-                                  isOwn
-                                    ? 'text-pine dark:text-paper'
-                                    : 'text-pine-night dark:text-cream'
-                                }`}
-                              >
-                                {msg.authorName}
-                              </button>
-                            ) : (
-                              <span
-                                className={`inline-flex items-center text-[13px] leading-none font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
-                                  isSystemMsg
-                                    ? 'text-red-600 dark:text-red-400'
-                                    : isOwn
-                                      ? 'text-pine dark:text-paper'
-                                      : 'text-pine-night dark:text-cream'
-                                }`}
-                              >
-                                {msg.authorName}
-                              </span>
-                            )}
-                            {!isSystemMsg && (
-                              <>
-                                {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
-                                {isAdminMsg && (
-                                  <span className="inline-flex items-center text-xs leading-none px-1.5 py-0.5 rounded bg-pine text-paper dark:bg-silver dark:text-night font-semibold whitespace-nowrap shrink-0">
-                                    Адмін
-                                  </span>
-                                )}
-                              </>
-                            )}
-                            {isPinnedMsg && (
-                              <span className="inline-flex items-center gap-0.5 text-xs leading-none text-amber-700 dark:text-amber-300 font-medium whitespace-nowrap shrink-0">
-                                <Pin className="w-2.5 h-2.5" />
-                                Закріплено
-                              </span>
-                            )}
-                            <span className="inline-flex items-center text-xs leading-none text-ink-muted/75 dark:text-parchment/60 tabular-nums whitespace-nowrap">
-                              {formatMessageTime(msg.createdAt)}
-                              {msg.editedAt ? ' · ред.' : ''}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleReactionPicker(msg.id)}
-                              aria-label="Додати реакцію"
-                              title="Додати реакцію"
-                              className={`w-7 h-7 rounded-md flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-                                showReactionPicker
-                                  ? 'opacity-100 bg-ink/[0.08] text-pine-night dark:bg-white/15 dark:text-paper'
-                                  : 'opacity-0 group-hover/msg:opacity-100 focus:opacity-100 text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/65 dark:hover:text-paper dark:hover:bg-white/10'
-                              }`}
-                            >
-                              <SmilePlus className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleReplyMessage(msg)}
-                              aria-label={`Відповісти ${msg.authorName}`}
-                              title="Відповісти"
-                              className="opacity-0 group-hover/msg:opacity-100 focus:opacity-100 w-7 h-7 rounded-md flex items-center justify-center text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.06] dark:text-parchment/65 dark:hover:text-paper dark:hover:bg-white/10 transition-all cursor-pointer shrink-0"
-                            >
-                              <CornerUpLeft className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {msg.replyTo && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const targetEl = document.getElementById(
-                                `hero-chat-msg-${msg.replyTo!.id}`
-                              );
-                              targetEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                            }}
-                            className="w-full text-left pl-2.5 py-0.5 border-l-2 border-pine/45 dark:border-silver/35 hover:opacity-80 transition-opacity cursor-pointer"
-                          >
-                            <span className="flex items-center gap-1 text-xs font-semibold text-pine dark:text-silver truncate">
-                              <CornerUpLeft className="w-2.5 h-2.5 shrink-0 opacity-75" />
-                              <span className="truncate">{msg.replyTo.authorName}</span>
-                            </span>
-                            <span className="block text-xs text-ink-muted dark:text-parchment/85 truncate">
-                              {msg.replyTo.text}
-                            </span>
-                          </button>
-                        )}
-
-                        {(() => {
-                          const resolvedMsgSongAttachment = isSystemMsg
-                            ? resolveMessageSongAttachment(msg, guestUser.uid)
-                            : null;
-                          const effectiveAttachment =
-                            resolvedMsgSongAttachment ?? msg.attachment;
-                          const isSongAttachment = effectiveAttachment?.type === 'song';
-                          const isMsgSongPlaying =
-                            isSongAttachment &&
-                            isSongPlaying &&
-                            doesChatSongMatchActive(
-                              effectiveAttachment,
-                              activePlayingSongId,
-                              activePlayingSongUrl
-                            );
-
-                          if (
-                            isSystemMsg &&
-                            ((effectiveAttachment &&
-                              (effectiveAttachment.type as string) !== 'radio') ||
-                              msg.systemKind === 'donation')
-                          ) {
-                            if (isSongAttachment && effectiveAttachment) {
-                              return (
-                                <div className="flex items-start gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handlePlaySongAttachment(effectiveAttachment);
-                                    }}
-                                    aria-label={
-                                      isMsgSongPlaying ? 'Пауза пісні' : 'Увімкнути пісню'
-                                    }
-                                    title={isMsgSongPlaying ? 'Пауза' : 'Увімкнути пісню'}
-                                    className={`mt-0.5 w-6 h-6 rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
-                                      isMsgSongPlaying
-                                        ? 'bg-emerald-500/20 text-emerald-500 dark:text-emerald-400 hover:bg-emerald-500/30'
-                                        : 'bg-ink/[0.07] dark:bg-white/10 text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-white hover:bg-ink/[0.12] dark:hover:bg-white/20'
-                                    }`}
-                                  >
-                                    {isMsgSongPlaying ? (
-                                      <Pause className="w-3 h-3 fill-current" />
-                                    ) : (
-                                      <Play className="w-3 h-3 fill-current ml-0.5" />
-                                    )}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleAttachmentClick(effectiveAttachment)}
-                                    title="Перейти до пісні"
-                                    className="flex-1 min-w-0 text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap transition-colors cursor-pointer text-ink/90 dark:text-cream/95 hover:text-ink dark:hover:text-paper hover:underline decoration-ink/30 dark:decoration-white/35 underline-offset-2"
-                                  >
-                                    {renderHighlightedText(msg.text, '', guestUser.displayName)}
-                                  </button>
-                                </div>
-                              );
-                            }
-
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (
-                                    effectiveAttachment &&
-                                    (effectiveAttachment.type as string) !== 'radio'
-                                  ) {
-                                    handleAttachmentClick(effectiveAttachment);
-                                  } else {
-                                    onOpenLeaderboard();
-                                  }
-                                }}
-                                className="block w-full text-left text-[13px] sm:text-sm leading-relaxed break-words whitespace-pre-wrap transition-colors cursor-pointer text-ink/90 dark:text-cream/95 hover:text-ink dark:hover:text-paper hover:underline decoration-ink/30 dark:decoration-white/35 underline-offset-2"
-                              >
-                                {renderHighlightedText(msg.text, '', guestUser.displayName)}
-                              </button>
-                            );
-                          }
-
-                          return (
-                            <p className="text-[13px] sm:text-sm leading-relaxed text-ink/90 dark:text-cream/95 break-words whitespace-pre-wrap">
-                              {renderHighlightedText(msg.text, '', guestUser.displayName)}
-                            </p>
-                          );
-                        })()}
-
-                        {/* Reactions Row */}
-                        {reactionEntries.length > 0 && (
-                          <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
-                            {reactionEntries.map(([emoji, users]) => {
-                              const reactedByMe = Boolean(
-                                (guestUser.uid && users.includes(guestUser.uid)) ||
-                                  (guestUser.firebaseUid && users.includes(guestUser.firebaseUid))
-                              );
-                              return (
-                                <button
-                                  key={emoji}
-                                  type="button"
-                                  data-haptic-like="1"
-                                  onClick={() => void handleToggleReaction(msg.id, emoji)}
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs border transition-colors cursor-pointer active:scale-95 ${
-                                    reactedByMe
-                                      ? 'bg-pine/12 border-pine/35 text-pine-night dark:bg-silver/20 dark:border-silver/50 dark:text-paper'
-                                      : 'bg-ink/[0.04] border-ink/10 text-ink-muted hover:bg-ink/[0.08] dark:bg-white/[0.04] dark:border-white/10 dark:text-parchment dark:hover:bg-white/10'
-                                  }`}
-                                >
-                                  <span>{emoji}</span>
-                                  <span className="tabular-nums font-medium">{users.length}</span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {/* Inline Quick Reaction Picker */}
-                        {showReactionPicker && (
-                          <div className="flex items-center gap-1 pt-1 flex-wrap">
-                            {CHAT_REACTION_EMOJIS.map((emoji) => {
-                              const users = msg.reactions?.[emoji] || [];
-                              const reactedByMe = Boolean(
-                                (guestUser.uid && users.includes(guestUser.uid)) ||
-                                  (guestUser.firebaseUid && users.includes(guestUser.firebaseUid))
-                              );
-                              return (
-                                <button
-                                  key={emoji}
-                                  type="button"
-                                  data-haptic-like="1"
-                                  onClick={() => void handleToggleReaction(msg.id, emoji)}
-                                  className={`min-w-[34px] h-8 px-2 rounded-lg border text-sm transition-transform active:scale-90 cursor-pointer ${
-                                    reactedByMe
-                                      ? 'bg-pine/15 border-pine/40 dark:bg-silver/20 dark:border-silver/50'
-                                      : 'bg-paper border-ink/12 hover:bg-ink/[0.06] dark:bg-night-deep dark:border-white/10 dark:hover:bg-white/10'
-                                  }`}
-                                >
-                                  {emoji}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {/* Long-press Action Bar (Reactions + Reply + Admin moderation / Owner delete) */}
-                        {showActionStrip && (
-                          <div className="pt-1 flex items-center gap-1.5 flex-wrap">
-                            {isConfirmingDelete ? (
-                              <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                                <span className="text-rose-700 dark:text-rose-200 mr-1">
-                                  Видалити повідомлення?
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteMessage(msg.id)}
-                                  className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-semibold cursor-pointer whitespace-nowrap"
-                                >
-                                  Видалити
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="px-2.5 py-1 rounded-lg bg-ink/10 hover:bg-ink/15 dark:bg-white/10 dark:hover:bg-white/15 text-pine-night dark:text-paper cursor-pointer whitespace-nowrap"
-                                >
-                                  Скасувати
-                                </button>
-                              </div>
-                            ) : isMuteOpen && isAdmin ? (
-                              <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                                <span className="text-ink-muted dark:text-parchment mr-0.5">
-                                  Мут для {msg.authorName}:
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleMuteUser(msg.authorUid, msg.authorName, 15)
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap"
-                                >
-                                  15 хв
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleMuteUser(msg.authorUid, msg.authorName, 60)
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap"
-                                >
-                                  1 год
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleMuteUser(msg.authorUid, msg.authorName, 0)
-                                  }
-                                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-200 cursor-pointer whitespace-nowrap"
-                                >
-                                  Назавжди
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setMuteMenuId(null)}
-                                  aria-label="Закрити меню муту"
-                                  className="p-1 rounded-lg text-ink-muted hover:bg-ink/10 dark:text-parchment dark:hover:bg-white/10 cursor-pointer"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <>
-                                <div className="w-full flex items-center gap-1 pb-0.5 flex-wrap">
-                                  {CHAT_REACTION_EMOJIS.map((emoji) => {
-                                    const users = msg.reactions?.[emoji] || [];
-                                    const reactedByMe = Boolean(
-                                      (guestUser.uid && users.includes(guestUser.uid)) ||
-                                        (guestUser.firebaseUid &&
-                                          users.includes(guestUser.firebaseUid))
-                                    );
-                                    return (
-                                      <button
-                                        key={emoji}
-                                        type="button"
-                                        data-haptic-like="1"
-                                        onClick={() => void handleToggleReaction(msg.id, emoji)}
-                                        className={`min-w-[34px] h-8 px-2 rounded-lg border text-sm transition-transform active:scale-90 cursor-pointer ${
-                                          reactedByMe
-                                            ? 'bg-pine/15 border-pine/40 dark:bg-silver/20 dark:border-silver/50'
-                                            : 'bg-ink/[0.05] border-ink/10 hover:bg-ink/[0.1] dark:bg-white/[0.06] dark:border-white/10 dark:hover:bg-white/12'
-                                        }`}
-                                      >
-                                        {emoji}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleReplyMessage(msg)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-ink/[0.08] hover:bg-ink/[0.14] dark:bg-white/[0.08] dark:hover:bg-white/15 text-xs font-medium text-pine-night dark:text-paper transition-colors cursor-pointer whitespace-nowrap"
-                                >
-                                  <CornerUpLeft className="w-3.5 h-3.5" />
-                                  <span>Відповісти</span>
-                                </button>
-                                {isAdmin && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleTogglePin(msg)}
-                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer whitespace-nowrap ${
-                                      isPinnedMsg
-                                        ? 'bg-amber-500/18 text-amber-800 dark:bg-amber-400/15 dark:text-amber-200'
-                                        : 'bg-ink/[0.06] hover:bg-ink/[0.12] dark:bg-white/[0.06] dark:hover:bg-white/12 text-pine-night dark:text-paper'
-                                    }`}
-                                  >
-                                    {isPinnedMsg ? (
-                                      <PinOff className="w-3.5 h-3.5" />
-                                    ) : (
-                                      <Pin className="w-3.5 h-3.5" />
-                                    )}
-                                    <span>{isPinnedMsg ? 'Відкріпити' : 'Закріпити'}</span>
-                                  </button>
-                                )}
-                                {isAdmin && !isOwn && !isAdminMsg && !isSystemMsg && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setMuteMenuId(msg.id)}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-ink/[0.06] hover:bg-amber-500/20 dark:bg-white/[0.06] dark:hover:bg-amber-500/20 text-xs text-amber-800 dark:text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
-                                  >
-                                    <VolumeX className="w-3.5 h-3.5" />
-                                    <span>Обмежити</span>
-                                  </button>
-                                )}
-                                {canDelete && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleDeleteMessage(msg.id)}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-xs text-rose-700 dark:text-rose-200 transition-colors cursor-pointer whitespace-nowrap"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    <span>Видалити</span>
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setLongPressMenuId(null);
-                                    setMuteMenuId(null);
-                                    setConfirmDeleteId(null);
-                                  }}
-                                  aria-label="Сховати дії"
-                                  className="ml-auto p-1 rounded-lg text-ink-muted/75 hover:text-pine-night hover:bg-ink/[0.08] dark:text-parchment/70 dark:hover:text-paper dark:hover:bg-white/10 transition-colors cursor-pointer"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
+                visibleMessages.map((msg) => (
+                  <HeroChatMessageRow
+                    key={msg.id}
+                    msg={msg}
+                    guestUid={guestUser.uid}
+                    guestFirebaseUid={guestUser.firebaseUid}
+                    guestDisplayName={guestUser.displayName}
+                    isAdmin={isAdmin}
+                    isPinnedMsg={chatMeta.pinnedMessage?.id === msg.id}
+                    isActionMenuOpen={longPressMenuId === msg.id}
+                    isConfirmingDelete={confirmDeleteId === msg.id}
+                    isMuteOpen={muteMenuId === msg.id}
+                    showReactionPicker={reactionPickerId === msg.id}
+                    activePlayingSongId={activePlayingSongId}
+                    activePlayingSongUrl={activePlayingSongUrl}
+                    isSongPlaying={isSongPlaying}
+                    onPointerDown={handleMessagePointerDown}
+                    onPointerMove={handleMessagePointerMove}
+                    onPointerCancel={cancelMessageLongPress}
+                    onOpenActionMenu={openMessageActionMenu}
+                    onToggleReactionPicker={handleToggleReactionPicker}
+                    onReplyMessage={handleReplyMessage}
+                    onPlaySongAttachment={handlePlaySongAttachment}
+                    onAttachmentClick={handleAttachmentClick}
+                    onOpenLeaderboard={onOpenLeaderboard}
+                    onToggleReaction={handleToggleReaction}
+                    onDeleteMessage={handleDeleteMessage}
+                    onCloseConfirmDelete={handleCloseConfirmDelete}
+                    onMuteUser={handleMuteUser}
+                    onOpenMuteMenu={handleOpenMuteMenu}
+                    onCloseMuteMenu={handleCloseMuteMenu}
+                    onTogglePin={handleTogglePin}
+                    onCloseActionMenu={handleCloseActionMenu}
+                  />
+                ))
               )}
             </div>
 

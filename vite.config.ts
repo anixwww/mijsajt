@@ -135,7 +135,6 @@ export default defineConfig(() => {
         'recharts',
         'firebase/app',
         'firebase/auth',
-        'firebase/firestore',
         'firebase/messaging',
         'firebase/app-check',
       ],

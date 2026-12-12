@@ -46,10 +46,8 @@ import {
   fetchOlderGlobalChatMessagesFromFirestore,
   generateChatMessageId,
   getCachedGlobalChatState,
-  prewarmChatFirestore,
   saveCachedGlobalChatState,
   sendChatMessageDirectToFirestore,
-  subscribeGlobalChatMessages,
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
 import {
@@ -451,10 +449,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const mergeIncomingMessagesRef = useRef(mergeIncomingMessages);
   mergeIncomingMessagesRef.current = mergeIncomingMessages;
 
-  useEffect(() => {
-    prewarmChatFirestore();
-  }, []);
-
   // Expire typing indicators automatically
   useEffect(() => {
     if (!isOpen) return;
@@ -512,44 +506,11 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
     let unmounted = false;
     let attempt = 0;
-    let unsubscribeFirestore: () => void = () => {};
     shouldAutoScrollRef.current = true;
     setIsScrolledUp(false);
     setIsNearTop(false);
     setUnreadWhileScrolled(0);
     setError(null);
-    prewarmChatFirestore();
-
-    void subscribeGlobalChatMessages({
-      limitCount: 100,
-      onConnected: () => {
-        if (!unmounted) {
-          setFirestoreConnected(true);
-          setLoadingInitial(false);
-        }
-      },
-      onMessages: (fsMessages) => {
-        if (unmounted) return;
-        setLoadingInitial(false);
-        firestoreHasMoreRef.current = fsMessages.length >= 100;
-        setHasMoreHistory(serverHasMoreRef.current || firestoreHasMoreRef.current);
-        mergeIncomingMessagesRef.current(fsMessages, 'firestore');
-        if (shouldAutoScrollRef.current) {
-          window.requestAnimationFrame(() => scrollToBottomRef.current(false));
-        }
-      },
-      onError: () => {
-        if (!unmounted) {
-          setFirestoreConnected(false);
-        }
-      },
-    }).then((unsub) => {
-      if (unmounted) {
-        unsub();
-      } else {
-        unsubscribeFirestore = unsub;
-      }
-    });
 
     const fetchSnapshot = async () => {
       try {
@@ -937,7 +898,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         releaseActiveWs();
         releaseActiveWs = null;
       }
-      unsubscribeFirestore();
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
