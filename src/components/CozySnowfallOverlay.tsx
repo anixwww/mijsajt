@@ -15,6 +15,59 @@ interface Snowflake {
   warmTint: boolean;
 }
 
+const TARGET_FRAME_INTERVAL_MS = 32; // ~31 FPS — smooth gentle drift at half GPU/CPU cost
+const SPRITE_SIZE = 48;
+
+interface SnowflakeSprites {
+  crispCool: HTMLCanvasElement;
+  crispWarm: HTMLCanvasElement;
+  bokehCool: HTMLCanvasElement;
+  bokehWarm: HTMLCanvasElement;
+}
+
+let cachedSprites: SnowflakeSprites | null = null;
+
+function createSpriteCanvas(rgb: string, soft: boolean): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = SPRITE_SIZE;
+  c.height = SPRITE_SIZE;
+  const sctx = c.getContext('2d');
+  if (!sctx) return c;
+  const half = SPRITE_SIZE / 2;
+  if (soft) {
+    const grad = sctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0, `rgba(${rgb}, 1)`);
+    grad.addColorStop(0.45, `rgba(${rgb}, 0.58)`);
+    grad.addColorStop(1, `rgba(${rgb}, 0)`);
+    sctx.fillStyle = grad;
+    sctx.beginPath();
+    sctx.arc(half, half, half, 0, Math.PI * 2);
+    sctx.fill();
+  } else {
+    const grad = sctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0, `rgba(${rgb}, 1)`);
+    grad.addColorStop(0.7, `rgba(${rgb}, 0.9)`);
+    grad.addColorStop(1, `rgba(${rgb}, 0)`);
+    sctx.fillStyle = grad;
+    sctx.beginPath();
+    sctx.arc(half, half, half, 0, Math.PI * 2);
+    sctx.fill();
+  }
+  return c;
+}
+
+function getSnowflakeSprites(): SnowflakeSprites {
+  if (!cachedSprites) {
+    cachedSprites = {
+      crispCool: createSpriteCanvas('244, 241, 234', false),
+      crispWarm: createSpriteCanvas('253, 240, 208', false),
+      bokehCool: createSpriteCanvas('244, 241, 234', true),
+      bokehWarm: createSpriteCanvas('253, 240, 208', true),
+    };
+  }
+  return cachedSprites;
+}
+
 function getViewportSize(): { width: number; height: number } {
   if (typeof window === 'undefined') return { width: 0, height: 0 };
   const width = window.innerWidth || document.documentElement?.clientWidth || 0;
@@ -61,7 +114,6 @@ function createSnowflake(width: number, height: number, scatterY: boolean): Snow
     phase: Math.random() * Math.PI * 2,
     opacity,
     layer,
-    // Subtle candlelight champagne warmth on occasional flakes
     warmTint: Math.random() < 0.18,
   };
 }
@@ -71,14 +123,19 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
   const activeRef = useRef(active);
   const masterAlphaRef = useRef(0);
   const startLoopRef = useRef<(() => void) | null>(null);
+  const stopLoopRef = useRef<(() => void) | null>(null);
   const isVisible = usePageVisibility();
+  const isVisibleRef = useRef(isVisible);
 
   activeRef.current = active;
+  isVisibleRef.current = isVisible;
 
   useEffect(() => {
     if (active && isVisible) {
       masterAlphaRef.current = Math.max(masterAlphaRef.current, 0.08);
       startLoopRef.current?.();
+    } else if (!isVisible) {
+      stopLoopRef.current?.();
     }
   }, [active, isVisible]);
 
@@ -89,6 +146,7 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
+    const sprites = getSnowflakeSprites();
     const initialSize = getViewportSize();
     let width = initialSize.width;
     let height = initialSize.height;
@@ -139,13 +197,24 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
 
     let rafId = 0;
     let running = false;
-    let lastTime = performance.now();
+    let lastDrawTime = performance.now();
     let elapsed = 0;
 
     const renderFrame = (now: number) => {
-      const rawDt = (now - lastTime) / 1000;
-      lastTime = now;
-      const dt = Math.min(Math.max(rawDt, 0), 0.05);
+      if (!running || !isVisibleRef.current) {
+        running = false;
+        rafId = 0;
+        return;
+      }
+
+      const deltaMs = now - lastDrawTime;
+      if (deltaMs < TARGET_FRAME_INTERVAL_MS) {
+        rafId = window.requestAnimationFrame(renderFrame);
+        return;
+      }
+
+      lastDrawTime = now - (deltaMs % TARGET_FRAME_INTERVAL_MS);
+      const dt = Math.min(Math.max(deltaMs / 1000, 0), 0.08);
 
       if (width <= 0 || height <= 0) {
         resize();
@@ -185,26 +254,22 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
             f.x = -24;
           }
 
-          const alpha = f.opacity * masterAlpha;
-          const rgb = f.warmTint ? '253, 240, 208' : '244, 241, 234';
+          ctx.globalAlpha = f.opacity * masterAlpha;
+          const radius =
+            f.layer === 0 ? f.radius * 1.15 : f.radius * (f.layer === 2 ? 2.15 : 1.55);
+          const size = radius * 2;
+          const sprite =
+            f.layer === 0
+              ? f.warmTint
+                ? sprites.crispWarm
+                : sprites.crispCool
+              : f.warmTint
+                ? sprites.bokehWarm
+                : sprites.bokehCool;
 
-          if (f.layer === 0) {
-            ctx.fillStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
-            ctx.beginPath();
-            ctx.arc(drawX, f.y, f.radius, 0, Math.PI * 2);
-            ctx.fill();
-          } else {
-            const outerR = f.radius * (f.layer === 2 ? 2.15 : 1.55);
-            const grad = ctx.createRadialGradient(drawX, f.y, 0, drawX, f.y, outerR);
-            grad.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
-            grad.addColorStop(0.5, `rgba(${rgb}, ${(alpha * 0.55).toFixed(3)})`);
-            grad.addColorStop(1, `rgba(${rgb}, 0)`);
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(drawX, f.y, outerR, 0, Math.PI * 2);
-            ctx.fill();
-          }
+          ctx.drawImage(sprite, drawX - radius, f.y - radius, size, size);
         }
+        ctx.globalAlpha = 1;
       }
 
       if (isNowActive || masterAlpha > 0.005) {
@@ -216,18 +281,27 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
     };
 
     const startLoop = () => {
-      if (running || !isVisible) return;
+      if (running || !isVisibleRef.current) return;
       if (width <= 0 || height <= 0) {
         resize();
       }
       running = true;
-      lastTime = performance.now();
+      lastDrawTime = performance.now();
       rafId = window.requestAnimationFrame(renderFrame);
     };
 
-    startLoopRef.current = startLoop;
+    const stopLoop = () => {
+      running = false;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
 
-    if (isVisible && (activeRef.current || masterAlphaRef.current > 0.005)) {
+    startLoopRef.current = startLoop;
+    stopLoopRef.current = stopLoop;
+
+    if (isVisibleRef.current && (activeRef.current || masterAlphaRef.current > 0.005)) {
       if (activeRef.current) {
         masterAlphaRef.current = Math.max(masterAlphaRef.current, 0.08);
       }
@@ -236,11 +310,11 @@ export function CozySnowfallOverlay({ active }: { active: boolean }) {
 
     return () => {
       startLoopRef.current = null;
-      running = false;
-      if (rafId) window.cancelAnimationFrame(rafId);
+      stopLoopRef.current = null;
+      stopLoop();
       window.removeEventListener('resize', resize);
     };
-  }, [isVisible]);
+  }, []);
 
   return (
     <canvas
