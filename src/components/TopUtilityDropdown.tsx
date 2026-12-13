@@ -12,17 +12,20 @@ import {
   ExternalLink,
   KeyRound,
   LayoutDashboard,
+  Lightbulb,
   LogOut,
   Mail,
   Menu,
-  MessageSquare,
-  Palette,
+  MessageSquarePlus,
+  MessagesSquare,
+  Newspaper,
   Pencil,
   RefreshCw,
+  Snowflake,
+  Sparkles,
   Trash2,
   Table,
   User,
-  UserX,
   X,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
@@ -31,28 +34,41 @@ import { getMessagingInstance } from '../firebase.ts';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { useAuthStore, writeRememberedGuestHint } from '../store/useAuthStore.ts';
 import { retainPwaUpdater, usePwaUpdateStore } from '../store/usePwaUpdateStore.ts';
-import { useUiStore, type SiteTheme } from '../store/useUiStore.ts';
+import { useCatalogStore } from '../store/useCatalogStore.ts';
+import { useUiStore } from '../store/useUiStore.ts';
 import type { FeedbackRecord, GuestUser, UserTopBadges } from '../types.ts';
 import { SITE_VERSION } from '../constants/siteVersion.ts';
 import { trackClick } from '../utils/analytics.ts';
-import { fetchLeaderboardShared } from '../utils/leaderboardSync.ts';
-import {
-  getEnabledChatFiltersCount,
-  useChatSystemFilters,
-  type ChatSystemNotificationFilters,
-} from '../utils/chatFeedSettings.ts';
 import {
   getFestiveLightsSummary,
-  resolveFestivePaletteTheme,
   useFestiveLightsSettings,
   type FestiveLightsSettings,
 } from '../utils/festiveLights.ts';
-import { FestiveLightsSettingsPanel } from './FestiveLightsSettingsPanel.tsx';
-import { PinPad } from './PinPad.tsx';
-import { PWAInstallGuideModal } from './PWAInstallButton.tsx';
+import { fetchLeaderboardShared } from '../utils/leaderboardSync.ts';
 import { UserRankBadges } from './UserRankBadges.tsx';
-import { GuestAvatarPickerPanel } from './guest/GuestAvatarPickerPanel.tsx';
-import { NotificationBellControl } from './NotificationBellControl.tsx';
+const FestiveLightsSettingsPanel = lazy(() =>
+  import('./FestiveLightsSettingsPanel.tsx').then((m) => ({
+    default: m.FestiveLightsSettingsPanel,
+  }))
+);
+const MarqueeSettingsPanel = lazy(() =>
+  import('./MarqueeSettingsPanel.tsx').then((m) => ({
+    default: m.MarqueeSettingsPanel,
+  }))
+);
+const PinPad = lazy(() =>
+  import('./PinPad.tsx').then((m) => ({ default: m.PinPad }))
+);
+const PWAInstallGuideModal = lazy(() =>
+  import('./PWAInstallButton.tsx').then((m) => ({
+    default: m.PWAInstallGuideModal,
+  }))
+);
+const GuestAvatarPickerPanel = lazy(() =>
+  import('./guest/GuestAvatarPickerPanel.tsx').then((m) => ({
+    default: m.GuestAvatarPickerPanel,
+  }))
+);
 const SiteFeedbackModal = lazy(() =>
   import('./SiteFeedbackModal.tsx').then((m) => ({ default: m.SiteFeedbackModal }))
 );
@@ -60,13 +76,13 @@ const SiteFeedbackModal = lazy(() =>
 interface TopUtilityDropdownProps {
   guestUser?: GuestUser | null;
   getGuestToken?: (forceRefresh?: boolean) => Promise<string | null>;
+  getAdminToken?: () => Promise<string | null>;
   onUserUpdated?: (user: GuestUser) => void;
   onCatalogUpdated?: () => void;
   siteFeedbackItems?: FeedbackRecord[];
   onSiteFeedbackItemsChange?: (items: FeedbackRecord[]) => void;
   unreadFeedbackRepliesCount?: number;
   isAdmin?: boolean;
-  getAdminToken?: (forceRefresh?: boolean) => Promise<string | null>;
   onFeedbackRepliesMarkedRead?: () => void;
   onOpenAuthorStudio?: () => void;
   initialMenuOpen?: boolean;
@@ -93,97 +109,6 @@ function formatRegisteredDate(createdAt?: string): string | null {
     month: 'short',
     year: 'numeric',
   });
-}
-
-function FestiveLightsIcon({
-  active,
-  className = 'w-4 h-4',
-}: {
-  active: boolean;
-  className?: string;
-}) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.85}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      <path d="M12 3.5v2.2" />
-      <path d="M12 18.3v2.2" />
-      <path d="M3.5 12h2.2" />
-      <path d="M18.3 12h2.2" />
-      <path
-        d="M12 6.8c.55 2.7 2.5 4.65 5.2 5.2-2.7.55-4.65 2.5-5.2 5.2-.55-2.7-2.5-4.65-5.2-5.2 2.7-.55 4.65-2.5 5.2-5.2Z"
-        fill={active ? 'currentColor' : 'none'}
-        fillOpacity={active ? 0.25 : 0}
-      />
-    </svg>
-  );
-}
-
-function SnowfallIcon({
-  active,
-  className = 'w-4 h-4',
-}: {
-  active: boolean;
-  className?: string;
-}) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.8}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      <path d="M12 3v18" />
-      <path d="M4.2 7.5l15.6 9" />
-      <path d="M19.8 7.5l-15.6 9" />
-      <path d="M9.5 5.2L12 7.4l2.5-2.2" />
-      <path d="M9.5 18.8L12 16.6l2.5 2.2" />
-      {active && <circle cx="12" cy="12" r="2" fill="currentColor" fillOpacity={0.28} stroke="none" />}
-    </svg>
-  );
-}
-
-function WarmReadingLightIcon({
-  active,
-  className = 'w-4 h-4',
-}: {
-  active: boolean;
-  className?: string;
-}) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.8}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      <path d="M9 18h6" />
-      <path d="M10 21h4" />
-      <path
-        d="M15.1 14.8c.95-.95 1.9-2.25 1.9-4.05a5 5 0 1 0-10 0c0 1.8.95 3.1 1.9 4.05.45.45.75 1.05.85 1.7h4.5c.1-.65.4-1.25.85-1.7Z"
-        fill={active ? 'currentColor' : 'none'}
-        fillOpacity={active ? 0.24 : 0}
-      />
-      <path d="M12 2.5v1.3" />
-      <path d="M4.6 5.6l.95.95" />
-      <path d="M19.4 5.6l-.95.95" />
-    </svg>
-  );
 }
 
 function ToggleSwitchControl({
@@ -231,13 +156,13 @@ function ToggleSwitchControl({
 export function TopUtilityDropdown({
   guestUser,
   getGuestToken,
+  getAdminToken,
   onUserUpdated,
   onCatalogUpdated,
   siteFeedbackItems,
   onSiteFeedbackItemsChange,
   unreadFeedbackRepliesCount = 0,
   isAdmin = false,
-  getAdminToken,
   onFeedbackRepliesMarkedRead,
   onOpenAuthorStudio,
   initialMenuOpen = false,
@@ -245,7 +170,6 @@ export function TopUtilityDropdown({
   onLogout,
 }: TopUtilityDropdownProps) {
   const [menuOpen, setMenuOpen] = useState(initialMenuOpen);
-  const [bellCloseSignal, setBellCloseSignal] = useState(0);
   const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const feedbackOpen = useUiStore((s) => s.feedbackModalOpen);
   const setFeedbackOpen = useUiStore((s) => s.setFeedbackModalOpen);
@@ -283,8 +207,8 @@ export function TopUtilityDropdown({
     isInIframe: isPWAInIframe,
     install: installPWA,
   } = usePWAInstall();
-  const updateAvailable = usePwaUpdateStore((s) => s.updateAvailable);
   const isUpdatingApp = usePwaUpdateStore((s) => s.isUpdating);
+  const updateAvailable = usePwaUpdateStore((s) => s.updateAvailable);
   const forceUpdateApp = usePwaUpdateStore((s) => s.forceUpdateApp);
 
   useEffect(() => retainPwaUpdater(), []);
@@ -300,22 +224,18 @@ export function TopUtilityDropdown({
 
   const [festiveLights, updateFestiveLights] = useFestiveLightsSettings();
   const [festiveLightsExpanded, setFestiveLightsExpanded] = useState(false);
-  const festivePaletteTheme = resolveFestivePaletteTheme(
-    festiveLights.palette,
-    festiveLights.customColor
-  );
-
-  const siteTheme = useUiStore((s) => s.siteTheme);
-  const setSiteTheme = useUiStore((s) => s.setSiteTheme);
-  const [themesExpanded, setThemesExpanded] = useState(false);
+  const [marqueeSettingsExpanded, setMarqueeSettingsExpanded] = useState(false);
+  const homeMarquee = useCatalogStore((s) => s.catalog?.homeMarquee ?? s.homeShell?.homeMarquee);
 
   const snowfallEnabled = useUiStore((s) => s.snowfallEnabled);
   const setSnowfallEnabled = useUiStore((s) => s.setSnowfallEnabled);
   const heroMarqueeVisible = useUiStore((s) => s.heroMarqueeVisible);
   const setHeroMarqueeVisible = useUiStore((s) => s.setHeroMarqueeVisible);
-  const [chatFilters, updateChatFilters] = useChatSystemFilters();
-  const [chatSettingsExpanded, setChatSettingsExpanded] = useState(false);
-  const enabledChatFiltersCount = getEnabledChatFiltersCount(chatFilters);
+  const heroNewsVisible = useUiStore((s) => s.heroNewsVisible);
+  const setHeroNewsVisible = useUiStore((s) => s.setHeroNewsVisible);
+  const homeChatVisible = useUiStore((s) => s.homeChatVisible);
+  const setHomeChatVisible = useUiStore((s) => s.setHomeChatVisible);
+  const setChatOpen = useUiStore((s) => s.setChatOpen);
 
   const [warmReadingLightEnabled, setWarmReadingLightEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -485,7 +405,7 @@ export function TopUtilityDropdown({
       try {
         const token = getGuestToken ? await getGuestToken() : null;
         const json = await fetchLeaderboardShared({ token });
-        if (!active || !json) return;
+        if (!json || !active) return;
         setLiveBadges(json.currentUserBadges);
       } catch {
         // Ignore transient badge fetch errors
@@ -873,17 +793,6 @@ export function TopUtilityDropdown({
     }
   };
 
-  const handleSelectSiteTheme = (nextTheme: SiteTheme) => {
-    setSiteTheme(nextTheme);
-    trackClick(
-      `settings:theme_${nextTheme}`,
-      `Тема: ${nextTheme === 'aurora' ? 'Полярне сяйво' : 'Стандартна'}`,
-      'action'
-    );
-  };
-
-
-
   const handleToggleSnowfall = () => {
     const next = !snowfallEnabled;
     setSnowfallEnabled(next);
@@ -904,17 +813,21 @@ export function TopUtilityDropdown({
     );
   };
 
-  const handleToggleChatFilter = (
-    key: keyof ChatSystemNotificationFilters,
-    label: string
-  ) => {
-    const nextValue = !chatFilters[key];
-    updateChatFilters({ [key]: nextValue });
+  const handleToggleHeroNewsVisible = () => {
+    const next = !heroNewsVisible;
+    setHeroNewsVisible(next);
     trackClick(
-      `settings:chat_filter_${key}`,
-      `Фільтр чату (${label}): ${nextValue ? 'Увімкнено' : 'Вимкнено'}`,
+      'settings:hero_news',
+      `Новини на головній: ${next ? 'Показано' : 'Приховано'}`,
       'action'
     );
+  };
+
+  const handleToggleHomeChatVisible = () => {
+    const next = !homeChatVisible;
+    setHomeChatVisible(next);
+    if (!next) setChatOpen(false);
+    trackClick('settings:home_chat', `Чат на головній: ${next ? 'Увімкнено' : 'Вимкнено'}`, 'action');
   };
 
   const handleToggleWarmReadingLight = () => {
@@ -1087,27 +1000,18 @@ export function TopUtilityDropdown({
 
   const handleForceUpdateFromMenu = () => {
     trackClick('pwa:force_update_menu', 'Оновлення додатку (меню)', 'action');
+    setMenuOpen(false);
     void forceUpdateApp();
   };
 
   return (
     <div className="relative flex flex-col items-end gap-2">
       <div className="flex items-center gap-1 sm:gap-1.5">
-        <NotificationBellControl
-          isAdmin={isAdmin}
-          guestUser={guestUser}
-          getAdminToken={getAdminToken}
-          getGuestToken={getGuestToken}
-          externalOpenSignal={bellCloseSignal}
-          onBeforeOpen={() => setMenuOpen(false)}
-        />
-
         {isAdmin && onOpenAuthorStudio && (
           <button
             type="button"
             onClick={() => {
               setMenuOpen(false);
-              setBellCloseSignal((n) => n + 1);
               trackClick('header:admin_studio', 'Кнопка адмін-панелі', 'action');
               onOpenAuthorStudio();
             }}
@@ -1124,28 +1028,20 @@ export function TopUtilityDropdown({
           <button
             type="button"
             onClick={() => {
-              setMenuOpen((prev) => {
-                const next = !prev;
-                if (next) setBellCloseSignal((n) => n + 1);
-                return next;
-              });
+              setMenuOpen((prev) => !prev);
             }}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             aria-label={menuOpen ? 'Закрити меню налаштувань' : 'Відкрити меню налаштувань'}
             title={
-              updateAvailable
-                ? 'Налаштування · Доступне оновлення додатку'
-                : unreadFeedbackRepliesCount > 0
-                  ? 'Налаштування · Є відповідь автора на ваш відгук'
-                  : 'Налаштування, сповіщення та відгук'
+              unreadFeedbackRepliesCount > 0
+                ? 'Налаштування · Є відповідь автора на ваш відгук'
+                : 'Налаштування, сповіщення та відгук'
             }
             className={`relative touch-surface inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl transition-colors duration-150 shrink-0 cursor-pointer ${
               menuOpen
                 ? 'bg-ink/[0.08] dark:bg-white/12 text-ink dark:text-cream'
-                : updateAvailable
-                  ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
-                  : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/10'
+                : 'text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-ink/[0.06] dark:hover:bg-white/10'
             }`}
           >
             {menuOpen ? (
@@ -1153,14 +1049,11 @@ export function TopUtilityDropdown({
             ) : (
               <Menu className="w-[18px] h-[18px]" strokeWidth={1.9} />
             )}
-            {(unreadFeedbackRepliesCount > 0 || updateAvailable) && !menuOpen && (
+            {unreadFeedbackRepliesCount > 0 && !menuOpen && (
               <span
                 aria-hidden="true"
                 className="absolute top-1.5 right-1.5 flex h-2 w-2"
               >
-                {updateAvailable && (
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                )}
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500 ring-[1.5px] ring-paper dark:ring-night" />
               </span>
             )}
@@ -1432,14 +1325,16 @@ export function TopUtilityDropdown({
                               : 'Повторіть новий ПІН-код'}
                         </p>
 
-                        <PinPad
-                          value={pinSetupInput}
-                          onChange={setPinSetupInput}
-                          onComplete={handlePinSetupDigitComplete}
-                          loading={pinSetupSaving}
-                          errorTrigger={pinSetupErrorTick}
-                          keyboardActive={menuOpen && Boolean(pinSetupStep)}
-                        />
+                        <Suspense fallback={null}>
+                          <PinPad
+                            value={pinSetupInput}
+                            onChange={setPinSetupInput}
+                            onComplete={handlePinSetupDigitComplete}
+                            loading={pinSetupSaving}
+                            errorTrigger={pinSetupErrorTick}
+                            keyboardActive={menuOpen && Boolean(pinSetupStep)}
+                          />
+                        </Suspense>
                       </div>
                     )}
 
@@ -1456,16 +1351,18 @@ export function TopUtilityDropdown({
 
                     {avatarPickerOpen && (
                       <div className="pt-1">
-                        <GuestAvatarPickerPanel
-                          currentPhotoUrl={guestUser.photoUrl}
-                          avatarPhotos={avatarPhotos}
-                          loadingAvatarPhotos={loadingAvatarPhotos}
-                          avatarUploading={avatarUploading}
-                          avatarSavingUrl={avatarSavingUrl}
-                          avatarFileInputRef={avatarFileInputRef}
-                          onAvatarFileChange={handleAvatarFileChange}
-                          onSelectAvatarPhoto={(url) => void handleSelectAvatarPhoto(url)}
-                        />
+                        <Suspense fallback={null}>
+                          <GuestAvatarPickerPanel
+                            currentPhotoUrl={guestUser.photoUrl}
+                            avatarPhotos={avatarPhotos}
+                            loadingAvatarPhotos={loadingAvatarPhotos}
+                            avatarUploading={avatarUploading}
+                            avatarSavingUrl={avatarSavingUrl}
+                            avatarFileInputRef={avatarFileInputRef}
+                            onAvatarFileChange={handleAvatarFileChange}
+                            onSelectAvatarPhoto={(url) => void handleSelectAvatarPhoto(url)}
+                          />
+                        </Suspense>
                       </div>
                     )}
                   </div>
@@ -1553,230 +1450,6 @@ export function TopUtilityDropdown({
 
                 <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
 
-                {/* Site Themes Button & Switcher */}
-                <div>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    aria-expanded={themesExpanded}
-                    onClick={() => setThemesExpanded((prev) => !prev)}
-                    className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none text-left"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors bg-paper-sand dark:bg-night-elevated ${
-                          siteTheme === 'aurora'
-                            ? 'text-emerald-600 dark:text-emerald-300'
-                            : 'text-pine dark:text-silver'
-                        }`}
-                      >
-                        <Palette className="w-4 h-4" strokeWidth={1.9} />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                          Теми
-                        </p>
-                        <p className="text-xs text-ink-muted dark:text-parchment truncate">
-                          {siteTheme === 'aurora' ? 'Полярне сяйво' : 'Стандартна'}
-                        </p>
-                      </div>
-                    </div>
-                    <ChevronDown
-                      className={`w-4 h-4 text-ink-muted dark:text-parchment shrink-0 transition-transform duration-200 ${
-                        themesExpanded ? 'rotate-180' : ''
-                      }`}
-                      strokeWidth={2}
-                    />
-                  </button>
-
-                  {themesExpanded && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      role="radiogroup"
-                      aria-label="Вибір теми оформлення"
-                      className="mx-1 mt-1 mb-1.5 rounded-xl bg-paper-warm/80 dark:bg-night-card/90 border border-black/[0.06] dark:border-white/[0.08] p-2 space-y-1.5"
-                    >
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={siteTheme === 'default'}
-                        onClick={() => handleSelectSiteTheme('default')}
-                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-left ${
-                          siteTheme === 'default'
-                            ? 'bg-white/90 dark:bg-night-elevated ring-1 ring-black/15 dark:ring-white/25'
-                            : 'hover:bg-white/60 dark:hover:bg-night-surface'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            aria-hidden="true"
-                            className="w-6 h-6 rounded-md shrink-0 ring-1 ring-white/15 bg-gradient-to-br from-[#181818] via-[#222222] to-[#323232]"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                              Стандартна
-                            </p>
-                            <p className="text-xs text-ink-muted dark:text-parchment/75 truncate">
-                              Класичний темний фон
-                            </p>
-                          </div>
-                        </div>
-                        {siteTheme === 'default' && (
-                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" strokeWidth={2.2} />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={siteTheme === 'aurora'}
-                        onClick={() => handleSelectSiteTheme('aurora')}
-                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-left ${
-                          siteTheme === 'aurora'
-                            ? 'bg-white/90 dark:bg-night-elevated ring-1 ring-emerald-500/45 dark:ring-emerald-400/50'
-                            : 'hover:bg-white/60 dark:hover:bg-night-surface'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            aria-hidden="true"
-                            className="w-6 h-6 rounded-md shrink-0 ring-1 ring-white/20"
-                            style={{
-                              background:
-                                'linear-gradient(135deg, #040911 10%, #24E08C 52%, #C8326E 92%)',
-                            }}
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                              Полярне сяйво
-                            </p>
-                            <p className="text-xs text-ink-muted dark:text-parchment/75 truncate">
-                              Живі атмосферні хвилі
-                            </p>
-                          </div>
-                        </div>
-                        {siteTheme === 'aurora' && (
-                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" strokeWidth={2.2} />
-                        )}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
-
-                {/* Site Themes Button & Switcher */}
-                <div>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    aria-expanded={themesExpanded}
-                    onClick={() => setThemesExpanded((prev) => !prev)}
-                    className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none text-left"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors bg-paper-sand dark:bg-night-elevated ${
-                          siteTheme === 'aurora'
-                            ? 'text-emerald-600 dark:text-emerald-300'
-                            : 'text-pine dark:text-silver'
-                        }`}
-                      >
-                        <Palette className="w-4 h-4" strokeWidth={1.9} />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                          Теми
-                        </p>
-                        <p className="text-xs text-ink-muted dark:text-parchment truncate">
-                          {siteTheme === 'aurora' ? 'Полярне сяйво' : 'Стандартна'}
-                        </p>
-                      </div>
-                    </div>
-                    <ChevronDown
-                      className={`w-4 h-4 text-ink-muted dark:text-parchment shrink-0 transition-transform duration-200 ${
-                        themesExpanded ? 'rotate-180' : ''
-                      }`}
-                      strokeWidth={2}
-                    />
-                  </button>
-
-                  {themesExpanded && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      role="radiogroup"
-                      aria-label="Вибір теми оформлення"
-                      className="mx-1 mt-1 mb-1.5 rounded-xl bg-paper-warm/80 dark:bg-night-card/90 border border-black/[0.06] dark:border-white/[0.08] p-2 space-y-1.5"
-                    >
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={siteTheme === 'default'}
-                        onClick={() => handleSelectSiteTheme('default')}
-                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-left ${
-                          siteTheme === 'default'
-                            ? 'bg-white/90 dark:bg-night-elevated ring-1 ring-black/15 dark:ring-white/25'
-                            : 'hover:bg-white/60 dark:hover:bg-night-surface'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            aria-hidden="true"
-                            className="w-6 h-6 rounded-md shrink-0 ring-1 ring-white/15 bg-gradient-to-br from-[#181818] via-[#222222] to-[#323232]"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                              Стандартна
-                            </p>
-                            <p className="text-xs text-ink-muted dark:text-parchment/75 truncate">
-                              Класичний темний фон
-                            </p>
-                          </div>
-                        </div>
-                        {siteTheme === 'default' && (
-                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" strokeWidth={2.2} />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={siteTheme === 'aurora'}
-                        onClick={() => handleSelectSiteTheme('aurora')}
-                        className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-lg transition-colors cursor-pointer text-left ${
-                          siteTheme === 'aurora'
-                            ? 'bg-white/90 dark:bg-night-elevated ring-1 ring-emerald-500/45 dark:ring-emerald-400/50'
-                            : 'hover:bg-white/60 dark:hover:bg-night-surface'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            aria-hidden="true"
-                            className="w-6 h-6 rounded-md shrink-0 ring-1 ring-white/20"
-                            style={{
-                              background:
-                                'linear-gradient(135deg, #040911 10%, #24E08C 52%, #C8326E 92%)',
-                            }}
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                              Полярне сяйво
-                            </p>
-                            <p className="text-xs text-ink-muted dark:text-parchment/75 truncate">
-                              Живі атмосферні хвилі
-                            </p>
-                          </div>
-                        </div>
-                        {siteTheme === 'aurora' && (
-                          <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" strokeWidth={2.2} />
-                        )}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
-
                 {/* Festive Bottom Navigation Illumination Toggle & Settings */}
                 <div>
                   <div
@@ -1792,17 +1465,8 @@ export function TopUtilityDropdown({
                     className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        style={
-                          festiveLights.enabled
-                            ? { color: festivePaletteTheme.accentHex }
-                            : undefined
-                        }
-                        className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors bg-paper-sand dark:bg-night-elevated ${
-                          festiveLights.enabled ? '' : 'text-pine dark:text-silver'
-                        }`}
-                      >
-                        <FestiveLightsIcon active={festiveLights.enabled} className="w-4 h-4" />
+                      <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                        <Sparkles className="w-4 h-4" strokeWidth={1.9} />
                       </span>
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-ink dark:text-cream truncate">
@@ -1843,10 +1507,12 @@ export function TopUtilityDropdown({
                   </div>
 
                   {festiveLights.enabled && festiveLightsExpanded && (
-                    <FestiveLightsSettingsPanel
-                      settings={festiveLights}
-                      onUpdate={handleUpdateFestiveLights}
-                    />
+                    <Suspense fallback={null}>
+                      <FestiveLightsSettingsPanel
+                        settings={festiveLights}
+                        onUpdate={handleUpdateFestiveLights}
+                      />
+                    </Suspense>
                   )}
                 </div>
 
@@ -1859,14 +1525,8 @@ export function TopUtilityDropdown({
                   className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                        snowfallEnabled
-                          ? 'bg-paper-sand dark:bg-night-elevated text-[#0284C7] dark:text-[#BAE6FD]'
-                          : 'bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver'
-                      }`}
-                    >
-                      <SnowfallIcon active={snowfallEnabled} className="w-4 h-4" />
+                    <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                      <Snowflake className="w-4 h-4" strokeWidth={1.9} />
                     </span>
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-ink dark:text-cream truncate">
@@ -1893,14 +1553,8 @@ export function TopUtilityDropdown({
                   className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                        warmReadingLightEnabled
-                          ? 'bg-paper-sand dark:bg-night-elevated text-[#D97706] dark:text-[#FBBF24]'
-                          : 'bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver'
-                      }`}
-                    >
-                      <WarmReadingLightIcon active={warmReadingLightEnabled} className="w-4 h-4" />
+                    <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                      <Lightbulb className="w-4 h-4" strokeWidth={1.9} />
                     </span>
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-ink dark:text-cream truncate">
@@ -1918,159 +1572,143 @@ export function TopUtilityDropdown({
                   />
                 </div>
 
+                {(guestUser || isAdmin) && (
+                  <>
+                    <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
+
+                    {/* Marquee Visibility Toggle & Admin Settings Row */}
+                    <div>
+                      <div
+                        role="menuitem"
+                        onClick={() => {
+                          if (isAdmin) {
+                            setMarqueeSettingsExpanded((prev) => !prev);
+                          } else {
+                            handleToggleMarqueeVisible();
+                          }
+                        }}
+                        className="flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                            <Activity className="w-4 h-4" strokeWidth={1.9} />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                              Біжуча стрічка
+                            </p>
+                            <p className="text-xs text-ink-muted dark:text-parchment truncate">
+                              {isAdmin && homeMarquee?.enabled === false
+                                ? 'Вимкнено для всіх'
+                                : heroMarqueeVisible
+                                  ? 'Показано'
+                                  : 'Приховано'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              aria-expanded={marqueeSettingsExpanded}
+                              aria-label="Налаштування біжучої стрічки"
+                              title="Налаштувати швидкість, кольори та блоки"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMarqueeSettingsExpanded((prev) => !prev);
+                              }}
+                              className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-ink-muted dark:text-parchment hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+                            >
+                              <ChevronDown
+                                className={`w-4 h-4 transition-transform duration-200 ${
+                                  marqueeSettingsExpanded ? 'rotate-180' : ''
+                                }`}
+                                strokeWidth={2}
+                              />
+                            </button>
+                          )}
+                          <ToggleSwitchControl
+                            checked={heroMarqueeVisible}
+                            label="Показувати або приховати біжучу стрічку"
+                            onToggle={handleToggleMarqueeVisible}
+                          />
+                        </div>
+                      </div>
+
+                      {isAdmin && marqueeSettingsExpanded && (
+                        <Suspense fallback={null}>
+                          <MarqueeSettingsPanel
+                            config={homeMarquee}
+                            getAdminToken={getAdminToken}
+                            getFallbackToken={fetchValidToken}
+                            onSaved={(next) => {
+                              useCatalogStore.getState().updateHomeFields({ homeMarquee: next });
+                            }}
+                          />
+                        </Suspense>
+                      )}
+                    </div>
+                  </>
+                )}
+
                 {guestUser && (
                   <>
                     <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
 
-                    {/* Marquee Visibility Toggle Row */}
+                    {/* Home News Visibility Toggle Row */}
                     <div
                       role="menuitem"
-                      onClick={handleToggleMarqueeVisible}
+                      onClick={handleToggleHeroNewsVisible}
                       className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors bg-paper-sand dark:bg-night-elevated ${
-                            heroMarqueeVisible
-                              ? 'text-amber-600 dark:text-amber-300'
-                              : 'text-pine dark:text-silver'
-                          }`}
-                        >
-                          <Activity className="w-4 h-4" strokeWidth={1.85} />
+                        <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                          <Newspaper className="w-4 h-4" strokeWidth={1.9} />
                         </span>
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                            Біжуча стрічка
+                            Новини на головній
                           </p>
                           <p className="text-xs text-ink-muted dark:text-parchment truncate">
-                            {heroMarqueeVisible ? 'Показано' : 'Приховано'}
+                            {heroNewsVisible ? 'Увімкнено' : 'Вимкнено'}
                           </p>
                         </div>
                       </div>
                       <ToggleSwitchControl
-                        checked={heroMarqueeVisible}
-                        label="Показувати або приховати біжучу стрічку"
-                        onToggle={handleToggleMarqueeVisible}
+                        checked={heroNewsVisible}
+                        label="Увімкнути або вимкнути новини на головній сторінці"
+                        onToggle={handleToggleHeroNewsVisible}
                       />
                     </div>
 
                     <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
-                    <div>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        aria-expanded={chatSettingsExpanded}
-                        onClick={() => setChatSettingsExpanded((prev) => !prev)}
-                        className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none text-left"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 bg-paper-sand dark:bg-night-elevated text-emerald-700 dark:text-emerald-300">
-                            <MessageSquare className="w-4 h-4" strokeWidth={1.85} />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                              Чат
-                            </p>
-                            <p className="text-xs text-ink-muted dark:text-parchment truncate">
-                              {enabledChatFiltersCount === 3
-                                ? 'Усі сповіщення увімкнено'
-                                : `Сповіщення в чаті: ${enabledChatFiltersCount}/3`}
-                            </p>
-                          </div>
+
+                    {/* Home Chat Visibility Toggle Row */}
+                    <div
+                      role="menuitem"
+                      onClick={handleToggleHomeChatVisible}
+                      className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                          <MessagesSquare className="w-4 h-4" strokeWidth={1.9} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-ink dark:text-cream truncate">
+                            Чат на головній
+                          </p>
+                          <p className="text-xs text-ink-muted dark:text-parchment truncate">
+                            {homeChatVisible ? 'Увімкнено' : 'Вимкнено'}
+                          </p>
                         </div>
-                        <ChevronDown
-                          className={`w-4 h-4 text-ink-muted dark:text-parchment shrink-0 transition-transform duration-200 ${
-                            chatSettingsExpanded ? 'rotate-180' : ''
-                          }`}
-                          strokeWidth={2}
-                        />
-                      </button>
-
-                      {chatSettingsExpanded && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="mx-1 mt-1 mb-1.5 rounded-xl bg-paper-warm/80 dark:bg-night-card/90 border border-black/[0.06] dark:border-white/[0.08] p-2.5 space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2 px-0.5">
-                            <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted dark:text-parchment/80">
-                              Сповіщення в чаті
-                            </span>
-                            <span className="text-xs font-mono tabular-nums text-ink-muted dark:text-parchment/70">
-                              {enabledChatFiltersCount}/3
-                            </span>
-                          </div>
-
-                          {/* Дії юзерів */}
-                          <div
-                            role="menuitemcheckbox"
-                            aria-checked={chatFilters.userActions}
-                            onClick={() => handleToggleChatFilter('userActions', 'дії юзерів')}
-                            className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/75 dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-ink dark:text-cream truncate">
-                                Дії юзерів
-                              </p>
-                              <p className="text-xs text-ink-muted dark:text-parchment/70 truncate">
-                                Лайки, оцінки та коментарі
-                              </p>
-                            </div>
-                            <ToggleSwitchControl
-                              size="sm"
-                              checked={chatFilters.userActions}
-                              label="Показувати сповіщення про дії юзерів у чаті"
-                              onToggle={() => handleToggleChatFilter('userActions', 'дії юзерів')}
-                            />
-                          </div>
-
-                          {/* Дії адміна */}
-                          <div
-                            role="menuitemcheckbox"
-                            aria-checked={chatFilters.adminActions}
-                            onClick={() => handleToggleChatFilter('adminActions', 'дії адміна')}
-                            className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/75 dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-ink dark:text-cream truncate">
-                                Дії адміна
-                              </p>
-                              <p className="text-xs text-ink-muted dark:text-parchment/70 truncate">
-                                Нові вірші, проза та товари
-                              </p>
-                            </div>
-                            <ToggleSwitchControl
-                              size="sm"
-                              checked={chatFilters.adminActions}
-                              label="Показувати сповіщення про дії адміна у чаті"
-                              onToggle={() => handleToggleChatFilter('adminActions', 'дії адміна')}
-                            />
-                          </div>
-
-                          {/* Донати */}
-                          <div
-                            role="menuitemcheckbox"
-                            aria-checked={chatFilters.donations}
-                            onClick={() => handleToggleChatFilter('donations', 'донати')}
-                            className="flex items-center justify-between gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/75 dark:hover:bg-night-surface transition-colors cursor-pointer select-none"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-ink dark:text-cream truncate">
-                                Донати
-                              </p>
-                              <p className="text-xs text-ink-muted dark:text-parchment/70 truncate">
-                                Подяки за підтримку у стрічці
-                              </p>
-                            </div>
-                            <ToggleSwitchControl
-                              size="sm"
-                              checked={chatFilters.donations}
-                              label="Показувати сповіщення про донати у чаті"
-                              onToggle={() => handleToggleChatFilter('donations', 'донати')}
-                            />
-                          </div>
-                        </div>
-                      )}
+                      </div>
+                      <ToggleSwitchControl
+                        checked={homeChatVisible}
+                        label="Показувати або приховувати чат на головній сторінці"
+                        onToggle={handleToggleHomeChatVisible}
+                      />
                     </div>
+
                   </>
                 )}
 
@@ -2086,7 +1724,7 @@ export function TopUtilityDropdown({
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
-                      <MessageSquare className="w-4 h-4" strokeWidth={1.9} />
+                      <MessageSquarePlus className="w-4 h-4" strokeWidth={1.9} />
                     </span>
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-ink dark:text-cream truncate">
@@ -2136,100 +1774,62 @@ export function TopUtilityDropdown({
                   </div>
                 </button>
 
-                <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={isUpdatingApp}
-                  onClick={handleForceUpdateFromMenu}
-                  className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl transition-all cursor-pointer text-left disabled:opacity-70 ${
-                    updateAvailable
-                      ? 'bg-emerald-500/12 dark:bg-emerald-500/15 ring-1 ring-emerald-500/40 hover:bg-emerald-500/18 dark:hover:bg-emerald-500/22 shadow-[0_0_18px_-6px_rgba(16,185,129,0.45)]'
-                      : 'hover:bg-paper-warm dark:hover:bg-night-surface'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                        updateAvailable
-                          ? 'bg-pear-pine-gradient text-white shadow-xs'
-                          : 'bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver'
-                      }`}
+                {updateAvailable && (
+                  <>
+                    <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isUpdatingApp}
+                      onClick={handleForceUpdateFromMenu}
+                      className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl transition-all cursor-pointer text-left disabled:opacity-70 hover:bg-paper-warm dark:hover:bg-night-surface"
                     >
-                      <RefreshCw
-                        className={`w-4 h-4 ${isUpdatingApp ? 'animate-spin' : ''}`}
-                        strokeWidth={1.9}
-                      />
-                    </span>
-                    <div className="min-w-0">
-                      <p
-                        className={`text-xs font-semibold truncate ${
-                          updateAvailable
-                            ? 'text-emerald-900 dark:text-emerald-200'
-                            : 'text-ink dark:text-cream'
-                        }`}
-                      >
-                        Оновлення
-                      </p>
-                      <p
-                        className={`text-xs truncate ${
-                          updateAvailable
-                            ? 'text-emerald-700 dark:text-emerald-300 font-medium'
-                            : 'text-ink-muted dark:text-parchment'
-                        }`}
-                      >
-                        {isUpdatingApp
-                          ? 'Оновлюємо застосунок...'
-                          : updateAvailable
-                            ? 'Доступна нова версія'
-                            : 'До останньої версії'}
-                      </p>
-                    </div>
-                  </div>
-                </button>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                          <RefreshCw
+                            className={`w-4 h-4 ${isUpdatingApp ? 'animate-spin' : ''}`}
+                            strokeWidth={1.9}
+                          />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate text-ink dark:text-cream">
+                            Доступна нова версія
+                          </p>
+                          <p className="text-xs truncate text-ink-muted dark:text-parchment">
+                            {isUpdatingApp ? 'Оновлюємо сайт...' : 'Натисніть, щоб оновити'}
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+                  </>
+                )}
 
                 {guestUser && onLogout && (
                   <>
                     <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
-                    <div className="space-y-1">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={async () => {
-                          setMenuOpen(false);
-                          await onLogout('lock');
-                        }}
-                        className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer text-left"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="w-8 h-8 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 inline-flex items-center justify-center shrink-0">
-                            <LogOut className="w-4 h-4" strokeWidth={1.9} />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 truncate">
-                              Вийти
-                            </p>
-                            <p className="text-xs text-ink-muted dark:text-parchment truncate">
-                              Завершити поточну сесію
-                            </p>
-                          </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={async () => {
+                        setMenuOpen(false);
+                        await onLogout('lock');
+                      }}
+                      className="w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer text-left"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-lg bg-paper-sand dark:bg-night-elevated text-pine dark:text-silver inline-flex items-center justify-center shrink-0">
+                          <LogOut className="w-4 h-4" strokeWidth={1.9} />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 truncate">
+                            Вийти
+                          </p>
+                          <p className="text-xs text-ink-muted dark:text-parchment truncate">
+                            Завершити поточну сесію
+                          </p>
                         </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={async () => {
-                          setMenuOpen(false);
-                          await onLogout('forget');
-                        }}
-                        title="Вийти та не запам’ятовувати акаунт на цьому пристрої"
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream hover:bg-paper-warm dark:hover:bg-night-surface transition-colors cursor-pointer text-left"
-                      >
-                        <UserX className="w-3.5 h-3.5 shrink-0 opacity-75" strokeWidth={1.85} />
-                        <span>Забути пристрій</span>
-                      </button>
-                    </div>
+                      </div>
+                    </button>
                   </>
                 )}
                 <div className="h-px bg-paper-stone/75 dark:bg-night-soft mx-1" />
@@ -2243,14 +1843,18 @@ export function TopUtilityDropdown({
         </div>
       </div>
 
-      <PWAInstallGuideModal
-        open={installGuideOpen}
-        onClose={() => setInstallGuideOpen(false)}
-        isIOS={isIOS}
-        isAndroid={isAndroid}
-        isMacSafari={isMacSafari}
-        isInIframe={isPWAInIframe}
-      />
+      {installGuideOpen && (
+        <Suspense fallback={null}>
+          <PWAInstallGuideModal
+            open={installGuideOpen}
+            onClose={() => setInstallGuideOpen(false)}
+            isIOS={isIOS}
+            isAndroid={isAndroid}
+            isMacSafari={isMacSafari}
+            isInIframe={isPWAInIframe}
+          />
+        </Suspense>
+      )}
 
       {feedbackOpen && (
         <Suspense fallback={null}>

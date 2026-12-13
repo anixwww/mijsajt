@@ -1,4 +1,3 @@
-import { LogIn } from 'lucide-react';
 import { AnimatePresence, LazyMotion, m, MotionConfig } from 'motion/react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -6,6 +5,7 @@ import {
   FALLBACK_AUTHOR_ABOUT_TEXT,
   FALLBACK_AUTHOR_PHOTO_URL,
   loadBlogSection,
+  loadGlobalChatModal,
   loadPoetrySection,
   loadProseSection,
   loadSongsSection,
@@ -15,23 +15,29 @@ import {
   SongsSection,
   StoreSection,
 } from './components/ConnectedSections.tsx';
+import { CosmicDoorButton, type DoorEnterOutcome } from './components/CosmicDoorButton.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { HeroSection } from './components/HeroSection.tsx';
-import { HomeShowcaseSection } from './components/HomeShowcaseSection.tsx';
+import { HeadphonesMiniPlayer } from './components/HeadphonesMiniPlayer.tsx';
+import { HeroSection, loadHeroCommunityHub, loadTopUtilityDropdown } from './components/HeroSection.tsx';
 import { SectionSkeleton } from './components/SectionSkeleton.tsx';
 import { FALLBACK_SOCIAL_LINKS } from './components/SocialIcons.tsx';
 
+const loadHomeShowcaseSection = () => import('./components/HomeShowcaseSection.tsx');
+const HomeShowcaseSection = lazy(() =>
+  loadHomeShowcaseSection().then((mod) => ({ default: mod.HomeShowcaseSection }))
+);
+const loadAppOverlays = () => import('./components/AppOverlays.tsx');
 const AppOverlays = lazy(() =>
-  import('./components/AppOverlays.tsx').then((mod) => ({ default: mod.AppOverlays }))
+  loadAppOverlays().then((mod) => ({ default: mod.AppOverlays }))
 );
 const PoetrySpaceBackdrop = lazy(() =>
   import('./components/PoetrySpaceBackdrop.tsx').then((mod) => ({
     default: mod.PoetrySpaceBackdrop,
   }))
 );
-const AuroraThemeBackdrop = lazy(() =>
-  import('./components/AuroraThemeBackdrop.tsx').then((mod) => ({
-    default: mod.AuroraThemeBackdrop,
+const SongsPlayerEngine = lazy(() =>
+  import('./components/SongsPlayerEngine.tsx').then((mod) => ({
+    default: mod.SongsPlayerEngine,
   }))
 );
 import { getFirebaseAuth, preloadGoogleAuthBundle } from './firebase.ts';
@@ -42,9 +48,11 @@ import { useUserRealtimeSync } from './hooks/useUserRealtimeSync.ts';
 import { useAuthStore } from './store/useAuthStore.ts';
 import { useCartStore } from './store/useCartStore.ts';
 import { useCatalogStore } from './store/useCatalogStore.ts';
-import { applyDocumentSiteTheme, useUiStore } from './store/useUiStore.ts';
+import { useUiStore } from './store/useUiStore.ts';
 import type {
   BlogPost,
+  GuestUser,
+  HomeMarqueeConfig,
   HomeRepeatersConfig,
   InterviewLinkItem,
   Poem,
@@ -55,7 +63,6 @@ import type {
   SocialLinkItem,
   StoreProduct,
 } from './types.ts';
-import { SongsPlayerEngine } from './components/SongsPlayerEngine.tsx';
 import {
   primeAudioSessionOnGesture,
   syncTriggerPauseSong,
@@ -79,13 +86,37 @@ import {
   syncNewSectionCounts,
 } from './utils/newItemsTracker.ts';
 import {
+  readPendingDonationJarIntent,
+  readPendingProseInvoice,
+  readPendingProseJarIntent,
+  readPendingStorePayment,
+} from './utils/pendingPayments.ts';
+import {
   getSectionUrl,
+  parseInitialReaderMode,
   parseInitialSecretSearch,
   parseLocationHash,
   updateDocumentSeoMetadata,
 } from './utils/urlRouting.ts';
+import { signInWithGoogleDirect } from './utils/googleAuthFlow.ts';
 
 const loadMotionFeatures = () => import('motion/react').then((mod) => mod.domAnimation);
+
+const ignorePreloadError = () => {
+  // Ignore transient chunk preload failures
+};
+
+function preloadHomeChunks(options: { includeCommunity: boolean; includeChat: boolean }): void {
+  void loadHomeShowcaseSection().catch(ignorePreloadError);
+  void loadAppOverlays().catch(ignorePreloadError);
+  void loadTopUtilityDropdown().catch(ignorePreloadError);
+  if (options.includeCommunity) {
+    void loadHeroCommunityHub().catch(ignorePreloadError);
+  }
+  if (options.includeChat) {
+    void loadGlobalChatModal().catch(ignorePreloadError);
+  }
+}
 
 const SECTION_TRANSITION_VARIANTS = {
   initial: {
@@ -115,9 +146,45 @@ const HOME_TRANSITION_VARIANTS = {
   },
 };
 
+const SESSION_DOOR_PASSED_KEY = 'dankiv_door_passed_v1';
+
+function readSessionDoorPassed(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(SESSION_DOOR_PASSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSessionDoorPassed(passed: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (passed) {
+      window.sessionStorage.setItem(SESSION_DOOR_PASSED_KEY, '1');
+    } else {
+      window.sessionStorage.removeItem(SESSION_DOOR_PASSED_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
+
+function hasInitialPaymentReturnParams(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return (
+    params.has('payment') ||
+    params.has('order') ||
+    params.has('orderCode') ||
+    params.has('invoiceId')
+  );
+}
+
 export default function App() {
   const initialLocation = useMemo(() => parseLocationHash(), []);
   const initialSecretSearch = useMemo(() => parseInitialSecretSearch(), []);
+  const initialReaderMode = useMemo(() => parseInitialReaderMode(), []);
 
   const didInitUrlStateRef = useRef(false);
   if (!didInitUrlStateRef.current) {
@@ -147,6 +214,7 @@ export default function App() {
   const updateBlogPost = useCatalogStore((s) => s.updateBlogPost);
   const updateProduct = useCatalogStore((s) => s.updateProduct);
   const setPoemViews = useCatalogStore((s) => s.setPoemViews);
+  const setProseViews = useCatalogStore((s) => s.setProseViews);
   const setBlogViews = useCatalogStore((s) => s.setBlogViews);
   const updateHomeFields = useCatalogStore((s) => s.updateHomeFields);
   const removeWeeklyPoem = useCatalogStore((s) => s.removeWeeklyPoem);
@@ -158,13 +226,12 @@ export default function App() {
   const authorStudioOpen = useUiStore((s) => s.authorStudioOpen);
   const authModalOpen = useUiStore((s) => s.authModalOpen);
   const chatOpen = useUiStore((s) => s.chatOpen);
+  const prewarmSongUrl = useUiStore((s) => s.prewarmSongUrl);
   const poetryBackdropStyle = useUiStore((s) => s.poetryBackdropStyle);
   const proseHomeBackdrop = useUiStore((s) => s.proseHomeBackdrop);
   const poetryImmersionMode = useUiStore((s) => s.poetryImmersionMode);
   const poetrySpaceState = useUiStore((s) => s.poetrySpaceState);
-  const siteTheme = useUiStore((s) => s.siteTheme);
   const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
-  const homeSongsMinimized = useUiStore((s) => s.homeSongsMinimized);
 
   const setActiveSection = useUiStore((s) => s.setActiveSection);
   const setDeepLinkItemId = useUiStore((s) => s.setDeepLinkItemId);
@@ -207,9 +274,8 @@ export default function App() {
     handleLogoutGuest,
   } = useAuthSession();
 
-  const { unreadFeedbackRepliesCount, handleOpenChatModal } = useUserRealtimeSync({
+  const { unreadFeedbackRepliesCount } = useUserRealtimeSync({
     getGuestToken,
-    getAdminToken,
     guestSessionTokenRef,
   });
 
@@ -219,6 +285,31 @@ export default function App() {
   });
 
   usePendingPaymentRecovery({ getGuestToken });
+
+  const [doorPassed, setDoorPassed] = useState<boolean>(() => readSessionDoorPassed());
+  const [secretAuthBypass, setSecretAuthBypass] = useState<boolean>(
+    () => initialLocation.isSecretAuth || initialSecretSearch
+  );
+  const [paymentReturnBypass, setPaymentReturnBypass] = useState<boolean>(
+    () =>
+      hasInitialPaymentReturnParams() ||
+      Boolean(
+        readPendingProseJarIntent() ||
+          readPendingProseInvoice() ||
+          readPendingStorePayment() ||
+          readPendingDonationJarIntent()
+      )
+  );
+
+  const markDoorPassed = useCallback(() => {
+    writeSessionDoorPassed(true);
+    setDoorPassed(true);
+  }, []);
+
+  const resetDoorPassed = useCallback(() => {
+    writeSessionDoorPassed(false);
+    setDoorPassed(false);
+  }, []);
 
   const isPoetryImmersed = activeSection === 'poetry' && poetryImmersionMode;
 
@@ -527,29 +618,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    applyDocumentSiteTheme(siteTheme);
-  }, [siteTheme]);
-
-  useEffect(() => {
-    const syncTabVisibilityClass = () => {
+    if (typeof document === 'undefined') return;
+    const syncVisibility = () => {
       document.documentElement.classList.toggle('app-tab-hidden', document.hidden);
     };
-    syncTabVisibilityClass();
-    document.addEventListener('visibilitychange', syncTabVisibilityClass);
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
     return () => {
-      document.removeEventListener('visibilitychange', syncTabVisibilityClass);
+      document.removeEventListener('visibilitychange', syncVisibility);
       document.documentElement.classList.remove('app-tab-hidden');
     };
-  }, []);
-
-  useEffect(() => {
-    const onThemeStorage = (e: StorageEvent) => {
-      if (e.key === 'dankiv_site_theme') {
-        useUiStore.getState().setSiteTheme(e.newValue === 'aurora' ? 'aurora' : 'default');
-      }
-    };
-    window.addEventListener('storage', onThemeStorage);
-    return () => window.removeEventListener('storage', onThemeStorage);
   }, []);
 
   useEffect(() => {
@@ -558,15 +636,13 @@ export default function App() {
       void preloadGoogleAuthBundle().catch(() => {});
     }
     if (
-      guestUser &&
-      (drawerOpen || authorStudioOpen || chatOpen) &&
+      (authModalOpen || drawerOpen || authorStudioOpen || chatOpen) &&
       !catalog
     ) {
       void fetchCatalog();
     }
   }, [
     authModalOpen,
-    guestUser,
     drawerOpen,
     authorStudioOpen,
     chatOpen,
@@ -599,6 +675,7 @@ export default function App() {
     const onLocationChange = () => {
       const parsed = parseLocationHash();
       if (parsed.isSecretAuth) {
+        setSecretAuthBypass(true);
         if (!isAdmin) {
           setAuthModalOpen(true);
         }
@@ -766,16 +843,13 @@ export default function App() {
       const ignorePrefetchError = () => {
         // Ignore transient AbortError / network errors during prefetch
       };
-      if (section !== 'home' && section !== 'songs' && !useCatalogStore.getState().catalog) {
-        void fetchCatalog();
-      }
       if (section === 'poetry') void loadPoetrySection().catch(ignorePrefetchError);
       else if (section === 'prose') void loadProseSection().catch(ignorePrefetchError);
       else if (section === 'blog') void loadBlogSection().catch(ignorePrefetchError);
       else if (section === 'store') void loadStoreSection().catch(ignorePrefetchError);
       else if (section === 'songs') void loadSongsSection().catch(ignorePrefetchError);
     },
-    [fetchCatalog]
+    []
   );
 
   const handleNavigate = useCallback(
@@ -953,6 +1027,13 @@ export default function App() {
     [setBlogViews]
   );
 
+  const handleProseViewed = useCallback(
+    (proseId: string, viewsCount: number) => {
+      setProseViews(proseId, viewsCount);
+    },
+    [setProseViews]
+  );
+
   const handleProductUpdated = useCallback(
     (updatedProduct: StoreProduct) => {
       markCatalogMutated();
@@ -1030,6 +1111,10 @@ export default function App() {
     (nextRepeaters: HomeRepeatersConfig) => updateHomeFields({ homeRepeaters: nextRepeaters }),
     [updateHomeFields]
   );
+  const handleHomeMarqueeUpdated = useCallback(
+    (nextMarquee: HomeMarqueeConfig) => updateHomeFields({ homeMarquee: nextMarquee }),
+    [updateHomeFields]
+  );
   const handleShowVisitorCounterUpdated = useCallback(
     (show: boolean) => updateHomeFields({ showVisitorCounter: show }),
     [updateHomeFields]
@@ -1093,6 +1178,10 @@ export default function App() {
   }, [cartProducts.length, setDrawerOpen, setDrawerTab]);
 
   const handleOpenAuthModalStable = useCallback(() => setAuthModalOpen(true), [setAuthModalOpen]);
+  const handlePreloadAuthOnIntent = useCallback(() => {
+    void getFirebaseAuth().catch(() => {});
+    void preloadGoogleAuthBundle().catch(() => {});
+  }, []);
   const handleSecretAdminTrigger = useCallback(() => {
     if (!isAdmin) {
       setAuthModalOpen(true);
@@ -1114,35 +1203,229 @@ export default function App() {
     [setDrawerOpen, setDrawerTab]
   );
 
-  const handlePreloadAuthOnIntent = useCallback(() => {
-    void getFirebaseAuth().catch(() => {});
-    void preloadGoogleAuthBundle().catch(() => {});
-  }, []);
+  const handleAuthenticatedWithDoor = useCallback(
+    (
+      user: GuestUser,
+      options?: { isAdmin?: boolean; sessionToken?: string; requiresGoogleForAdmin?: boolean }
+    ) => {
+      handleAuthenticatedGuest(user, options);
+      markDoorPassed();
+    },
+    [handleAuthenticatedGuest, markDoorPassed]
+  );
+
+  const handleLogoutWithDoorReset = useCallback(
+    async (mode: 'lock' | 'forget' = 'lock') => {
+      resetDoorPassed();
+      setSecretAuthBypass(false);
+      setPaymentReturnBypass(false);
+      await handleLogoutGuest(mode);
+    },
+    [handleLogoutGuest, resetDoorPassed]
+  );
+
+  useEffect(() => {
+    if (authSessionChecked && !guestUser && doorPassed) {
+      resetDoorPassed();
+    }
+  }, [authSessionChecked, doorPassed, guestUser, resetDoorPassed]);
+
+  const prevGuestForDoorRef = useRef<boolean>(Boolean(guestUser));
+  useEffect(() => {
+    const prev = prevGuestForDoorRef.current;
+    prevGuestForDoorRef.current = Boolean(guestUser);
+    if (!prev && guestUser && authModalOpen && !doorPassed) {
+      markDoorPassed();
+      setAuthModalOpen(false);
+    }
+  }, [authModalOpen, doorPassed, guestUser, markDoorPassed, setAuthModalOpen]);
+
+  const handleEnterDoor = useCallback(
+    async (waitForAnimation: () => Promise<void>): Promise<DoorEnterOutcome> => {
+      try {
+        preloadHomeChunks({
+          includeCommunity: true,
+          includeChat: useUiStore.getState().chatOpen,
+        });
+        const authState = useAuthStore.getState();
+
+        // Authorized user -> straight to Home after door animation
+        if (authState.guestUser && (guestSessionTokenRef.current || authState.hasFirebaseSession)) {
+          await waitForAnimation();
+          markDoorPassed();
+          return 'entered';
+        }
+
+        // Session already checked and user is unauthorized -> open Google popup immediately
+        // inside the click gesture without any intermediate modal.
+        if (authState.authSessionChecked && !authState.guestUser) {
+          const loginResult = await signInWithGoogleDirect({ selectAccount: true });
+          if (loginResult.status === 'success') {
+            await waitForAnimation();
+            handleAuthenticatedWithDoor(loginResult.user, {
+              isAdmin: loginResult.isAdmin,
+              sessionToken: loginResult.sessionToken,
+              requiresGoogleForAdmin: false,
+            });
+            return 'entered';
+          }
+          if (loginResult.status === 'popup_blocked') {
+            await waitForAnimation();
+            setAuthModalOpen(true);
+            return 'auth';
+          }
+          return 'error';
+        }
+
+        // Initial session check still in flight -> await it first
+        const hasSession = await ensureActiveSession({ throwOnNetworkError: true });
+        if (hasSession) {
+          await waitForAnimation();
+          markDoorPassed();
+          return 'entered';
+        }
+
+        const loginResult = await signInWithGoogleDirect({ selectAccount: true });
+        if (loginResult.status === 'success') {
+          await waitForAnimation();
+          handleAuthenticatedWithDoor(loginResult.user, {
+            isAdmin: loginResult.isAdmin,
+            sessionToken: loginResult.sessionToken,
+            requiresGoogleForAdmin: false,
+          });
+          return 'entered';
+        }
+        if (loginResult.status === 'popup_blocked') {
+          await waitForAnimation();
+          setAuthModalOpen(true);
+          return 'auth';
+        }
+        return 'error';
+      } catch {
+        return 'error';
+      }
+    },
+    [
+      ensureActiveSession,
+      guestSessionTokenRef,
+      handleAuthenticatedWithDoor,
+      markDoorPassed,
+      setAuthModalOpen,
+    ]
+  );
+
+  const isDoorBypassed =
+    activeSection !== 'home' ||
+    initialReaderMode ||
+    secretAuthBypass ||
+    paymentReturnBypass;
+  const isDoorVisible = activeSection === 'home' && !doorPassed && !isDoorBypassed;
+  const isSessionRestoringOnHome =
+    activeSection === 'home' && !isDoorVisible && !guestUser && !authSessionChecked;
+
+  useEffect(() => {
+    if (isDoorVisible) {
+      const idleWindow =
+        typeof window !== 'undefined'
+          ? (window as unknown as {
+              requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+              cancelIdleCallback?: (id: number) => void;
+            })
+          : null;
+
+      const hasRememberedGuest = Boolean(useAuthStore.getState().rememberedGuest);
+      const shouldIncludeChat = hasRememberedGuest && useUiStore.getState().chatOpen;
+      const runWarmup = () => {
+        preloadHomeChunks({
+          includeCommunity: hasRememberedGuest,
+          includeChat: shouldIncludeChat,
+        });
+      };
+      if (idleWindow?.requestIdleCallback) {
+        const idleId = idleWindow.requestIdleCallback(runWarmup, { timeout: 1500 });
+        return () => {
+          idleWindow.cancelIdleCallback?.(idleId);
+        };
+      }
+      const timerId = window.setTimeout(runWarmup, 250);
+      return () => window.clearTimeout(timerId);
+    }
+    if (activeSection === 'home') {
+      preloadHomeChunks({
+        includeCommunity: Boolean(guestUser),
+        includeChat: Boolean(guestUser && chatOpen),
+      });
+    }
+    return undefined;
+  }, [activeSection, chatOpen, guestUser, isDoorVisible]);
+
+  const hasCatalogData = Boolean(catalog);
+  useEffect(() => {
+    if (isDoorVisible || activeSection !== 'home' || !hasCatalogData) return;
+    if (typeof navigator !== 'undefined') {
+      const conn = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } })
+        .connection;
+      if (conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') {
+        return;
+      }
+    }
+
+    let cancelled = false;
+    let stepTimerId: number | null = null;
+    const loaders = [loadPoetrySection, loadProseSection, loadBlogSection, loadStoreSection];
+
+    const runStep = (idx: number) => {
+      if (cancelled || idx >= loaders.length) return;
+      void loaders[idx]().catch(ignorePreloadError);
+      if (idx + 1 < loaders.length) {
+        stepTimerId = window.setTimeout(() => runStep(idx + 1), 320);
+      }
+    };
+
+    const w =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+
+    if (w?.requestIdleCallback) {
+      const idleId = w.requestIdleCallback(() => runStep(0), { timeout: 2200 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+        if (stepTimerId !== null) window.clearTimeout(stepTimerId);
+      };
+    }
+
+    const startTimerId = window.setTimeout(() => runStep(0), 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimerId);
+      if (stepTimerId !== null) window.clearTimeout(stepTimerId);
+    };
+  }, [activeSection, hasCatalogData, isDoorVisible]);
 
   return (
     <LazyMotion features={loadMotionFeatures}>
       <MotionConfig reducedMotion="user">
         <div className="min-h-screen w-full flex flex-col hero-pine-bg text-[var(--text-ink)] relative overflow-x-clip transition-colors duration-300">
-          {siteTheme === 'aurora' && (
-            <Suspense fallback={null}>
-              <AuroraThemeBackdrop />
-            </Suspense>
-          )}
-          {guestUser && activeSection === 'poetry' && poetryBackdropStyle && (
+          {activeSection === 'poetry' && poetryBackdropStyle && (
             <div
               aria-hidden="true"
               className="fixed inset-0 z-0 pointer-events-none transition-colors duration-700 ease-out"
               style={poetryBackdropStyle}
             />
           )}
-          {guestUser && activeSection === 'prose' && proseHomeBackdrop && (
+          {activeSection === 'prose' && proseHomeBackdrop && (
             <div
               aria-hidden="true"
               className="hero-pine-bg fixed inset-0 z-0 pointer-events-none transition-colors duration-300"
             />
           )}
           <AnimatePresence>
-            {guestUser && isPoetryImmersed && (
+            {isPoetryImmersed && (
               <Suspense fallback={null}>
                 <PoetrySpaceBackdrop
                   key="poetry-space-backdrop"
@@ -1154,29 +1437,20 @@ export default function App() {
             )}
           </AnimatePresence>
           <main className="w-full flex-1 flex flex-col relative z-10">
-            {!guestUser ? (
-              !authSessionChecked ? (
-                <div
-                  className="w-full flex-1 min-h-[100dvh] hero-pine-bg"
-                  aria-busy="true"
-                  aria-label="Перевірка сесії"
+            {isDoorVisible ? (
+              <div className="w-full flex-1 flex items-center justify-center min-h-[100dvh] px-4">
+                <CosmicDoorButton
+                  onEnter={handleEnterDoor}
+                  isAuthModalOpen={authModalOpen}
+                  onPreloadAuth={handlePreloadAuthOnIntent}
                 />
-              ) : (
-                <div className="w-full flex-1 flex items-center justify-center min-h-[100dvh] px-4">
-                  <button
-                    type="button"
-                    onClick={handleOpenAuthModalStable}
-                    onPointerEnter={handlePreloadAuthOnIntent}
-                    onTouchStart={handlePreloadAuthOnIntent}
-                    onFocus={handlePreloadAuthOnIntent}
-                    aria-label="Увійти в акаунт"
-                    className="touch-surface inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 bg-transparent border-0 text-sm sm:text-base font-medium text-ink-muted dark:text-parchment hover:text-ink dark:hover:text-cream transition-all duration-150 active:scale-[0.97] cursor-pointer"
-                  >
-                    <LogIn className="w-4 h-4 shrink-0" strokeWidth={1.9} />
-                    <span>Увійти</span>
-                  </button>
-                </div>
-              )
+              </div>
+            ) : isSessionRestoringOnHome ? (
+              <div
+                className="w-full flex-1 min-h-[100dvh] hero-pine-bg"
+                aria-busy="true"
+                aria-label="Відновлення сесії"
+              />
             ) : loading && !homeViewData ? (
               <SectionSkeleton section={activeSection} />
             ) : loadError && !homeViewData ? (
@@ -1228,8 +1502,10 @@ export default function App() {
                   onAuthorAboutUpdated={handleAuthorAboutUpdated}
                   onContactEmailUpdated={handleContactEmailUpdated}
                   onSocialLinksUpdated={handleSocialLinksUpdated}
+                  onMonobankJarUpdated={handleMonobankJarUpdated}
                   onOpenAuthorStudio={handleOpenAuthorStudio}
                   onOpenAuthModal={handleOpenAuthModalStable}
+                  onPreloadAuth={handlePreloadAuthOnIntent}
                   onSecretAdminTrigger={handleSecretAdminTrigger}
                   guestUser={guestUser}
                   getGuestToken={getGuestToken}
@@ -1242,8 +1518,7 @@ export default function App() {
                   isAdmin={isAdmin}
                   getAdminToken={getAdminToken}
                   onOpenLeaderboard={handleOpenLeaderboardStable}
-                  onOpenChat={handleOpenChatModal}
-                  onLogout={handleLogoutGuest}
+                  onLogout={handleLogoutWithDoorReset}
                   activeSong={activeSong}
                   songPlaylist={songPlaylist}
                   activePlayingSongId={activeSong?.id ?? null}
@@ -1261,38 +1536,78 @@ export default function App() {
                       message="Не вдалося відобразити ретранслятори головної сторінки."
                       resetKeys={[catalog?.poems?.length, catalog?.prose?.length, catalog?.products?.length]}
                     >
-                      <HomeShowcaseSection
-                        poems={catalog?.poems ?? []}
-                        weeklyPoems={catalog?.weeklyPoems ?? []}
-                        prose={catalog?.prose ?? []}
-                        proseTags={catalog?.proseTags ?? []}
-                        blog={catalog?.blog ?? []}
-                        products={catalog?.products ?? []}
-                        recentFeedback={catalog?.recentFeedback ?? []}
-                        homeRepeaters={catalog?.homeRepeaters ?? homeViewData?.homeRepeaters}
-                        catalogLoaded={Boolean(catalog)}
-                        cartIds={cartIds}
-                        unlockedMap={unlockedMap}
-                        onNavigateSection={handleNavigate}
-                        onOpenPoem={handleOpenPoem}
-                        onOpenProse={handleOpenProse}
-                        onOpenBlog={handleOpenBlog}
-                        onOpenProduct={handleOpenProduct}
-                        onAddToCart={handleAddToCart}
-                        onOpenLibrary={handleOpenLibrary}
-                        quickActionsNode={quickActionsNode}
-                      />
+                      <Suspense fallback={<div className="w-full min-h-[420px]" aria-hidden="true" />}>
+                        <HomeShowcaseSection
+                          poems={catalog?.poems ?? []}
+                          weeklyPoems={catalog?.weeklyPoems ?? []}
+                          prose={catalog?.prose ?? []}
+                          weeklyProse={catalog?.weeklyProse ?? []}
+                          proseTags={catalog?.proseTags ?? []}
+                          blog={catalog?.blog ?? []}
+                          products={catalog?.products ?? []}
+                          recentFeedback={catalog?.recentFeedback ?? []}
+                          homeRepeaters={catalog?.homeRepeaters ?? homeViewData?.homeRepeaters}
+                          catalogLoaded={Boolean(catalog)}
+                          onRequestCatalog={fetchCatalog}
+                          cartIds={cartIds}
+                          unlockedMap={unlockedMap}
+                          onNavigateSection={handleNavigate}
+                          onOpenPoem={handleOpenPoem}
+                          onOpenProse={handleOpenProse}
+                          onOpenBlog={handleOpenBlog}
+                          onOpenProduct={handleOpenProduct}
+                          onAddToCart={handleAddToCart}
+                          onOpenLibrary={handleOpenLibrary}
+                          quickActionsNode={quickActionsNode}
+                        />
+                      </Suspense>
                     </ErrorBoundary>
                   )}
                 />
               </m.div>
-            ) : activeSection === 'songs' ? (
+            ) : (
+              <>
+                {activeSection !== 'home' && activeSong && !isPoetryImmersed && (
+                  <div
+                    className={`w-full mx-auto pt-3 sm:pt-4 flex items-center min-w-0 ${
+                      activeSection === 'songs'
+                        ? 'max-w-5xl px-3 sm:px-6'
+                        : 'max-w-4xl px-4 sm:px-6'
+                    }`}
+                  >
+                    <HeadphonesMiniPlayer
+                      fullWidth
+                      activeSong={activeSong}
+                      songPlaylist={songPlaylist}
+                      isPlaying={songIsPlaying}
+                      isLoopingSong={isActiveSongLooped}
+                      onOpenSongs={() => {
+                        useUiStore.getState().setSongsFocusTarget({
+                          songId: activeSong.id,
+                          soundcloudUrl: activeSong.soundcloudUrl,
+                          nonce: Date.now(),
+                        });
+                        if (activeSection !== 'songs') {
+                          handleNavigate('songs');
+                        }
+                      }}
+                      onPlaySong={handlePlaySong}
+                      onPause={handlePauseSong}
+                      onStopSong={handleStopSong}
+                      onToggleLoopSong={handleToggleLoopSong}
+                      onToggleSongLike={handleToggleActiveSongLike}
+                    />
+                  </div>
+                )}
+                {activeSection === 'songs' ? (
               <m.div
                 key="section-songs"
                 variants={SECTION_TRANSITION_VARIANTS}
                 initial="initial"
                 animate="animate"
-                className="max-w-5xl w-full mx-auto px-3 sm:px-6 flex flex-col pt-4 sm:pt-5 pb-24 sm:pb-28"
+                className={`max-w-5xl w-full mx-auto px-3 sm:px-6 flex flex-col pb-24 sm:pb-28 ${
+                  activeSong ? 'pt-2 sm:pt-3' : 'pt-4 sm:pt-5'
+                }`}
               >
                 <div className="flex-1 min-w-0 w-full">
                   <ErrorBoundary
@@ -1328,7 +1643,11 @@ export default function App() {
                 initial="initial"
                 animate="animate"
                 className={`max-w-4xl w-full mx-auto px-4 sm:px-6 flex flex-col transition-[padding] duration-[1500ms] ease-out ${
-                  isPoetryImmersed ? 'pt-4 pb-8' : 'pt-5 pb-24 sm:pb-28 md:pt-7'
+                  isPoetryImmersed
+                    ? 'pt-4 pb-8'
+                    : activeSong
+                      ? 'pt-2 sm:pt-3 pb-24 sm:pb-28'
+                      : 'pt-5 pb-24 sm:pb-28 md:pt-7'
                 }`}
               >
                 <div className="flex-1 min-w-0 w-full">
@@ -1382,6 +1701,7 @@ export default function App() {
                         getAdminToken={getAdminToken}
                         onProsePurchased={handleProsePurchased}
                         onProseUpdated={handleProseUpdated}
+                        onProseViewed={handleProseViewed}
                         onWeeklyProseDeleted={handleWeeklyProseDeleted}
                         initialProseId={deepLinkItemId}
                         onActiveProseChange={handleActiveProseChange}
@@ -1427,33 +1747,35 @@ export default function App() {
                 </div>
               </m.div>
             )}
+              </>
+            )}
           </main>
 
-          {guestUser && (
+          {(!isDoorVisible || Boolean(activeSong)) &&
+            (Boolean(activeSong) || Boolean(prewarmSongUrl)) && (
             <ErrorBoundary
               variant="inline"
               message="Аудіопрогравач пісень тимчасово недоступний."
               resetKeys={[activeSong?.id]}
             >
-              <SongsPlayerEngine
-                activeSong={activeSong}
-                playlist={songPlaylist}
-                isPlaying={songIsPlaying}
-                isLooping={isActiveSongLooped}
-                hideFloatingBar={
-                  activeSection === 'home' &&
-                  Boolean(guestUser && homeCommunityHubEnabled && homeSongsMinimized && activeSong)
-                }
-                onPlaySong={handlePlaySong}
-                onPause={handlePauseSong}
-                onStop={handleStopSong}
-                onToggleLoop={handleToggleLoopSong}
-                onLikeToggle={handleToggleActiveSongLike}
-              />
+              <Suspense fallback={null}>
+                <SongsPlayerEngine
+                  activeSong={activeSong}
+                  playlist={songPlaylist}
+                  isPlaying={songIsPlaying}
+                  isLooping={isActiveSongLooped}
+                  hideFloatingBar={Boolean(activeSong)}
+                  onPlaySong={handlePlaySong}
+                  onPause={handlePauseSong}
+                  onStop={handleStopSong}
+                  onToggleLoop={handleToggleLoopSong}
+                  onLikeToggle={handleToggleActiveSongLike}
+                />
+              </Suspense>
             </ErrorBoundary>
           )}
 
-          {(guestUser || authModalOpen) && (
+          {(!isDoorVisible || authModalOpen) && (
             <Suspense fallback={null}>
               <AppOverlays
                 homeViewData={homeViewData}
@@ -1461,14 +1783,15 @@ export default function App() {
                 cartProducts={cartProducts}
                 unlockedItems={unlockedItems}
                 isPoetryImmersed={isPoetryImmersed}
+                isDoorVisible={isDoorVisible || isSessionRestoringOnHome}
                 getAdminToken={getAdminToken}
                 getGuestToken={getGuestToken}
                 ensureActiveSession={ensureActiveSession}
                 fetchCatalog={fetchCatalog}
-                handleAuthenticatedGuest={handleAuthenticatedGuest}
+                handleAuthenticatedGuest={handleAuthenticatedWithDoor}
                 handleGuestUserUpdated={handleGuestUserUpdated}
                 handleForgetRememberedGuest={handleForgetRememberedGuest}
-                handleAccountDeleted={() => handleLogoutGuest('forget')}
+                handleAccountDeleted={() => handleLogoutWithDoorReset('forget')}
                 handleTelegramVerified={handleTelegramVerified}
                 handleClearTelegramVerification={handleClearTelegramVerification}
                 handleCheckoutSuccess={handleCheckoutSuccess}

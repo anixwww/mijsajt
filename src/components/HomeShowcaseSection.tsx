@@ -30,10 +30,15 @@ import {
   type SectionId,
   type StoreProduct,
   type WeeklyPoemWinner,
+  type WeeklyProseWinner,
 } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
 import { extractBlogFilmMeta, stripBlogMediaTokens } from '../utils/blogMedia.ts';
-import { buildRepeaterRibbonColors, usePoemImagePalette } from '../utils/imagePalette.ts';
+import {
+  buildRepeaterCardTheme,
+  prewarmImageAndPalette,
+  usePoemImagePalette,
+} from '../utils/imagePalette.ts';
 import { getProseTagPreset } from '../utils/proseTagColors.ts';
 import { preserveFormattedText } from '../utils/textFormatting.ts';
 import { EditorialImage } from './EditorialImage.tsx';
@@ -45,12 +50,14 @@ interface HomeShowcaseSectionProps {
   poems: Poem[];
   weeklyPoems?: WeeklyPoemWinner[];
   prose: ProseWork[];
+  weeklyProse?: WeeklyProseWinner[];
   proseTags?: ProseTag[];
   blog: BlogPost[];
   products: StoreProduct[];
   recentFeedback: HomeFeedbackItem[];
   homeRepeaters?: HomeRepeatersConfig;
   catalogLoaded: boolean;
+  onRequestCatalog: () => void;
   cartIds: string[];
   unlockedMap: Record<string, PurchasedAccess>;
   onNavigateSection: (section: SectionId) => void;
@@ -129,11 +136,11 @@ function interleaveAdminAndUserWorks<T>(
 
 interface VitrineSlide {
   id: string;
-  meta?: ReactNode | ((hasCustomText: boolean) => ReactNode);
+  meta?: ReactNode | ((hasCustomText: boolean, isLightCustomSurface?: boolean) => ReactNode);
   metaPosition?: 'top' | 'below-title' | 'bottom';
   title: string;
   titleBadge?: ReactNode | ((hasCustomText: boolean, customTextColor?: string) => ReactNode);
-  belowMetaSlot?: ReactNode;
+  belowMetaSlot?: ReactNode | ((hasCustomText: boolean, isLightCustomSurface?: boolean) => ReactNode);
   body?: string;
   preserveLines?: boolean;
   smoothScrollBody?: boolean;
@@ -147,10 +154,11 @@ interface VitrineSlide {
 type RepeaterBleedEdge = 'left' | 'right';
 
 const NEUTRAL_REPEATER_STYLE = {
-  headerText: 'text-ink-muted dark:text-neutral-400 hover:text-pine-night dark:hover:text-neutral-200',
+  cardSurface: 'bg-[#E7E5E0] dark:bg-[#2A2A2A]',
+  headerText: 'text-ink-muted dark:text-neutral-300 hover:text-pine-night dark:hover:text-white',
   counterText: 'text-ink-muted dark:text-neutral-400',
-  progressTrack: 'bg-ink/12 dark:bg-neutral-500/20',
-  progressBar: 'bg-ink/45 dark:bg-neutral-400/80',
+  progressTrack: 'bg-ink/12 dark:bg-white/15',
+  progressBar: 'bg-ink/45 dark:bg-neutral-300/85',
 };
 
 const UNDERLINE_EDGE_FADE_MASK =
@@ -207,13 +215,12 @@ function WorkGlassVitrine({
     activeThumbnailUrl,
     isPrimarySlidePhoto ? activeSlide?.storedPalette : undefined
   );
-  const dynamicRibbonTheme = useMemo(
-    () =>
-      activeThumbnailUrl
-        ? buildRepeaterRibbonColors(photoPalette, bleedEdge)
-        : null,
-    [activeThumbnailUrl, photoPalette, bleedEdge]
+  const cardTheme = useMemo(
+    () => (activeThumbnailUrl ? buildRepeaterCardTheme(photoPalette) : null),
+    [activeThumbnailUrl, photoPalette]
   );
+  const hasCustomSurface = Boolean(cardTheme);
+  const isLightCustomSurface = Boolean(cardTheme && !cardTheme.isDark);
 
   useEffect(() => {
     setSlideIndex(0);
@@ -245,8 +252,63 @@ function WorkGlassVitrine({
     return () => window.clearInterval(timer);
   }, [activeThumbnailList.length, photoIntervalMs, vitrineActivity.isActive]);
 
+  useEffect(() => {
+    if (!vitrineActivity.isActive) return;
+    const nextPhotoInSlide =
+      activeThumbnailList.length > 1
+        ? activeThumbnailList[(activeThumbStep + 1) % activeThumbnailList.length]
+        : undefined;
+    const nextSlide = total > 1 ? slides[(safeIndex + 1) % total] : null;
+    const nextSlideUrls = nextSlide
+      ? nextSlide.thumbnailUrls && nextSlide.thumbnailUrls.length > 0
+        ? nextSlide.thumbnailUrls
+        : nextSlide.thumbnailUrl
+          ? [nextSlide.thumbnailUrl]
+          : []
+      : [];
+    const nextSlideStep = total > 1 ? Math.floor((slideIndex + 1) / total) : 0;
+    const nextSlideThumb =
+      nextSlideUrls.length > 0 ? nextSlideUrls[nextSlideStep % nextSlideUrls.length] : undefined;
+    const isNextSlidePrimary = Boolean(nextSlideThumb) && nextSlideThumb === nextSlideUrls[0];
+
+    const runPrewarm = () => {
+      if (nextPhotoInSlide && nextPhotoInSlide !== activeThumbnailUrl) {
+        prewarmImageAndPalette(nextPhotoInSlide, undefined);
+      }
+      if (nextSlideThumb && nextSlideThumb !== activeThumbnailUrl) {
+        prewarmImageAndPalette(
+          nextSlideThumb,
+          isNextSlidePrimary ? nextSlide?.storedPalette : undefined
+        );
+      }
+    };
+
+    const w =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+            cancelIdleCallback?: (id: number) => void;
+          })
+        : null;
+    if (w?.requestIdleCallback) {
+      const idleId = w.requestIdleCallback(runPrewarm, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+    const timerId = window.setTimeout(runPrewarm, 250);
+    return () => window.clearTimeout(timerId);
+  }, [
+    activeThumbnailList,
+    activeThumbStep,
+    activeThumbnailUrl,
+    safeIndex,
+    slideIndex,
+    slides,
+    total,
+    vitrineActivity.isActive,
+  ]);
+
   const headerNode = (
-    <div className="relative grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 py-2 sm:py-2.5">
+    <div className="relative grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 pt-0.5 pb-2 sm:pb-2.5">
       <span aria-hidden="true" className="min-w-0" />
 
       <div className="relative z-10 justify-self-center min-w-0 max-w-full">
@@ -258,10 +320,10 @@ function WorkGlassVitrine({
               onClick={onOpenSection}
               aria-label={`Перейти в розділ «${sectionLabel}»`}
               style={
-                dynamicRibbonTheme ? { color: dynamicRibbonTheme.textColor } : undefined
+                cardTheme ? { color: cardTheme.textColor } : undefined
               }
               className={`relative z-10 inline-flex items-center justify-center max-w-full text-xs font-semibold uppercase tracking-[0.12em] whitespace-nowrap transition-[color,opacity] duration-300 cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver ${
-                dynamicRibbonTheme ? 'hover:opacity-85' : NEUTRAL_REPEATER_STYLE.headerText
+                cardTheme ? 'hover:opacity-80' : NEUTRAL_REPEATER_STYLE.headerText
               }`}
             >
               <span className="truncate">{sectionLabel}</span>
@@ -269,10 +331,10 @@ function WorkGlassVitrine({
           ) : (
             <span
               style={
-                dynamicRibbonTheme ? { color: dynamicRibbonTheme.textColor } : undefined
+                cardTheme ? { color: cardTheme.textColor } : undefined
               }
               className={`relative z-10 inline-flex items-center justify-center max-w-full text-xs font-semibold uppercase tracking-[0.12em] whitespace-nowrap transition-colors duration-300 ${
-                dynamicRibbonTheme ? '' : NEUTRAL_REPEATER_STYLE.headerText
+                cardTheme ? '' : NEUTRAL_REPEATER_STYLE.headerText
               }`}
             >
               <span className="truncate">{sectionLabel}</span>
@@ -282,12 +344,12 @@ function WorkGlassVitrine({
           <div
             aria-hidden="true"
             style={{
-              ...(dynamicRibbonTheme ? { backgroundColor: dynamicRibbonTheme.trackColor } : {}),
+              ...(cardTheme ? { backgroundColor: cardTheme.trackColor } : {}),
               maskImage: UNDERLINE_EDGE_FADE_MASK,
               WebkitMaskImage: UNDERLINE_EDGE_FADE_MASK,
             }}
             className={`pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] overflow-hidden transition-colors duration-300 ${
-              dynamicRibbonTheme ? '' : NEUTRAL_REPEATER_STYLE.progressTrack
+              cardTheme ? '' : NEUTRAL_REPEATER_STYLE.progressTrack
             }`}
           >
             {(total > 1 || activeThumbnailList.length > 1) && vitrineActivity.isActive ? (
@@ -302,19 +364,19 @@ function WorkGlassVitrine({
                 transition={{ duration: (total > 1 ? autoIntervalMs : photoIntervalMs) / 1000, ease: 'linear' }}
                 style={{
                   transformOrigin: 'left',
-                  ...(dynamicRibbonTheme ? { backgroundColor: dynamicRibbonTheme.barColor } : {}),
+                  ...(cardTheme ? { backgroundColor: cardTheme.barColor } : {}),
                 }}
                 className={`h-full w-full transition-colors duration-300 ${
-                  dynamicRibbonTheme ? '' : NEUTRAL_REPEATER_STYLE.progressBar
+                  cardTheme ? '' : NEUTRAL_REPEATER_STYLE.progressBar
                 }`}
               />
             ) : (
               <div
                 style={
-                  dynamicRibbonTheme ? { backgroundColor: dynamicRibbonTheme.barColor } : undefined
+                  cardTheme ? { backgroundColor: cardTheme.barColor } : undefined
                 }
                 className={`h-full w-full opacity-75 transition-colors duration-300 ${
-                  dynamicRibbonTheme ? '' : NEUTRAL_REPEATER_STYLE.progressBar
+                  cardTheme ? '' : NEUTRAL_REPEATER_STYLE.progressBar
                 }`}
               />
             )}
@@ -322,11 +384,7 @@ function WorkGlassVitrine({
         </div>
       </div>
 
-      <div
-        className={`relative z-10 justify-self-end flex items-center gap-1.5 min-w-0 ${
-          bleedEdge === 'left' ? 'sm:pr-3' : ''
-        }`}
-      >
+      <div className="relative z-10 justify-self-end flex items-center gap-1.5 min-w-0">
         {activeSlide?.topCornerBadge && (
           <div className="flex items-center gap-1.5 min-w-0">
             {activeSlide.topCornerBadge}
@@ -336,10 +394,10 @@ function WorkGlassVitrine({
           <span
             aria-hidden="true"
             style={
-              dynamicRibbonTheme ? { color: dynamicRibbonTheme.textColor } : undefined
+              cardTheme ? { color: cardTheme.mutedColor } : undefined
             }
-            className={`font-mono text-xs tabular-nums opacity-70 whitespace-nowrap transition-colors duration-300 ${
-              dynamicRibbonTheme ? '' : NEUTRAL_REPEATER_STYLE.counterText
+            className={`font-mono text-xs tabular-nums opacity-80 whitespace-nowrap transition-colors duration-300 ${
+              cardTheme ? '' : NEUTRAL_REPEATER_STYLE.counterText
             }`}
           >
             {safeIndex + 1} / {total}
@@ -349,25 +407,33 @@ function WorkGlassVitrine({
     </div>
   );
 
+  void bleedEdge;
+
   if (!catalogLoaded && total === 0) {
     return (
-      <div ref={vitrineRef} aria-label={sectionLabel} className="flex flex-col">
+      <div
+        ref={vitrineRef}
+        aria-label={sectionLabel}
+        className={`flex flex-col rounded-none p-4 sm:p-5 h-[196px] sm:h-[212px] overflow-hidden ${NEUTRAL_REPEATER_STYLE.cardSurface}`}
+      >
         {headerNode}
-        <div className="pt-3.5 pb-1 space-y-2.5 h-[126px] sm:h-[132px]">
-          <div className="h-5 w-4/5 rounded bg-ink/10 dark:bg-white/12" />
-          <div className="h-3.5 w-2/5 rounded bg-ink/8 dark:bg-white/[0.08]" />
-          <div className="h-9 w-full rounded bg-ink/6 dark:bg-white/[0.06]" />
-        </div>
       </div>
     );
   }
 
   const rawMeta = activeSlide?.meta;
   const renderedMeta: ReactNode =
-    typeof rawMeta === 'function' ? rawMeta(false) : rawMeta;
+    typeof rawMeta === 'function' ? rawMeta(hasCustomSurface, isLightCustomSurface) : rawMeta;
   const rawTitleBadge = activeSlide?.titleBadge;
   const renderedTitleBadge: ReactNode =
-    typeof rawTitleBadge === 'function' ? rawTitleBadge(false) : rawTitleBadge;
+    typeof rawTitleBadge === 'function'
+      ? rawTitleBadge(hasCustomSurface, cardTheme?.textColor)
+      : rawTitleBadge;
+  const rawBelowMetaSlot = activeSlide?.belowMetaSlot;
+  const renderedBelowMetaSlot: ReactNode =
+    typeof rawBelowMetaSlot === 'function'
+      ? rawBelowMetaSlot(hasCustomSurface, isLightCustomSurface)
+      : rawBelowMetaSlot;
 
   const fadeEase = [0.45, 0, 0.55, 1] as const;
   const fadeDuration = prefersReducedMotion ? 0.2 : 1.15;
@@ -376,72 +442,110 @@ function WorkGlassVitrine({
     <div
       ref={vitrineRef}
       aria-label={sectionLabel}
-      className={`${vitrineActivity.isActive ? '' : 'vitrine-paused '}flex flex-col`}
+      style={
+        cardTheme
+          ? {
+              backgroundColor: cardTheme.backgroundColor,
+              ...(cardTheme.backgroundImage ? { backgroundImage: cardTheme.backgroundImage } : {}),
+              color: cardTheme.textColor,
+            }
+          : undefined
+      }
+      className={`${vitrineActivity.isActive ? '' : 'vitrine-paused '}flex items-stretch justify-between rounded-none h-[196px] sm:h-[212px] overflow-hidden transition-[background-color,background-image,color] duration-500 ease-out ${
+        cardTheme ? '' : NEUTRAL_REPEATER_STYLE.cardSurface
+      }`}
     >
-      {headerNode}
+      <div className="min-w-0 flex-1 flex flex-col p-4 sm:p-5 overflow-hidden">
+        {headerNode}
 
-      {activeSlide && (
-        <div className="relative z-10 grid w-full h-[134px] sm:h-[140px] overflow-hidden">
-          <AnimatePresence initial={false} mode="sync">
-            <m.div
-              key={`${sectionLabel}-${activeSlide.id}-${safeIndex}`}
-              initial={{ opacity: 0 }}
-              animate={{
-                opacity: 1,
-                transition: { duration: fadeDuration, ease: fadeEase },
-              }}
-              exit={{
-                opacity: 0,
-                transition: { duration: fadeDuration, ease: fadeEase },
-              }}
-              className="col-start-1 row-start-1 flex items-start justify-between w-full h-full min-w-0 pt-3 sm:pt-3.5 will-change-[opacity]"
-            >
-              <button
-                type="button"
-                onClick={activeSlide.onOpen}
-                className="group/item flex-1 min-w-0 h-full flex items-start justify-between gap-3.5 text-left overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver"
+        {activeSlide && (
+          <div className="relative z-10 grid w-full flex-1 min-h-0 overflow-hidden">
+            <AnimatePresence initial={false} mode="sync">
+              <m.div
+                key={`${sectionLabel}-${activeSlide.id}-${safeIndex}`}
+                initial={{ opacity: 0 }}
+                animate={{
+                  opacity: 1,
+                  transition: { duration: fadeDuration, ease: fadeEase },
+                }}
+                exit={{
+                  opacity: 0,
+                  transition: { duration: fadeDuration, ease: fadeEase },
+                }}
+                className="col-start-1 row-start-1 flex items-start justify-between w-full h-full min-w-0 pt-2 sm:pt-2.5 will-change-[opacity]"
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  {renderedMeta &&
-                    activeSlide.metaPosition !== 'below-title' &&
-                    activeSlide.metaPosition !== 'bottom' && (
-                      <div
-                        className={`flex items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-ink-muted dark:text-parchment ${
-                          activeSlide.smoothScrollBody ? 'flex-nowrap min-w-0 overflow-hidden' : 'flex-wrap'
+                <button
+                  type="button"
+                  onClick={activeSlide.onOpen}
+                  aria-label={!activeSlide.title ? `Перейти в розділ «${sectionLabel}»` : undefined}
+                  className="group/item flex-1 min-w-0 h-full flex flex-col items-start justify-start text-left overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver"
+                >
+                  <div className="min-w-0 w-full space-y-1">
+                    {renderedMeta &&
+                      activeSlide.metaPosition !== 'below-title' &&
+                      activeSlide.metaPosition !== 'bottom' && (
+                        <div
+                          style={cardTheme ? { color: cardTheme.mutedColor } : undefined}
+                          className={`flex items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums ${
+                            cardTheme ? '' : 'text-ink-muted dark:text-parchment'
+                          } ${
+                            activeSlide.smoothScrollBody ? 'flex-nowrap min-w-0 overflow-hidden' : 'flex-wrap'
+                          }`}
+                        >
+                          {renderedMeta}
+                        </div>
+                      )}
+
+                  {activeSlide.title &&
+                    (renderedTitleBadge ? (
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3
+                          style={cardTheme ? { color: cardTheme.textColor } : undefined}
+                          className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 min-w-0 text-base sm:text-[17px] font-semibold transition-colors duration-150 ${
+                            cardTheme
+                              ? 'group-hover/item:opacity-85'
+                              : 'text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white'
+                          }`}
+                        >
+                          {activeSlide.title}
+                        </h3>
+                        {renderedTitleBadge}
+                      </div>
+                    ) : (
+                      <h3
+                        style={cardTheme ? { color: cardTheme.textColor } : undefined}
+                        className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 transition-colors duration-150 ${
+                          !activeSlide.body && !renderedMeta
+                            ? `text-[15px] sm:text-base font-normal italic ${
+                                cardTheme
+                                  ? 'opacity-80 group-hover/item:opacity-100'
+                                  : 'text-ink-muted dark:text-parchment group-hover/item:text-pine-night dark:group-hover/item:text-cream'
+                              }`
+                            : `text-base sm:text-[17px] font-semibold ${
+                                cardTheme
+                                  ? 'group-hover/item:opacity-85'
+                                  : 'text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white'
+                              }`
                         }`}
                       >
-                        {renderedMeta}
-                      </div>
-                    )}
-
-                  {renderedTitleBadge ? (
-                    <div className="flex items-center gap-2 min-w-0">
-                      <h3 className="font-serif tracking-[-0.015em] leading-snug line-clamp-1 min-w-0 text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white transition-colors duration-150">
                         {activeSlide.title}
                       </h3>
-                      {renderedTitleBadge}
-                    </div>
-                  ) : (
-                    <h3
-                      className={`font-serif tracking-[-0.015em] leading-snug line-clamp-1 transition-colors duration-150 ${
-                        !activeSlide.body && !renderedMeta
-                          ? 'text-[15px] sm:text-base font-normal italic text-ink-muted dark:text-parchment group-hover/item:text-pine-night dark:group-hover/item:text-cream'
-                          : 'text-base sm:text-[17px] font-semibold text-pine-night dark:text-[#F4F1EA] group-hover/item:text-pine dark:group-hover/item:text-white'
-                      }`}
-                    >
-                      {activeSlide.title}
-                    </h3>
-                  )}
+                    ))}
 
                   {renderedMeta && activeSlide.metaPosition === 'below-title' && (
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums text-ink-muted dark:text-parchment">
+                    <div
+                      style={cardTheme ? { color: cardTheme.mutedColor } : undefined}
+                      className={`flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs tabular-nums ${
+                        cardTheme ? '' : 'text-ink-muted dark:text-parchment'
+                      }`}
+                    >
                       {renderedMeta}
                     </div>
                   )}
 
-                  {activeSlide.belowMetaSlot && (
+                  {renderedBelowMetaSlot && (
                     <div className="pt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                      {activeSlide.belowMetaSlot}
+                      {renderedBelowMetaSlot}
                     </div>
                   )}
 
@@ -459,8 +563,12 @@ function WorkGlassVitrine({
                         const boxHeightClass = activeSlide.meta
                           ? 'h-[62px] sm:h-[66px]'
                           : 'h-[82px] sm:h-[86px]';
-                        const poemTextClass =
-                          'text-[13.5px] leading-[1.6] font-serif italic whitespace-pre-wrap text-[#444440] dark:text-parchment';
+                        const poemTextClass = `text-[13.5px] leading-[1.6] font-serif italic whitespace-pre-wrap ${
+                          cardTheme ? '' : 'text-[#444440] dark:text-parchment'
+                        }`;
+                        const poemTextStyle = cardTheme
+                          ? { color: cardTheme.mutedColor }
+                          : undefined;
 
                         if (!shouldAnimate) {
                           return (
@@ -468,7 +576,7 @@ function WorkGlassVitrine({
                               aria-label={activeSlide.body}
                               className={`relative overflow-hidden ${boxHeightClass}`}
                             >
-                              <div className={poemTextClass}>
+                              <div className={poemTextClass} style={poemTextStyle}>
                                 {activeSlide.body}
                               </div>
                             </div>
@@ -492,12 +600,13 @@ function WorkGlassVitrine({
                                 ['--poem-scroll-duration' as string]: `${durationSec}s`,
                               }}
                             >
-                              <div className={`${poemTextClass} pb-6`}>
+                              <div className={`${poemTextClass} pb-6`} style={poemTextStyle}>
                                 {activeSlide.body}
                               </div>
                               <div
                                 aria-hidden="true"
                                 className={`vitrine-poem-scroll-dup ${poemTextClass} pb-6`}
+                                style={poemTextStyle}
                               >
                                 {activeSlide.body}
                               </div>
@@ -507,7 +616,10 @@ function WorkGlassVitrine({
                       })()
                     ) : (
                       <p
-                        className={`text-[13px] leading-relaxed text-[#444440] dark:text-parchment ${
+                        style={cardTheme ? { color: cardTheme.mutedColor } : undefined}
+                        className={`text-[13px] leading-relaxed ${
+                          cardTheme ? '' : 'text-[#444440] dark:text-parchment'
+                        } ${
                           activeSlide.metaPosition === 'below-title' ? 'line-clamp-2' : 'line-clamp-2'
                         } ${
                           activeSlide.preserveLines ? 'font-serif italic whitespace-pre-wrap' : ''
@@ -518,43 +630,54 @@ function WorkGlassVitrine({
                     ))}
 
                   {renderedMeta && activeSlide.metaPosition === 'bottom' && (
-                    <div className="pt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums max-h-[38px] overflow-hidden text-ink-muted dark:text-parchment">
+                    <div
+                      style={cardTheme ? { color: cardTheme.mutedColor } : undefined}
+                      className={`pt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums max-h-[38px] overflow-hidden ${
+                        cardTheme ? '' : 'text-ink-muted dark:text-parchment'
+                      }`}
+                    >
                       {renderedMeta}
                     </div>
                   )}
-                </div>
-
-                {activeThumbnailUrl && (
-                  <div className="relative w-[84px] h-[106px] sm:w-[96px] sm:h-[112px] rounded-lg overflow-hidden shrink-0">
-                    <AnimatePresence initial={false} mode="sync">
-                      <m.div
-                        key={`${sectionLabel}-thumb-${activeSlide.id}-${activeThumbnailUrl}`}
-                        initial={{ opacity: 0 }}
-                        animate={{
-                          opacity: 1,
-                          transition: { duration: fadeDuration, ease: fadeEase },
-                        }}
-                        exit={{
-                          opacity: 0,
-                          transition: { duration: fadeDuration, ease: fadeEase },
-                        }}
-                        className="absolute inset-0 w-full h-full will-change-[opacity]"
-                      >
-                        <EditorialImage
-                          src={activeThumbnailUrl}
-                          alt={activeSlide.title}
-                          titleFallback={activeSlide.title}
-                          aspectClassName="w-full h-full"
-                          className="w-full h-full group-hover/item:scale-105 transition-transform duration-300"
-                        />
-                      </m.div>
-                    </AnimatePresence>
                   </div>
-                )}
-              </button>
+                </button>
+              </m.div>
+            </AnimatePresence>
+          </div>
+        )}
+      </div>
+
+      {activeSlide && activeThumbnailUrl && (
+        <button
+          type="button"
+          onClick={activeSlide.onOpen}
+          aria-label={activeSlide.title ? `Відкрити «${activeSlide.title}»` : `Перейти в розділ «${sectionLabel}»`}
+          className="group/photo relative w-[124px] sm:w-[152px] md:w-[168px] h-full shrink-0 overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-silver"
+        >
+          <AnimatePresence initial={false} mode="sync">
+            <m.div
+              key={`${sectionLabel}-thumb-${activeSlide.id}-${activeThumbnailUrl}`}
+              initial={{ opacity: 0 }}
+              animate={{
+                opacity: 1,
+                transition: { duration: fadeDuration, ease: fadeEase },
+              }}
+              exit={{
+                opacity: 0,
+                transition: { duration: fadeDuration, ease: fadeEase },
+              }}
+              className="absolute inset-0 w-full h-full will-change-[opacity]"
+            >
+              <EditorialImage
+                src={activeThumbnailUrl}
+                alt={activeSlide.title}
+                titleFallback={activeSlide.title}
+                aspectClassName="w-full h-full"
+                className="w-full h-full rounded-none group-hover/photo:scale-105 transition-transform duration-300"
+              />
             </m.div>
           </AnimatePresence>
-        </div>
+        </button>
       )}
     </div>
   );
@@ -564,11 +687,13 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
   poems,
   weeklyPoems = [],
   prose,
+  weeklyProse = [],
   proseTags = [],
   blog,
   products,
   homeRepeaters,
   catalogLoaded,
+  onRequestCatalog,
   onNavigateSection,
   onOpenPoem,
   onOpenProse,
@@ -576,6 +701,28 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
   onOpenProduct,
   quickActionsNode,
 }: HomeShowcaseSectionProps) {
+  const showcaseRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (catalogLoaded) return;
+    const element = showcaseRef.current;
+    if (!element || typeof IntersectionObserver === 'undefined') {
+      onRequestCatalog();
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        onRequestCatalog();
+        observer.disconnect();
+      },
+      { rootMargin: '600px 0px' }
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [catalogLoaded, onRequestCatalog]);
+
   const repeatersConfig = useMemo(
     () => normalizeHomeRepeatersConfig(homeRepeaters),
     [homeRepeaters]
@@ -607,6 +754,27 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
     })[0];
     return leader ? { kind: 'leader' as const, poem: leader } : null;
   }, [weeklyPoems, poems]);
+
+  const weeklyProseEntry = useMemo(() => {
+    const weeklySorted = [...weeklyProse].sort((a, b) =>
+      b.periodStart.localeCompare(a.periodStart)
+    );
+    if (weeklySorted.length > 0) {
+      return { kind: 'winner' as const, winner: weeklySorted[0] };
+    }
+    const ratedCommunity = prose.filter((w) => Boolean(w.isCommunity) && w.ratingCount > 0);
+    if (ratedCommunity.length === 0) return null;
+    const leader = [...ratedCommunity].sort((a, b) => {
+      const avgDiff = (b.ratingAverage || 0) - (a.ratingAverage || 0);
+      if (Math.abs(avgDiff) > 0.001) return avgDiff;
+      const countDiff = (b.ratingCount || 0) - (a.ratingCount || 0);
+      if (countDiff !== 0) return countDiff;
+      const revDiff = b.reviews.length - a.reviews.length;
+      if (revDiff !== 0) return revDiff;
+      return (b.viewsCount || 0) - (a.viewsCount || 0);
+    })[0];
+    return leader ? { kind: 'leader' as const, work: leader } : null;
+  }, [weeklyProse, prose]);
 
   const selectedProse = useMemo(() => {
     const isPaidWork = (w: ProseWork) =>
@@ -811,7 +979,6 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
         if (newestAdminPoem) {
           slides.push(buildPoemSlide(newestAdminPoem));
         }
-        appendWeeklySlide();
       } else {
         const interleavedPoems = interleaveAdminAndUserWorks(
           poems,
@@ -819,12 +986,6 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
         ).slice(0, repeatersConfig.poemLimit);
         for (const poem of interleavedPoems) {
           slides.push(buildPoemSlide(poem));
-        }
-        const alreadyIncludesWeekly =
-          weeklyPoemEntry?.kind === 'leader' &&
-          interleavedPoems.some((p) => p.id === weeklyPoemEntry.poem.id);
-        if (!alreadyIncludesWeekly) {
-          appendWeeklySlide();
         }
       }
     } else {
@@ -858,6 +1019,8 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       }
     }
 
+    appendWeeklySlide();
+
     if (slides.length === 0) {
       if (poems.length > 0) {
         return [buildPoemSlide(poems[0])];
@@ -865,7 +1028,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       return [
         {
           id: 'poem-empty-1',
-          title: 'Тут поки що тиша',
+          title: '',
           onOpen: () => onNavigateSection('poetry'),
         },
       ];
@@ -888,17 +1051,10 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
   );
 
   const proseSlides: VitrineSlide[] = useMemo(() => {
-    if (selectedProse.length === 0) {
-      return [
-        {
-          id: 'prose-empty-1',
-          title: 'Тут поки що тиша',
-          onOpen: () => onNavigateSection('prose'),
-        },
-      ];
-    }
-
-    return selectedProse.map((w) => {
+    const buildProseSlide = (
+      w: ProseWork,
+      options?: { isWeekly?: boolean; slideId?: string; openId?: string }
+    ): VitrineSlide => {
       const moodboardPhotos = (w.moodboardUrls || [])
         .map((u) => (typeof u === 'string' ? u.trim() : ''))
         .filter(Boolean);
@@ -911,22 +1067,39 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       const authorLabel = w.authorName || (w.isCommunity ? 'Читач' : 'Андрій Даньків');
 
       return {
-        id: w.id,
+        id: options?.slideId || w.id,
         title: `«${w.title}»`,
         body: preserveFormattedText(w.slogan || w.excerpt || w.previewText || ''),
         metaPosition: 'bottom',
         ...(coverPhoto ? { thumbnailUrl: coverPhoto } : {}),
         ...(moodboardPhotos.length > 1 ? { thumbnailUrls: moodboardPhotos } : {}),
         onOpen: () => {
-          trackClick(`home_repeater:prose:${w.id}`, `Головна · Проза: «${w.title}»`, 'content');
-          onOpenProse(w.id);
+          const targetId = options?.openId || w.id;
+          trackClick(
+            `home_repeater:${options?.isWeekly ? 'weekly_prose' : 'prose'}:${w.id}`,
+            `Головна · ${options?.isWeekly ? 'Проза тижня' : 'Проза'}: «${w.title}»`,
+            'content'
+          );
+          onOpenProse(targetId);
         },
         meta: (hasCustomText: boolean) => {
           const primaryTag = workTags[0];
           const extraTagsCount = Math.max(0, workTags.length - 1);
           return (
             <>
-              <span className="font-medium truncate max-w-[16ch]">{authorLabel}</span>
+              {options?.isWeekly && (
+                <>
+                  <span className="font-semibold shrink-0">Проза тижня</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span
+                className={`font-medium truncate ${
+                  options?.isWeekly ? 'max-w-[13ch]' : 'max-w-[16ch]'
+                }`}
+              >
+                {authorLabel}
+              </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums whitespace-nowrap">{pagesCount} стор.</span>
               {wordsCount > 0 && (
@@ -970,15 +1143,106 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
           );
         },
       };
-    });
-  }, [selectedProse, prose.length, proseTagMap, repeatersConfig.proseMode, onNavigateSection, onOpenProse]);
+    };
+
+    const slides: VitrineSlide[] = selectedProse.map((w) => buildProseSlide(w));
+
+    if (weeklyProseEntry?.kind === 'winner') {
+      const winner = weeklyProseEntry.winner;
+      const moodboardPhotos = (winner.moodboardUrls || [])
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter(Boolean);
+      const coverPhoto = moodboardPhotos[0];
+      const pagesCount = Math.max(1, Math.round(Number(winner.pages) || 1));
+      const wordsCount =
+        typeof winner.totalWords === 'number' &&
+        Number.isFinite(winner.totalWords) &&
+        winner.totalWords > 0
+          ? Math.round(winner.totalWords)
+          : [winner.content || '', ...(winner.chapters || []).map((c) => c.content || '')].reduce(
+              (acc, text) => {
+                const trimmed = text.trim();
+                return trimmed ? acc + trimmed.split(/\s+/).length : acc;
+              },
+              0
+            );
+      const authorLabel = winner.authorName || 'Читач';
+
+      slides.push({
+        id: `weekly-prose-${winner.id}`,
+        title: `«${winner.title}»`,
+        body: preserveFormattedText(winner.slogan || winner.content || ''),
+        metaPosition: 'bottom',
+        ...(coverPhoto ? { thumbnailUrl: coverPhoto } : {}),
+        ...(moodboardPhotos.length > 1 ? { thumbnailUrls: moodboardPhotos } : {}),
+        onOpen: () => {
+          trackClick(
+            `home_repeater:weekly_prose:${winner.id}`,
+            `Головна · Проза тижня: «${winner.title}»`,
+            'content'
+          );
+          onOpenProse(winner.id);
+        },
+        meta: (hasCustomText: boolean) => (
+          <>
+            <span className="font-semibold shrink-0">Проза тижня</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-medium truncate max-w-[13ch]">{authorLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums whitespace-nowrap">{pagesCount} стор.</span>
+            {wordsCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums whitespace-nowrap">
+                  {formatUkrainianWords(wordsCount)}
+                </span>
+              </>
+            )}
+            {winner.ratingCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={`inline-flex items-center gap-0.5 font-mono shrink-0 ${
+                    hasCustomText ? '' : 'text-pine-night dark:text-cream'
+                  }`}
+                >
+                  <Star className="w-3 h-3 fill-[#FACC15] text-[#EAB308]" strokeWidth={1.75} />
+                  <span>{winner.ratingAverage.toFixed(1)}</span>
+                </span>
+              </>
+            )}
+          </>
+        ),
+      });
+    } else if (weeklyProseEntry?.kind === 'leader') {
+      slides.push(
+        buildProseSlide(weeklyProseEntry.work, {
+          isWeekly: true,
+          slideId: `weekly-prose-leader-${weeklyProseEntry.work.id}`,
+          openId: 'weekly',
+        })
+      );
+    }
+
+    if (slides.length === 0) {
+      return [
+        {
+          id: 'prose-empty-1',
+          title: '',
+          onOpen: () => onNavigateSection('prose'),
+        },
+      ];
+    }
+
+    return slides;
+  }, [selectedProse, weeklyProseEntry, proseTagMap, onNavigateSection, onOpenProse]);
 
   const blogSlides: VitrineSlide[] = useMemo(() => {
     if (selectedBlog.length === 0) {
       return [
         {
           id: 'blog-empty-1',
-          title: 'Тут поки що тиша',
+          title: '',
           onOpen: () => onNavigateSection('blog'),
         },
       ];
@@ -1104,7 +1368,7 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       return [
         {
           id: 'store-empty-1',
-          title: 'Тут поки що тиша',
+          title: '',
           onOpen: () => onNavigateSection('store'),
         },
       ];
@@ -1112,7 +1376,8 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
 
     const buildProductMeta = (
       entry: (typeof highlightedProducts)[number],
-      hasCustomText: boolean
+      hasCustomText: boolean,
+      isLightCustomSurface?: boolean
     ) => {
       const promo = getProductPromoSummary(entry.product);
       return (
@@ -1123,7 +1388,15 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
           {promo.isBestseller && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-xs font-semibold text-amber-700 dark:text-amber-300/90 whitespace-nowrap">
+              <span
+                className={`text-xs font-semibold whitespace-nowrap ${
+                  hasCustomText
+                    ? isLightCustomSurface
+                      ? 'text-amber-800'
+                      : 'text-amber-200'
+                    : 'text-amber-700 dark:text-amber-300/90'
+                }`}
+              >
                 Бестселлер
               </span>
             </>
@@ -1131,7 +1404,11 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
           {promo.promoLabel && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-xs font-medium text-ink dark:text-cream/85 truncate max-w-[14ch]">
+              <span
+                className={`text-xs font-medium truncate max-w-[14ch] ${
+                  hasCustomText ? 'opacity-95' : 'text-ink dark:text-cream/85'
+                }`}
+              >
                 {promo.promoLabel}
               </span>
             </>
@@ -1160,11 +1437,13 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
       return {
         id: product.id,
         title: product.title,
-        belowMetaSlot: (
+        belowMetaSlot: (hasCustomText: boolean, isLightCustomSurface?: boolean) => (
           <>
             <ProductPriceDisplay
               product={product}
               size="repeater"
+              hasCustomSurface={hasCustomText}
+              isLightCustomSurface={Boolean(isLightCustomSurface)}
               showDiscountBadge
             />
             {promo.hasFutureCountdown && (
@@ -1172,34 +1451,36 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
                 endsAtIso={promo.promoEndsAt}
                 size="compact"
                 variant="inline"
+                hasCustomSurface={hasCustomText}
+                isLightCustomSurface={Boolean(isLightCustomSurface)}
               />
             )}
           </>
         ),
-        body: product.description,
         metaPosition: 'below-title' as const,
         thumbnailUrl: product.coverImage,
         onOpen: () => {
           trackClick(`home_store:${product.id}`, `Головна · Крамниця: «${product.title}»`, 'store');
           onOpenProduct(product.id);
         },
-        meta: (hasCustomText: boolean) => buildProductMeta(entry, hasCustomText),
+        meta: (hasCustomText: boolean, isLightCustomSurface?: boolean) =>
+          buildProductMeta(entry, hasCustomText, isLightCustomSurface),
       };
     });
   }, [highlightedProducts, products.length, repeatersConfig.storeMode, onNavigateSection, onOpenProduct]);
 
   return (
-    <div className="relative z-10 w-full max-w-4xl mx-auto px-4 sm:px-6 pt-5 sm:pt-7 pb-20 sm:pb-24 space-y-6 sm:space-y-8">
-      {/* 1. Four Frameless Repeaters: Вірші · Проза · Блог · Крамниця */}
+    <div ref={showcaseRef} className="relative z-10 w-full pt-5 sm:pt-7 pb-20 sm:pb-24 space-y-6 sm:space-y-8">
+      {/* 1. Four Adaptive Repeater Cards: Вірші · Проза · Блог · Крамниця */}
       <ErrorBoundary
         variant="section"
         message="Не вдалося відобразити ретранслятори."
       >
         <section
           aria-label="Ретранслятори розділів Вірші, Проза, Блог та Крамниця"
-          className="perf-section"
+          className="w-full perf-section"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 md:gap-x-12 gap-y-7 sm:gap-y-9">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-0 w-full">
             <ErrorBoundary variant="inline" message="Не вдалося відобразити ретранслятор «Вірші».">
               <WorkGlassVitrine
                 sectionLabel="Вірші"
@@ -1248,10 +1529,14 @@ export const HomeShowcaseSection = memo(function HomeShowcaseSection({
         </section>
       </ErrorBoundary>
 
-      {quickActionsNode}
+      {quickActionsNode && (
+        <div className="w-full max-w-4xl mx-auto px-4 sm:px-6">
+          {quickActionsNode}
+        </div>
+      )}
 
       {showVisitorCounter && (
-        <div className="flex justify-center pt-1">
+        <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 flex justify-center pt-1">
           <p
             aria-label={`Відвідувачів за сьогодні: ${todayUniqueVisitors}, за весь час: ${uniqueVisitors}`}
             className="inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs leading-tight text-ink/40 dark:text-cream/40 tabular-nums select-none text-center"

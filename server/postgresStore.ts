@@ -65,6 +65,7 @@ export function buildSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown
         homeActionMonobankTitle: dbObj.homeActionMonobankTitle,
         homeActionInterviewsTitle: dbObj.homeActionInterviewsTitle,
         homeRepeaters: dbObj.homeRepeaters,
+        homeMarquee: dbObj.homeMarquee,
         telegramChannelId: dbObj.telegramChannelId,
         storeAuthDiscountPercent: dbObj.storeAuthDiscountPercent,
         proseAuthDiscountPercent: dbObj.proseAuthDiscountPercent,
@@ -92,6 +93,7 @@ export function buildSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown
         proseSubmissions: dbObj.proseSubmissions,
         proseTags: dbObj.proseTags,
         proseVotes: dbObj.proseVotes,
+        proseViews: dbObj.proseViews,
         weeklyProse: dbObj.weeklyProse,
         dismissedWeeklyProseKeys: dbObj.dismissedWeeklyProseKeys ?? [],
       };

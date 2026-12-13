@@ -3,10 +3,8 @@ import { Flame, Heart, Trophy, User, X, Trash2 } from 'lucide-react';
 import { List, useDynamicRowHeight, type RowComponentProps } from 'react-window';
 import type { UserLeaderboardResponse } from '../types.ts';
 import { LEADERBOARD_REFRESH_EVENT } from '../utils/pendingPayments.ts';
-import {
-  extractSafeApiError,
-  fetchJsonWithRetry,
-} from '../utils/safeFetchJson.ts';
+import { fetchLeaderboardShared } from '../utils/leaderboardSync.ts';
+import { fetchJsonWithRetry } from '../utils/safeFetchJson.ts';
 import { UserRankBadges } from './UserRankBadges.tsx';
 
 interface UserLeaderboardModalProps {
@@ -299,18 +297,15 @@ export const UserLeaderboardModal = memo(function UserLeaderboardModal({
         // Ignore transient jar check / storage errors
       }
 
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-      const result = await fetchJsonWithRetry<UserLeaderboardResponse>('/api/leaderboard', {
-        headers,
-        credentials: 'include',
-        cache: 'no-store',
+      const leaderboardData = await fetchLeaderboardShared({
+        token,
+        force: true,
         retries: 2,
       });
-      if (!result.ok || !result.data) {
-        throw new Error(extractSafeApiError(result, 'Помилка завантаження рейтингу'));
+      if (!leaderboardData) {
+        throw new Error('Помилка завантаження рейтингу');
       }
-      setData(result.data);
+      setData(leaderboardData);
       setError(null);
     } catch (err: any) {
       setError(err?.message || 'Не вдалося завантажити дані');

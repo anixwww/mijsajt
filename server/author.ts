@@ -21,6 +21,7 @@ import {
   type SiteDatabase,
 } from './seedData.ts';
 import {
+  normalizeHomeMarqueeConfig,
   normalizeHomeRepeatersConfig,
   type AdminNotificationItem,
   type AdminNotificationsResponse,
@@ -51,6 +52,7 @@ import {
 import { applyCloudTelegramBotToken } from '../src/api/telegramBot.ts';
 import { buildVisitStatisticsReport } from '../src/api/visitAnalytics.ts';
 import { getWeekPeriodForDate } from './weeklyHighlights.ts';
+import { broadcastChatEvent } from './chat.ts';
 import {
   backupReferencedLocalMediaToFirestore,
   cloudSyncState,
@@ -63,21 +65,29 @@ import {
   deleteWeeklyHighlightInFirestore,
   getFirestoreSyncStatus,
   getServerFirestoreAccessToken,
+  hydrateAnalyticsFromFirestore,
+  hydrateAdditiveMissingStateFromFirestore,
   hydrateAdminDonationsFromFirestore,
   hydrateAdminOrdersFromFirestore,
   hydrateAdminPoemSubmissionsFromFirestore,
   hydrateAdminProseSubmissionsFromFirestore,
   hydrateAdminSecretsFromFirestore,
   hydrateAdminSiteFeedbackFromFirestore,
+  hydrateAdminSongSubmissionsFromFirestore,
   hydratePublicCatalogFromFirestore,
-  markCatalogAuthoritativeFromSqlite,
+  isFirestorePersistenceActive,
+  isFirestoreQuotaBlocked,
   purgeActivityCollectionsInFirestore,
   purgeLeaderboardCollectionsInFirestore,
   queueDatabaseSyncToFirestore,
+  reconcileFullDatabaseWithFirestore,
+  reconcileSongLikesFromAccounts,
   saveMediaAssetToFirestore,
   savePrivateMediaAssetToFirestore,
+  syncAdminMonobankStateToFirestore,
   syncDatabaseToFirestore,
   syncDonationToFirestore,
+  syncPendingDonationsAndOrdersToFirestore,
   syncPoemSubmissionToFirestore,
   syncProseSubmissionToFirestore,
   syncSiteFeedbackToFirestore,
@@ -87,21 +97,24 @@ import {
   EBOOKS_DIR,
   PROSE_PDF_DIR,
   UPLOADS_DIR,
+  clearFlushedPendingFirestoreSync,
   consumePendingCloudSyncSlices,
   createEmptyAnalytics,
+  enqueuePendingFirestoreSync,
   ensureDatabase,
   fetchPinnedImageUrl,
   getCatalogRevision,
-  hasPendingOrUnbackedSqliteChanges,
+  inspectMissingMediaFiles,
   missingUploadCache,
   normalizeProseStatus,
   normalizeProseTagColor,
+  recordDeletedEntityId,
   resolveConfinedFilePath,
   resolveProseAccessMode,
   saveDatabase,
   seenAnalyticsSessionsSet,
   shouldHydrateCatalogFromFirestore,
-  triggerImmediateGcsBackup,
+  syncRuntimeSets,
   validateExternalImageUrlForProxy,
   verifySameOrigin,
   visitorIpSet,
@@ -132,12 +145,6 @@ import {
   disconnectBlockedUserSockets,
   resetChatRuntimeState,
 } from './chat.ts';
-import {
-  deleteMediaFileFromGcs,
-  getGcsBackupStatus,
-  inspectMissingMediaFiles,
-  uploadMediaFileToGcs,
-} from './gcsBackup.ts';
 import {
   decryptOrderPii,
   maskEmailAddress,
@@ -194,18 +201,106 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
           saveDatabase(db, { slices: ['meta', 'poems', 'prose', 'blog', 'products', 'songs'] });
         }
       } else {
-        markCatalogAuthoritativeFromSqlite();
+        const hadAdditive = await hydrateAdditiveMissingStateFromFirestore(db, token);
+        const reconciled = hadAdditive ? reconcileSongLikesFromAccounts(db) : false;
+        if (hadAdditive || reconciled) {
+          saveDatabase(db, {
+            bumpCatalogRevision: false,
+            slices: ['meta', 'songs', 'community'],
+          });
+        }
       }
     }
-    if (!isPostgresActiveRuntime() && !cloudSyncState.adminSecretsHydrated && token) {
-      if (shouldHydrateCatalogFromFirestore(db)) {
-        const hadSecrets = await hydrateAdminSecretsFromFirestore(db, token, {
+    const activeAdminToken = token || getCachedAdminToken()?.token || undefined;
+    if (!isPostgresActiveRuntime() && !cloudSyncState.adminSecretsHydrated && !isFirestoreQuotaBlocked()) {
+      const [
+        hadSecrets,
+        hadDonations,
+        hadSongSubs,
+        hadOrders,
+        hadPoemSubs,
+        hadProseSubs,
+        hadFeedback,
+      ] = await Promise.all([
+        hydrateAdminSecretsFromFirestore(db, activeAdminToken, {
           onTelegramBotToken: applyCloudTelegramBotToken,
+        }),
+        hydrateAdminDonationsFromFirestore(db, activeAdminToken),
+        hydrateAdminSongSubmissionsFromFirestore(db, activeAdminToken || ''),
+        hydrateAdminOrdersFromFirestore(db, activeAdminToken),
+        hydrateAdminPoemSubmissionsFromFirestore(db, activeAdminToken || ''),
+        hydrateAdminProseSubmissionsFromFirestore(db, activeAdminToken || ''),
+        hydrateAdminSiteFeedbackFromFirestore(db, activeAdminToken || ''),
+      ]);
+      if (
+        hadSecrets ||
+        hadDonations ||
+        hadSongSubs ||
+        hadOrders ||
+        hadPoemSubs ||
+        hadProseSubs ||
+        hadFeedback
+      ) {
+        const dirtySlices: DbSliceKey[] = [];
+        if (hadSecrets) dirtySlices.push('meta', 'prose', 'products');
+        if (hadDonations || hadFeedback) dirtySlices.push('community');
+        if (hadSongSubs) dirtySlices.push('songs');
+        if (hadPoemSubs) dirtySlices.push('poems');
+        if (hadProseSubs) dirtySlices.push('prose');
+        saveDatabase(db, {
+          bumpCatalogRevision: false,
+          ...(dirtySlices.length > 0 ? { slices: Array.from(new Set(dirtySlices)) } : {}),
+          ...(hadOrders ? { ordersDirty: true } : {}),
         });
-        if (hadSecrets) saveDatabase(db, { slices: ['meta'] });
-      } else {
-        markCatalogAuthoritativeFromSqlite();
       }
+    }
+
+    const activeSyncToken = token || getCachedAdminToken()?.token || '';
+    const pendingSyncState = db.pendingFirestoreSync;
+    const hasPendingQueue = Boolean(
+      pendingSyncState &&
+        (pendingSyncState.monobankDirty ||
+          (pendingSyncState.slices?.length || 0) > 0 ||
+          (pendingSyncState.donationIds?.length || 0) > 0 ||
+          (pendingSyncState.deletedDonationIds?.length || 0) > 0 ||
+          (pendingSyncState.orderCodes?.length || 0) > 0 ||
+          (pendingSyncState.songSubmissionIds?.length || 0) > 0 ||
+          (pendingSyncState.deletedSongSubmissionIds?.length || 0) > 0 ||
+          (pendingSyncState.poemSubmissionIds?.length || 0) > 0 ||
+          (pendingSyncState.deletedPoemSubmissionIds?.length || 0) > 0 ||
+          (pendingSyncState.proseSubmissionIds?.length || 0) > 0 ||
+          (pendingSyncState.deletedProseSubmissionIds?.length || 0) > 0 ||
+          (pendingSyncState.feedbackIds?.length || 0) > 0 ||
+          (pendingSyncState.deletedFeedbackIds?.length || 0) > 0)
+    );
+    if (
+      !isPostgresActiveRuntime() &&
+      activeSyncToken &&
+      hasPendingQueue &&
+      !isFirestoreQuotaBlocked()
+    ) {
+      void syncPendingDonationsAndOrdersToFirestore(db, activeSyncToken)
+        .then((resPending) => {
+          if (resPending.flushedAny) {
+            clearFlushedPendingFirestoreSync(db, {
+              slices: resPending.flushedSlices,
+              donationIds: resPending.flushedDonationIds,
+              deletedDonationIds: resPending.flushedDeletedDonationIds,
+              songSubmissionIds: resPending.flushedSongSubmissionIds,
+              deletedSongSubmissionIds: resPending.flushedDeletedSongSubmissionIds,
+              poemSubmissionIds: resPending.flushedPoemSubmissionIds,
+              deletedPoemSubmissionIds: resPending.flushedDeletedPoemSubmissionIds,
+              proseSubmissionIds: resPending.flushedProseSubmissionIds,
+              deletedProseSubmissionIds: resPending.flushedDeletedProseSubmissionIds,
+              feedbackIds: resPending.flushedFeedbackIds,
+              deletedFeedbackIds: resPending.flushedDeletedFeedbackIds,
+              orderCodes: resPending.flushedOrderCodes,
+              monobankDirty: resPending.flushedMonobank,
+            });
+            saveDatabase(db, { bumpCatalogRevision: false, slices: ['meta'] });
+          }
+        })
+        .catch(() => {});
     }
 
     const revBefore = getCatalogRevision();
@@ -216,28 +311,30 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
         const currentDb = ensureDatabase();
         if (
           !res.locals.skipAutoCloudSync &&
-          syncToken &&
           (getCatalogRevision() !== revBefore ||
             cloudSyncState.cloudConfigVerification === 'verified_absent')
         ) {
           const dirtySlices = consumePendingCloudSyncSlices();
-          queueDatabaseSyncToFirestore(
-            currentDb,
-            syncToken,
-            authResult.claims.uid,
-            cloudSyncState.cloudConfigVerification !== 'verified_absent' && dirtySlices.length > 0
-              ? dirtySlices
-              : undefined,
-            { flushImmediate: dirtySlices.includes('songs') || dirtySlices.includes('meta') }
-          );
+          if (syncToken && !isFirestoreQuotaBlocked()) {
+            queueDatabaseSyncToFirestore(
+              currentDb,
+              syncToken,
+              authResult.claims.uid,
+              cloudSyncState.cloudConfigVerification !== 'verified_absent' && dirtySlices.length > 0
+                ? dirtySlices
+                : undefined,
+              { flushImmediate: dirtySlices.includes('songs') || dirtySlices.includes('meta') }
+            );
+          } else if (isFirestorePersistenceActive() && dirtySlices.length > 0) {
+            enqueuePendingFirestoreSync(currentDb, { slices: dirtySlices }, { persistMeta: true });
+          }
         }
-        void backupReferencedLocalMediaToFirestore(
-          currentDb,
-          syncToken || undefined,
-          DATA_DIR
-        ).catch(() => {});
-        if (hasPendingOrUnbackedSqliteChanges()) {
-          void triggerImmediateGcsBackup('author_studio');
+        if (!isFirestoreQuotaBlocked()) {
+          void backupReferencedLocalMediaToFirestore(
+            currentDb,
+            syncToken || undefined,
+            DATA_DIR
+          ).catch(() => {});
         }
       }
     });
@@ -302,18 +399,19 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
           getCachedAdminToken()?.token ||
           (await getServerFirestoreAccessToken()) ||
           '';
-      let gcsSynced = false;
       let fsSynced = false;
       if (isPostgresActiveRuntime()) {
         await saveMediaAssetPostgres('ebooks', storageKey, buffer, mimeType, decodedName);
         fsSynced = true;
       } else {
-        [gcsSynced, fsSynced] = await Promise.all([
-          uploadMediaFileToGcs('ebooks', storageKey, buffer, mimeType),
-          savePrivateMediaAssetToFirestore('ebook', storageKey, mimeType, buffer, syncToken, {
-            fileName: decodedName,
-          }),
-        ]);
+        fsSynced = await savePrivateMediaAssetToFirestore('ebook', storageKey, mimeType, buffer, syncToken, {
+          fileName: decodedName,
+        });
+      }
+      if (!fsSynced) {
+        await fs.promises.unlink(path.join(EBOOKS_DIR, storageKey)).catch(() => {});
+        res.status(503).json({ error: 'Не вдалося зберегти файл книги у Firebase. Файл не опубліковано.' });
+        return;
       }
       const fileSize = buffer.byteLength;
 
@@ -329,7 +427,6 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
             if (isPostgresActiveRuntime()) {
               await deleteMediaAssetPostgres('ebooks', existing.ebookStorageKey);
             } else {
-              await deleteMediaFileFromGcs('ebooks', existing.ebookStorageKey);
               await deletePrivateMediaAssetFromFirestore('ebook', existing.ebookStorageKey, syncToken);
             }
           }
@@ -366,9 +463,8 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
         mimeType,
         fileSize,
         storageKey,
-        gcsSynced,
         fsSynced,
-        cloudSynced: gcsSynced || fsSynced,
+        cloudSynced: fsSynced,
         product: updatedProduct,
       });
     }
@@ -412,18 +508,24 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
           getCachedAdminToken()?.token ||
           (await getServerFirestoreAccessToken()) ||
           '';
-      let gcsSynced = false;
       let fsSynced = false;
       if (isPostgresActiveRuntime()) {
         await saveMediaAssetPostgres('prose-pdfs', storageKey, buffer, 'application/pdf', decodedName);
         fsSynced = true;
       } else {
-        [gcsSynced, fsSynced] = await Promise.all([
-          uploadMediaFileToGcs('prose-pdfs', storageKey, buffer, 'application/pdf'),
-          savePrivateMediaAssetToFirestore('prose_pdf', storageKey, 'application/pdf', buffer, syncToken, {
-            fileName: decodedName,
-          }),
-        ]);
+        fsSynced = await savePrivateMediaAssetToFirestore(
+          'prose_pdf',
+          storageKey,
+          'application/pdf',
+          buffer,
+          syncToken,
+          { fileName: decodedName }
+        );
+      }
+      if (!fsSynced) {
+        await fs.promises.unlink(destPath).catch(() => {});
+        res.status(503).json({ error: 'Не вдалося зберегти PDF у Firebase. Файл не опубліковано.' });
+        return;
       }
 
       const fileSize = buffer.byteLength;
@@ -442,7 +544,6 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
             if (isPostgresActiveRuntime()) {
               await deleteMediaAssetPostgres('prose-pdfs', existing.pdfStorageKey);
             } else {
-              await deleteMediaFileFromGcs('prose-pdfs', existing.pdfStorageKey);
               await deletePrivateMediaAssetFromFirestore('prose_pdf', existing.pdfStorageKey, syncToken);
             }
           }
@@ -484,9 +585,8 @@ export function registerAuthorMiddlewareAndRawRoutes(app: express.Express): void
         fileName: decodedName,
         fileSize,
         storageKey,
-        gcsSynced,
         fsSynced,
-        cloudSynced: gcsSynced || fsSynced,
+        cloudSynced: fsSynced,
         prose: updatedProse,
       });
     }
@@ -591,6 +691,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       contactEmail: db.contactEmail,
       interviews: db.interviews,
       homeRepeaters: normalizeHomeRepeatersConfig(db.homeRepeaters),
+      homeMarquee: normalizeHomeMarqueeConfig(db.homeMarquee),
       contactMessages: db.contactMessages,
       poems: db.poems,
       poemSubmissions: sortedSubmissions,
@@ -620,28 +721,36 @@ export function registerAuthorRoutes(app: express.Express): void {
       ...(isPostgresActiveRuntime()
         ? {}
         : {
-            gcsBackupStatus: {
-              ...getGcsBackupStatus(),
-              missingFiles: await inspectMissingMediaFiles(db, DATA_DIR, adminToken),
-              firestoreProtection: (() => {
-                const fsStatus = getFirestoreSyncStatus();
-                return {
-                  active: fsStatus.cloudConfigVerification !== 'error',
-                  verification: fsStatus.cloudConfigVerification,
-                  lastSyncAt: fsStatus.lastSyncAt,
-                  lastSyncOk: fsStatus.lastSyncOk,
-                  lastSyncError: fsStatus.lastSyncError,
-                  pendingQueued: fsStatus.pendingQueued,
-                };
-              })(),
-            },
+            missingFiles: await inspectMissingMediaFiles(db, DATA_DIR, adminToken),
+            firestoreProtection: (() => {
+              const fsStatus = getFirestoreSyncStatus();
+              return {
+                active: fsStatus.cloudConfigVerification !== 'error',
+                verification: fsStatus.cloudConfigVerification,
+                lastSyncAt: fsStatus.lastSyncAt,
+                lastSyncOk: fsStatus.lastSyncOk,
+                lastSyncError: fsStatus.lastSyncError,
+                pendingQueued: fsStatus.pendingQueued,
+              };
+            })(),
           }),
     });
   });
 
   // Author behavior analytics report (Admin-only)
-  app.get('/api/author/analytics', (_req: Request, res: Response) => {
+  app.get('/api/author/analytics', async (_req: Request, res: Response) => {
     const db = ensureDatabase();
+    if (!isPostgresActiveRuntime()) {
+      const analyticsUpdated = await hydrateAnalyticsFromFirestore(db, { deferSync: true });
+      if (analyticsUpdated) {
+        syncRuntimeSets(db);
+        saveDatabase(db, {
+          bumpCatalogRevision: false,
+          flushDelayMs: 10_000,
+          slices: ['analytics'],
+        });
+      }
+    }
     const { analytics } = db;
 
     const clicks = Object.values(analytics.clicksByTarget)
@@ -702,11 +811,12 @@ export function registerAuthorRoutes(app: express.Express): void {
     const db = ensureDatabase();
     db.analytics = createEmptyAnalytics();
     db.poemViews = {};
+    db.proseViews = {};
     db.blogViews = {};
     db.visitorIpHashes = [];
     seenAnalyticsSessionsSet.clear();
     visitorIpSet.clear();
-    saveDatabase(db, { flushAsync: true, slices: ['analytics', 'poems', 'blog', 'community'] });
+    saveDatabase(db, { flushAsync: true, slices: ['analytics', 'poems', 'prose', 'blog', 'community'] });
     res.json({ ok: true });
   });
 
@@ -729,6 +839,11 @@ export function registerAuthorRoutes(app: express.Express): void {
     db.reviews = [];
     db.recentRatings = [];
     db.deletedReviewIds = [];
+    db.deletedDonationIds = [];
+    if (db.pendingFirestoreSync) {
+      db.pendingFirestoreSync.donationIds = [];
+      db.pendingFirestoreSync.deletedDonationIds = [];
+    }
     db.poemVotes = {};
     db.proseVotes = {};
     db.productVotes = {};
@@ -768,19 +883,32 @@ export function registerAuthorRoutes(app: express.Express): void {
       return;
     }
 
-    void triggerImmediateGcsBackup('leaderboard_reset');
     const adminToken =
       extractBearerToken(req) ||
       getCachedAdminToken()?.token ||
-      (await getServerFirestoreAccessToken()) ||
+      (await getServerFirestoreAccessToken().catch(() => '')) ||
       '';
     const adminUid =
       (typeof res.locals.adminUid === 'string' && res.locals.adminUid) ||
       getCachedAdminToken()?.uid ||
       '';
     const firestore = await purgeLeaderboardCollectionsInFirestore(adminToken || undefined);
-    if (adminToken && adminUid) {
-      await syncDatabaseToFirestore(db, adminToken, adminUid, ['meta']).catch(() => false);
+    const metaOk =
+      adminToken && adminUid
+        ? await syncDatabaseToFirestore(db, adminToken, adminUid, ['meta']).catch(() => false)
+        : !isFirestorePersistenceActive();
+    const monoOk =
+      db.monobankJarWatermark || (db.processedMonobankTxIds?.length || 0) > 0
+        ? await syncAdminMonobankStateToFirestore(db, adminToken || undefined).catch(() => false)
+        : true;
+
+    if (isFirestorePersistenceActive() && (!firestore.ok || !metaOk || !monoOk)) {
+      res.status(502).json({
+        error: 'Не вдалося повністю оновити стан скидання у Firestore.',
+        activityResetAt: db.activityResetAt,
+        firestore,
+      });
+      return;
     }
 
     res.json({ ok: true, activityResetAt: db.activityResetAt, firestore });
@@ -804,6 +932,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     db.chatClearedAt = nowIso;
     db.analytics = createEmptyAnalytics();
     db.poemViews = {};
+    db.proseViews = {};
     db.blogViews = {};
     db.visitorIpHashes = [];
 
@@ -820,6 +949,15 @@ export function registerAuthorRoutes(app: express.Express): void {
     db.reviews = [];
     db.recentRatings = [];
     db.deletedReviewIds = [];
+    db.deletedDonationIds = [];
+    db.deletedSongSubmissionIds = [];
+    if (db.pendingFirestoreSync) {
+      db.pendingFirestoreSync.donationIds = [];
+      db.pendingFirestoreSync.deletedDonationIds = [];
+      db.pendingFirestoreSync.orderCodes = [];
+      db.pendingFirestoreSync.songSubmissionIds = [];
+      db.pendingFirestoreSync.deletedSongSubmissionIds = [];
+    }
 
     db.donations = [];
     if (db.monobankJarWatermark) {
@@ -896,16 +1034,32 @@ export function registerAuthorRoutes(app: express.Express): void {
       return;
     }
 
-    void triggerImmediateGcsBackup('launch_reset');
-
-    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    const adminToken =
+      extractBearerToken(req) ||
+      getCachedAdminToken()?.token ||
+      (await getServerFirestoreAccessToken().catch(() => '')) ||
+      '';
     const adminUid =
       (typeof res.locals.adminUid === 'string' && res.locals.adminUid) ||
       getCachedAdminToken()?.uid ||
       '';
-    const firestore = await purgeActivityCollectionsInFirestore(adminToken);
-    if (adminToken && adminUid) {
-      await syncDatabaseToFirestore(db, adminToken, adminUid, ['meta']).catch(() => false);
+    const firestore = await purgeActivityCollectionsInFirestore(adminToken || undefined);
+    const metaOk =
+      adminToken && adminUid
+        ? await syncDatabaseToFirestore(db, adminToken, adminUid, ['meta']).catch(() => false)
+        : !isFirestorePersistenceActive();
+    const monoOk =
+      db.monobankJarWatermark || (db.processedMonobankTxIds?.length || 0) > 0
+        ? await syncAdminMonobankStateToFirestore(db, adminToken || undefined).catch(() => false)
+        : true;
+
+    if (isFirestorePersistenceActive() && (!firestore.ok || !metaOk || !monoOk)) {
+      res.status(502).json({
+        error: 'Не вдалося повністю оновити стан очищення у Firestore.',
+        activityResetAt: nowIso,
+        firestore,
+      });
+      return;
     }
 
     res.json({
@@ -918,11 +1072,15 @@ export function registerAuthorRoutes(app: express.Express): void {
   // Author Studio: List recorded donations & registered users for donor leaderboard
   app.get('/api/author/donations', async (req: Request, res: Response) => {
     const db = ensureDatabase();
-    const adminToken = extractBearerToken(req);
-    if (!isPostgresActiveRuntime() && adminToken && shouldHydrateCatalogFromFirestore(db)) {
-      const hydrated = await hydrateAdminDonationsFromFirestore(db, adminToken);
+    const adminToken =
+      extractBearerToken(req) ||
+      getCachedAdminToken()?.token ||
+      (await getServerFirestoreAccessToken().catch(() => '')) ||
+      '';
+    if (!isPostgresActiveRuntime() && !isFirestoreQuotaBlocked()) {
+      const hydrated = await hydrateAdminDonationsFromFirestore(db, adminToken || undefined);
       if (hydrated) {
-        saveDatabase(db, { flushDelayMs: 3500, slices: ['community'] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 3500, slices: ['community'] });
       }
     }
     const users = [...db.guestAccounts]
@@ -1084,19 +1242,43 @@ export function registerAuthorRoutes(app: express.Express): void {
       donatedAt: resolvedDate,
     };
 
+    const prevDonations = [...db.donations];
     db.donations.unshift(record);
-    saveDatabase(db, { flushAsync: true, slices: ['community'] });
-    const donorLabel = record.isAnonymous ? 'Добродій' : record.displayName || 'Добродій';
+    res.locals.skipAutoCloudSync = true;
+    consumePendingCloudSyncSlices();
+
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      const adminToken =
+        extractBearerToken(req) ||
+        getCachedAdminToken()?.token ||
+        (await getServerFirestoreAccessToken().catch(() => '')) ||
+        '';
+      const ok = adminToken
+        ? await syncDonationToFirestore(record, adminToken).catch(() => false)
+        : false;
+      if (!ok) {
+        db.donations = prevDonations;
+        res.status(503).json({
+          error: 'Не вдалося зберегти донат у Firestore. Спробуйте ще раз.',
+        });
+        return;
+      }
+      clearFlushedPendingFirestoreSync(db, { donationIds: [record.id] });
+    }
+
+    saveDatabase(db, {
+      flushAsync: true,
+      slices: ['community'],
+    });
+    const donorLabel = record.isAnonymous ? 'Анонім' : record.displayName || 'Анонім';
     appendSystemNewsMessage(db, {
       systemKind: 'donation',
       dedupeKey: `donation:${record.id}`,
       text: `${donorLabel} підтримав(ла) проєкт донатом на ${record.amountUah.toLocaleString('uk-UA')} ₴`,
       createdAt: record.donatedAt,
     });
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await syncDonationToFirestore(record, adminToken);
-    }
+    consumePendingCloudSyncSlices();
     res.status(201).json({ donation: record });
   });
 
@@ -1104,25 +1286,81 @@ export function registerAuthorRoutes(app: express.Express): void {
   app.delete('/api/author/donations/:id', async (req: Request, res: Response) => {
     const db = ensureDatabase();
     const { id } = req.params;
-    const before = db.donations.length;
-    db.donations = db.donations.filter((d) => d.id !== id);
-    if (db.donations.length === before) {
+    const removed = db.donations.find((d) => d.id === id);
+    if (!removed) {
       res.status(404).json({ error: 'Запис про донат не знайдено.' });
       return;
     }
-    saveDatabase(db, { flushAsync: true, slices: ['community'] });
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await deleteDonationInFirestore(id, adminToken);
+
+    const prevDonations = [...db.donations];
+    const prevDeletedDonationIds = [...(db.deletedDonationIds || [])];
+    const prevProcessedTxIds = Array.isArray(db.processedMonobankTxIds)
+      ? [...db.processedMonobankTxIds]
+      : undefined;
+    const prevPending = db.pendingFirestoreSync
+      ? structuredClone(db.pendingFirestoreSync)
+      : undefined;
+
+    db.donations = db.donations.filter((d) => d.id !== id);
+    recordDeletedEntityId(db, 'donation', id);
+    if (removed.monobankTxId) {
+      const nextTxIds = Array.from(
+        new Set([...(db.processedMonobankTxIds || []), removed.monobankTxId])
+      ).slice(-500);
+      db.processedMonobankTxIds = nextTxIds;
     }
+
+    res.locals.skipAutoCloudSync = true;
+    consumePendingCloudSyncSlices();
+
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      const adminToken =
+        extractBearerToken(req) ||
+        getCachedAdminToken()?.token ||
+        (await getServerFirestoreAccessToken().catch(() => '')) ||
+        '';
+      const adminUid =
+        (typeof res.locals.adminUid === 'string' && res.locals.adminUid) ||
+        getCachedAdminToken()?.uid ||
+        '';
+      const [delOk, metaOk, monoOk] = adminToken
+        ? await Promise.all([
+            deleteDonationInFirestore(id, adminToken).catch(() => false),
+            syncDatabaseToFirestore(db, adminToken, adminUid, ['meta']).catch(() => false),
+            removed.monobankTxId
+              ? syncAdminMonobankStateToFirestore(db, adminToken).catch(() => false)
+              : Promise.resolve(true),
+          ])
+        : [false, false, false];
+      if (!delOk || !metaOk || !monoOk) {
+        db.donations = prevDonations;
+        db.deletedDonationIds = prevDeletedDonationIds;
+        db.processedMonobankTxIds = prevProcessedTxIds;
+        db.pendingFirestoreSync = prevPending;
+        res.status(503).json({
+          error: 'Не вдалося видалити донат у Firestore. Спробуйте ще раз.',
+        });
+        return;
+      }
+      clearFlushedPendingFirestoreSync(db, {
+        donationIds: [id],
+        deletedDonationIds: [id],
+        slices: ['meta'],
+        ...(removed.monobankTxId ? { monobankDirty: true } : {}),
+      });
+    }
+
+    saveDatabase(db, { flushDelayMs: 0, slices: ['community', 'meta'] });
+    consumePendingCloudSyncSlices();
     res.json({ deletedId: id });
   });
 
   // Author Studio: Get list of user feedbacks
   app.get('/api/author/feedback', async (req: Request, res: Response) => {
     const db = ensureDatabase();
-    const adminToken = extractBearerToken(req);
-    if (adminToken && shouldHydrateCatalogFromFirestore(db)) {
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (adminToken && shouldHydrateCatalogFromFirestore(db) && !isFirestoreQuotaBlocked()) {
       const hydrated = await hydrateAdminSiteFeedbackFromFirestore(db, adminToken);
       if (hydrated) saveDatabase(db, { flushDelayMs: 3500, slices: ['community'] });
     }
@@ -1170,11 +1408,19 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     items[targetIndex] = updated;
     db.feedback = items;
-    saveDatabase(db, { flushAsync: true, slices: ['community'] });
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { feedbackIds: [updated.id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { flushAsync: true, slices: ['community', 'meta'] });
 
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await syncSiteFeedbackToFirestore(updated, adminToken);
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const synced = await syncSiteFeedbackToFirestore(updated, adminToken).catch(() => false);
+      if (synced) {
+        clearFlushedPendingFirestoreSync(db, { feedbackIds: [updated.id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ record: updated });
@@ -1199,11 +1445,19 @@ export function registerAuthorRoutes(app: express.Express): void {
     };
     items[targetIndex] = updated;
     db.feedback = items;
-    saveDatabase(db, { flushAsync: true, slices: ['community'] });
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { feedbackIds: [updated.id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { flushAsync: true, slices: ['community', 'meta'] });
 
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await syncSiteFeedbackToFirestore(updated, adminToken);
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const synced = await syncSiteFeedbackToFirestore(updated, adminToken).catch(() => false);
+      if (synced) {
+        clearFlushedPendingFirestoreSync(db, { feedbackIds: [updated.id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ record: updated });
@@ -1219,10 +1473,19 @@ export function registerAuthorRoutes(app: express.Express): void {
       res.status(404).json({ error: 'Відгук не знайдено.' });
       return;
     }
-    saveDatabase(db, { flushAsync: true, slices: ['community'] });
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await deleteSiteFeedbackInFirestore(id, adminToken);
+    recordDeletedEntityId(db, 'feedback', id);
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { deletedFeedbackIds: [id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { flushAsync: true, slices: ['community', 'meta'] });
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const delOk = await deleteSiteFeedbackInFirestore(id, adminToken).catch(() => false);
+      if (delOk) {
+        clearFlushedPendingFirestoreSync(db, { deletedFeedbackIds: [id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
     res.json({ deletedId: id });
   });
@@ -1238,6 +1501,35 @@ export function registerAuthorRoutes(app: express.Express): void {
     }
 
     const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    const syncWeeklyDismissal = async (
+      targetKind: 'poem' | 'prose',
+      weekKey: string | undefined,
+      dismissedKeys: string[]
+    ): Promise<boolean> => {
+      const poemDismissals = targetKind === 'poem' ? dismissedKeys : (db.dismissedWeeklyPoemKeys || []);
+      const proseDismissals = targetKind === 'prose' ? dismissedKeys : (db.dismissedWeeklyProseKeys || []);
+      if (process.env.NODE_ENV !== 'production') {
+        db.dismissedWeeklyPoemKeys = poemDismissals;
+        db.dismissedWeeklyProseKeys = proseDismissals;
+        return true;
+      }
+      if (!isFirestorePersistenceActive() || !adminToken) return false;
+      const adminUid = typeof res.locals.adminUid === 'string' ? res.locals.adminUid : undefined;
+      const configSynced = await syncDatabaseToFirestore(
+        { ...db, dismissedWeeklyPoemKeys: poemDismissals, dismissedWeeklyProseKeys: proseDismissals },
+        adminToken,
+        adminUid,
+        ['meta']
+      ).catch(() => false);
+      if (!configSynced) return false;
+      const highlight = targetKind === 'poem'
+        ? (db.weeklyPoems || []).find((item) => item.weekKey === weekKey)
+        : (db.weeklyProse || []).find((item) => item.weekKey === weekKey);
+      if (highlight && !(await deleteWeeklyHighlightInFirestore(highlight.id, adminToken))) return false;
+      db.dismissedWeeklyPoemKeys = poemDismissals;
+      db.dismissedWeeklyProseKeys = proseDismissals;
+      return true;
+    };
 
     if (kind === 'poem') {
       const list = Array.isArray(db.weeklyPoems) ? db.weeklyPoems : [];
@@ -1246,20 +1538,20 @@ export function registerAuthorRoutes(app: express.Express): void {
         res.status(404).json({ error: 'Вірш тижня не знайдено.' });
         return;
       }
-      const [removed] = list.splice(index, 1);
-      db.weeklyPoems = list;
+      const removed = list[index];
       const prevDismissed = Array.isArray(db.dismissedWeeklyPoemKeys)
         ? db.dismissedWeeklyPoemKeys
         : [];
-      if (removed.weekKey) {
-        db.dismissedWeeklyPoemKeys = Array.from(
-          new Set([...prevDismissed, removed.weekKey])
-        ).slice(-200);
+      const nextDismissed = removed.weekKey
+        ? Array.from(new Set([...prevDismissed, removed.weekKey])).slice(-200)
+        : prevDismissed;
+      if (!(await syncWeeklyDismissal('poem', removed.weekKey, nextDismissed))) {
+        res.status(503).json({ error: 'Не вдалося підтвердити зміни «Вірша тижня» у Firebase.' });
+        return;
       }
-      saveDatabase(db, { flushAsync: true, slices: ['poems'] });
-      if (adminToken) {
-        await deleteWeeklyHighlightInFirestore(removed.id, adminToken);
-      }
+      list.splice(index, 1);
+      db.weeklyPoems = list;
+      saveDatabase(db, { flushAsync: true, slices: ['meta', 'poems'] });
       res.json({
         deletedId: removed.id,
         weekKey: removed.weekKey,
@@ -1274,20 +1566,20 @@ export function registerAuthorRoutes(app: express.Express): void {
       res.status(404).json({ error: 'Прозу тижня не знайдено.' });
       return;
     }
-    const [removed] = list.splice(index, 1);
-    db.weeklyProse = list;
+    const removed = list[index];
     const prevDismissed = Array.isArray(db.dismissedWeeklyProseKeys)
       ? db.dismissedWeeklyProseKeys
       : [];
-    if (removed.weekKey) {
-      db.dismissedWeeklyProseKeys = Array.from(
-        new Set([...prevDismissed, removed.weekKey])
-      ).slice(-200);
+    const nextDismissed = removed.weekKey
+      ? Array.from(new Set([...prevDismissed, removed.weekKey])).slice(-200)
+      : prevDismissed;
+    if (!(await syncWeeklyDismissal('prose', removed.weekKey, nextDismissed))) {
+      res.status(503).json({ error: 'Не вдалося підтвердити зміни «Прози тижня» у Firebase.' });
+      return;
     }
-    saveDatabase(db, { flushAsync: true, slices: ['prose'] });
-    if (adminToken) {
-      await deleteWeeklyHighlightInFirestore(removed.id, adminToken);
-    }
+    list.splice(index, 1);
+    db.weeklyProse = list;
+    saveDatabase(db, { flushAsync: true, slices: ['meta', 'prose'] });
     res.json({
       deletedId: removed.id,
       weekKey: removed.weekKey,
@@ -1347,11 +1639,11 @@ export function registerAuthorRoutes(app: express.Express): void {
         if (isPostgresActiveRuntime()) {
           await deleteMediaAssetPostgres('prose-pdfs', target.pdfStorageKey);
         } else {
-          await deleteMediaFileFromGcs('prose-pdfs', target.pdfStorageKey);
           await deletePrivateMediaAssetFromFirestore('prose_pdf', target.pdfStorageKey, adminToken);
         }
       }
       db.prose = db.prose.filter((p) => p.id !== id);
+      delete db.proseViews[id];
       delete db.proseVotes[id];
       db.reviews = db.reviews.filter((r) => !(r.targetType === 'prose' && r.targetId === id));
       if (Array.isArray(db.recentRatings)) {
@@ -1604,8 +1896,8 @@ export function registerAuthorRoutes(app: express.Express): void {
   // Author Studio: List all reader poem submissions
   app.get('/api/author/poem-submissions', async (req: Request, res: Response) => {
     const db = ensureDatabase();
-    const adminToken = extractBearerToken(req);
-    if (adminToken && shouldHydrateCatalogFromFirestore(db)) {
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (adminToken && shouldHydrateCatalogFromFirestore(db) && !isFirestoreQuotaBlocked()) {
       const hydrated = await hydrateAdminPoemSubmissionsFromFirestore(db, adminToken);
       if (hydrated) saveDatabase(db, { slices: ['poems'] });
     }
@@ -1780,10 +2072,20 @@ export function registerAuthorRoutes(app: express.Express): void {
       }
     }
 
-    saveDatabase(db, { slices: ['poems'] });
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await syncPoemSubmissionToFirestore(submission, adminToken);
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { poemSubmissionIds: [submission.id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { slices: ['poems', 'meta'] });
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const synced = await syncPoemSubmissionToFirestore(submission, adminToken, {
+        isAdmin: true,
+      }).catch(() => false);
+      if (synced) {
+        clearFlushedPendingFirestoreSync(db, { poemSubmissionIds: [submission.id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ submission });
@@ -1976,7 +2278,11 @@ export function registerAuthorRoutes(app: express.Express): void {
     submission.userNotifiedAt = nowIso;
     submission.readByAuthorUser = false;
     submission.updatedAt = nowIso;
-    saveDatabase(db, { slices: ['poems'] });
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { poemSubmissionIds: [submission.id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { slices: ['poems', 'meta'] });
 
     if (isNewlyPublishedPoem) {
       appendSystemNewsMessage(db, {
@@ -1992,7 +2298,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       });
     }
 
-    const adminToken = extractBearerToken(req);
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
     if (isPostgresActiveRuntime()) {
       if (publishedPoem.imageUrl?.startsWith('/uploads/')) {
         const filename = path.basename(publishedPoem.imageUrl.slice('/uploads/'.length).split('?')[0]);
@@ -2015,7 +2321,7 @@ export function registerAuthorRoutes(app: express.Express): void {
           }
         }
       }
-    } else if (adminToken) {
+    } else if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
       if (publishedPoem.imageUrl?.startsWith('/uploads/')) {
         const filename = path.basename(publishedPoem.imageUrl.slice('/uploads/'.length).split('?')[0]);
         const localFile = resolveConfinedFilePath(UPLOADS_DIR, filename);
@@ -2037,7 +2343,13 @@ export function registerAuthorRoutes(app: express.Express): void {
           }
         }
       }
-      await syncPoemSubmissionToFirestore(submission, adminToken);
+      const synced = await syncPoemSubmissionToFirestore(submission, adminToken, {
+        isAdmin: true,
+      }).catch(() => false);
+      if (synced) {
+        clearFlushedPendingFirestoreSync(db, { poemSubmissionIds: [submission.id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ submission, poem: publishedPoem });
@@ -2064,11 +2376,21 @@ export function registerAuthorRoutes(app: express.Express): void {
     submission.userNotifiedAt = nowIso;
     submission.readByAuthorUser = false;
     submission.updatedAt = nowIso;
-    saveDatabase(db, { slices: ['poems'] });
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { poemSubmissionIds: [submission.id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { slices: ['poems', 'meta'] });
 
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await syncPoemSubmissionToFirestore(submission, adminToken);
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const synced = await syncPoemSubmissionToFirestore(submission, adminToken, {
+        isAdmin: true,
+      }).catch(() => false);
+      if (synced) {
+        clearFlushedPendingFirestoreSync(db, { poemSubmissionIds: [submission.id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ submission });
@@ -2084,11 +2406,20 @@ export function registerAuthorRoutes(app: express.Express): void {
       res.status(404).json({ error: 'Заявку не знайдено.' });
       return;
     }
-    saveDatabase(db, { slices: ['poems'] });
+    recordDeletedEntityId(db, 'poemSubmission', id);
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { deletedPoemSubmissionIds: [id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { slices: ['poems', 'meta'] });
 
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await deletePoemSubmissionInFirestore(id, adminToken);
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const delOk = await deletePoemSubmissionInFirestore(id, adminToken).catch(() => false);
+      if (delOk) {
+        clearFlushedPendingFirestoreSync(db, { deletedPoemSubmissionIds: [id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ deletedId: id });
@@ -2097,8 +2428,8 @@ export function registerAuthorRoutes(app: express.Express): void {
   // Author Studio: List all reader prose submissions
   app.get('/api/author/prose-submissions', async (req: Request, res: Response) => {
     const db = ensureDatabase();
-    const adminToken = extractBearerToken(req);
-    if (adminToken && shouldHydrateCatalogFromFirestore(db)) {
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (adminToken && shouldHydrateCatalogFromFirestore(db) && !isFirestoreQuotaBlocked()) {
       const hydrated = await hydrateAdminProseSubmissionsFromFirestore(db, adminToken);
       if (hydrated) saveDatabase(db, { slices: ['prose'] });
     }
@@ -2217,10 +2548,20 @@ export function registerAuthorRoutes(app: express.Express): void {
       }
     }
 
-    saveDatabase(db, { slices: ['prose'] });
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await syncProseSubmissionToFirestore(submission, adminToken);
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { proseSubmissionIds: [submission.id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { slices: ['prose', 'meta'] });
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const synced = await syncProseSubmissionToFirestore(submission, adminToken, {
+        isAdmin: true,
+      }).catch(() => false);
+      if (synced) {
+        clearFlushedPendingFirestoreSync(db, { proseSubmissionIds: [submission.id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ submission });
@@ -2369,7 +2710,11 @@ export function registerAuthorRoutes(app: express.Express): void {
     submission.userNotifiedAt = nowIso;
     submission.readByAuthorUser = false;
     submission.updatedAt = nowIso;
-    saveDatabase(db, { slices: ['prose'] });
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { proseSubmissionIds: [submission.id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { slices: ['prose', 'meta'] });
 
     if (isNewlyPublishedProse) {
       appendSystemNewsMessage(db, {
@@ -2385,7 +2730,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       });
     }
 
-    const adminToken = extractBearerToken(req);
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
     if (isPostgresActiveRuntime()) {
       for (const mediaUrl of publishedProse.moodboardUrls || []) {
         if (mediaUrl.startsWith('/uploads/')) {
@@ -2410,7 +2755,7 @@ export function registerAuthorRoutes(app: express.Express): void {
           }
         }
       }
-    } else if (adminToken) {
+    } else if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
       for (const mediaUrl of publishedProse.moodboardUrls || []) {
         if (mediaUrl.startsWith('/uploads/')) {
           const filename = path.basename(mediaUrl.slice('/uploads/'.length).split('?')[0]);
@@ -2434,7 +2779,13 @@ export function registerAuthorRoutes(app: express.Express): void {
           }
         }
       }
-      await syncProseSubmissionToFirestore(submission, adminToken);
+      const synced = await syncProseSubmissionToFirestore(submission, adminToken, {
+        isAdmin: true,
+      }).catch(() => false);
+      if (synced) {
+        clearFlushedPendingFirestoreSync(db, { proseSubmissionIds: [submission.id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ submission, prose: enrichProseForAuthor(publishedProse, db) });
@@ -2461,11 +2812,21 @@ export function registerAuthorRoutes(app: express.Express): void {
     submission.userNotifiedAt = nowIso;
     submission.readByAuthorUser = false;
     submission.updatedAt = nowIso;
-    saveDatabase(db, { slices: ['prose'] });
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { proseSubmissionIds: [submission.id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { slices: ['prose', 'meta'] });
 
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await syncProseSubmissionToFirestore(submission, adminToken);
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const synced = await syncProseSubmissionToFirestore(submission, adminToken, {
+        isAdmin: true,
+      }).catch(() => false);
+      if (synced) {
+        clearFlushedPendingFirestoreSync(db, { proseSubmissionIds: [submission.id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ submission });
@@ -2481,11 +2842,20 @@ export function registerAuthorRoutes(app: express.Express): void {
       res.status(404).json({ error: 'Заявку не знайдено.' });
       return;
     }
-    saveDatabase(db, { slices: ['prose'] });
+    recordDeletedEntityId(db, 'proseSubmission', id);
+    const shouldSyncCloud = !isPostgresActiveRuntime() && isFirestorePersistenceActive();
+    if (shouldSyncCloud) {
+      enqueuePendingFirestoreSync(db, { deletedProseSubmissionIds: [id] }, { persistMeta: false });
+    }
+    saveDatabase(db, { slices: ['prose', 'meta'] });
 
-    const adminToken = extractBearerToken(req);
-    if (adminToken) {
-      await deleteProseSubmissionInFirestore(id, adminToken);
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || '';
+    if (shouldSyncCloud && adminToken && !isFirestoreQuotaBlocked()) {
+      const delOk = await deleteProseSubmissionInFirestore(id, adminToken).catch(() => false);
+      if (delOk) {
+        clearFlushedPendingFirestoreSync(db, { deletedProseSubmissionIds: [id] });
+        saveDatabase(db, { bumpCatalogRevision: false, flushAsync: true, slices: ['meta'] });
+      }
     }
 
     res.json({ deletedId: id });
@@ -2809,7 +3179,11 @@ export function registerAuthorRoutes(app: express.Express): void {
       if (isPostgresActiveRuntime()) {
         await deleteMediaAssetPostgres('prose-pdfs', existing.pdfStorageKey);
       } else {
-        await deleteMediaFileFromGcs('prose-pdfs', existing.pdfStorageKey);
+        await deletePrivateMediaAssetFromFirestore(
+          'prose_pdf',
+          existing.pdfStorageKey,
+          extractBearerToken(req) || getCachedAdminToken()?.token || undefined
+        ).catch(() => false);
       }
     }
     const { pdfFileName: _n, pdfFileSize: _s, pdfStorageKey: _k, ...rest } = existing;
@@ -3091,6 +3465,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       homeActionMonobankTitle,
       homeActionInterviewsTitle,
       homeRepeaters,
+      homeMarquee,
       proseAuthDiscountPercent,
       proseTelegramDiscountPercent,
       showVisitorCounter,
@@ -3113,6 +3488,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       homeActionMonobankTitle?: string;
       homeActionInterviewsTitle?: string;
       homeRepeaters?: unknown;
+      homeMarquee?: unknown;
       proseAuthDiscountPercent?: number;
       proseTelegramDiscountPercent?: number;
       showVisitorCounter?: boolean;
@@ -3192,6 +3568,12 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     if (homeRepeaters !== undefined) {
       db.homeRepeaters = normalizeHomeRepeatersConfig(homeRepeaters);
+    }
+
+    let marqueeUpdated = false;
+    if (homeMarquee !== undefined) {
+      db.homeMarquee = normalizeHomeMarqueeConfig(homeMarquee);
+      marqueeUpdated = true;
     }
 
     if (heroLeadText !== undefined) {
@@ -3425,6 +3807,10 @@ export function registerAuthorRoutes(app: express.Express): void {
     }
 
     saveDatabase(db, { slices: ['meta'] });
+    const normalizedMarquee = normalizeHomeMarqueeConfig(db.homeMarquee);
+    if (marqueeUpdated) {
+      broadcastChatEvent({ type: 'site:marquee', homeMarquee: normalizedMarquee });
+    }
     res.json({
       heroLeadText: db.heroLeadText,
       authorAboutText: db.authorAboutText,
@@ -3454,6 +3840,7 @@ export function registerAuthorRoutes(app: express.Express): void {
           : 'Підтримати',
       homeActionInterviewsTitle: db.homeActionInterviewsTitle || 'Розмови',
       homeRepeaters: normalizeHomeRepeatersConfig(db.homeRepeaters),
+      homeMarquee: normalizedMarquee,
       proseAuthDiscountPercent: db.proseAuthDiscountPercent,
       proseTelegramDiscountPercent: db.proseTelegramDiscountPercent ?? 50,
       storeAuthDiscountPercent: 0,
@@ -3579,18 +3966,22 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     const isAnimatedGif = match[1].toLowerCase() === 'gif' && isGifMagicBytes(buffer);
     let processedBuffer = buffer;
+    let convertedToWebp = false;
     if (!isAnimatedGif) {
       try {
         processedBuffer = await sharp(buffer)
           .resize({ width: 1600, withoutEnlargement: true })
-          .jpeg({ quality: 85, progressive: true })
+          .webp({ quality: 80 })
           .toBuffer();
+        convertedToWebp = true;
       } catch {
         processedBuffer = buffer;
       }
     }
 
-    const filename = `cover-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${isAnimatedGif ? 'gif' : 'jpg'}`;
+    const sourceFormat = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+    const outputFormat = isAnimatedGif ? 'gif' : convertedToWebp ? 'webp' : sourceFormat;
+    const filename = `cover-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${outputFormat}`;
     const destPath = resolveConfinedFilePath(UPLOADS_DIR, filename);
     if (!destPath) {
       res.status(500).json({ error: 'Не вдалося зберегти зображення.' });
@@ -3599,22 +3990,30 @@ export function registerAuthorRoutes(app: express.Express): void {
     await fs.promises.writeFile(destPath, processedBuffer);
     missingUploadCache.delete(filename);
 
-    const mime = isAnimatedGif ? 'image/gif' : 'image/jpeg';
+    const mime = isAnimatedGif
+      ? 'image/gif'
+      : convertedToWebp
+        ? 'image/webp'
+        : `image/${sourceFormat === 'jpg' ? 'jpeg' : sourceFormat}`;
     let cloudSynced = false;
     if (isPostgresActiveRuntime()) {
       await saveMediaAssetPostgres('uploads', filename, processedBuffer, mime);
       cloudSynced = true;
     } else {
-      cloudSynced = await uploadMediaFileToGcs('uploads', filename, processedBuffer, mime);
       const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || undefined;
       try {
-        const fsSynced = await saveMediaAssetToFirestore(filename, mime, processedBuffer, adminToken, {
+        cloudSynced = await saveMediaAssetToFirestore(filename, mime, processedBuffer, adminToken, {
           ownerUid: getCachedAdminToken()?.uid,
         });
-        cloudSynced = cloudSynced || fsSynced;
       } catch {
-        // Non-fatal Firestore secondary upload failure
+        // Non-fatal Firestore media upload failure
       }
+    }
+
+    if (!cloudSynced) {
+      await fs.promises.unlink(destPath).catch(() => {});
+      res.status(503).json({ error: 'Не вдалося зберегти зображення у Firebase.' });
+      return;
     }
 
     res.status(201).json({ url: `/uploads/${filename}`, cloudSynced });
@@ -3745,7 +4144,6 @@ export function registerAuthorRoutes(app: express.Express): void {
       if (isPostgresActiveRuntime()) {
         await deleteMediaAssetPostgres('ebooks', existing.ebookStorageKey);
       } else {
-        await deleteMediaFileFromGcs('ebooks', existing.ebookStorageKey);
         const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || undefined;
         await deletePrivateMediaAssetFromFirestore('ebook', existing.ebookStorageKey, adminToken);
       }
@@ -3779,7 +4177,6 @@ export function registerAuthorRoutes(app: express.Express): void {
       if (isPostgresActiveRuntime()) {
         await deleteMediaAssetPostgres('ebooks', target.ebookStorageKey);
       } else {
-        await deleteMediaFileFromGcs('ebooks', target.ebookStorageKey);
         const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || undefined;
         await deletePrivateMediaAssetFromFirestore('ebook', target.ebookStorageKey, adminToken);
       }
@@ -4312,6 +4709,144 @@ export function registerAuthorRoutes(app: express.Express): void {
     db.adminNotificationState.deletedIds = Array.from(existingDeletedSet).slice(-500);
     saveDatabase(db, { flushAsync: true, slices: ['meta'] });
     res.json({ ok: true, state: db.adminNotificationState });
+  });
+
+  // Author Studio: Firestore <-> SQLite status report
+  app.get('/api/author/firestore/status', (_req: Request, res: Response) => {
+    const db = ensureDatabase();
+    const pending = db.pendingFirestoreSync || null;
+    const pendingCount = pending
+      ? (pending.monobankDirty ? 1 : 0) +
+        (pending.slices?.length || 0) +
+        (pending.donationIds?.length || 0) +
+        (pending.deletedDonationIds?.length || 0) +
+        (pending.orderCodes?.length || 0) +
+        (pending.songSubmissionIds?.length || 0) +
+        (pending.deletedSongSubmissionIds?.length || 0) +
+        (pending.poemSubmissionIds?.length || 0) +
+        (pending.deletedPoemSubmissionIds?.length || 0) +
+        (pending.proseSubmissionIds?.length || 0) +
+        (pending.deletedProseSubmissionIds?.length || 0) +
+        (pending.feedbackIds?.length || 0) +
+        (pending.deletedFeedbackIds?.length || 0)
+      : 0;
+
+    res.json({
+      ...getFirestoreSyncStatus(),
+      firestoreActive: isFirestorePersistenceActive(),
+      pendingSync: pending,
+      pendingCount,
+      sqliteStats: {
+        poems: db.poems?.length || 0,
+        prose: db.prose?.length || 0,
+        blog: db.blog?.length || 0,
+        products: db.products?.length || 0,
+        songs: db.songs?.length || 0,
+        donations: db.donations?.length || 0,
+        orders: db.orders?.length || 0,
+        guestAccounts: db.guestAccounts?.length || 0,
+        feedback: db.feedback?.length || 0,
+        poemSubmissions: db.poemSubmissions?.length || 0,
+        proseSubmissions: db.proseSubmissions?.length || 0,
+        songSubmissions: db.songSubmissions?.length || 0,
+      },
+    });
+  });
+
+  // Author Studio: Trigger full bidirectional reconciliation between SQLite and Firestore
+  app.post('/api/author/firestore/sync', async (req: Request, res: Response) => {
+    const db = ensureDatabase();
+    if (isPostgresActiveRuntime()) {
+      res.status(400).json({ error: 'Увімкнено режим PostgreSQL.' });
+      return;
+    }
+
+    const adminToken = extractBearerToken(req) || getCachedAdminToken()?.token || undefined;
+    const result = await reconcileFullDatabaseWithFirestore(db, adminToken, {
+      onTelegramBotToken: applyCloudTelegramBotToken,
+    });
+
+    const flushed = result.clearedPending;
+    const flushedCount = flushed
+      ? flushed.flushedDonationIds.length +
+        flushed.flushedDeletedDonationIds.length +
+        flushed.flushedSongSubmissionIds.length +
+        flushed.flushedDeletedSongSubmissionIds.length +
+        flushed.flushedPoemSubmissionIds.length +
+        flushed.flushedDeletedPoemSubmissionIds.length +
+        flushed.flushedProseSubmissionIds.length +
+        flushed.flushedDeletedProseSubmissionIds.length +
+        flushed.flushedFeedbackIds.length +
+        flushed.flushedDeletedFeedbackIds.length +
+        flushed.flushedOrderCodes.length +
+        flushed.flushedSlices.length +
+        (flushed.flushedMonobank ? 1 : 0)
+      : 0;
+
+    if (flushed?.flushedAny) {
+      clearFlushedPendingFirestoreSync(db, {
+        slices: flushed.flushedSlices,
+        donationIds: flushed.flushedDonationIds,
+        deletedDonationIds: flushed.flushedDeletedDonationIds,
+        songSubmissionIds: flushed.flushedSongSubmissionIds,
+        deletedSongSubmissionIds: flushed.flushedDeletedSongSubmissionIds,
+        poemSubmissionIds: flushed.flushedPoemSubmissionIds,
+        deletedPoemSubmissionIds: flushed.flushedDeletedPoemSubmissionIds,
+        proseSubmissionIds: flushed.flushedProseSubmissionIds,
+        deletedProseSubmissionIds: flushed.flushedDeletedProseSubmissionIds,
+        feedbackIds: flushed.flushedFeedbackIds,
+        deletedFeedbackIds: flushed.flushedDeletedFeedbackIds,
+        orderCodes: flushed.flushedOrderCodes,
+        monobankDirty: flushed.flushedMonobank,
+      });
+    }
+
+    if (result.pulledSlices.length > 0) {
+      const slicesToSave = ALL_DB_SLICES.filter((s): s is DbSliceKey => s !== 'analytics');
+      saveDatabase(db, {
+        slices: slicesToSave,
+        ordersDirty: true,
+        bumpCatalogRevision: true,
+      });
+    } else if (result.flushedPending || result.pushedOk) {
+      saveDatabase(db, {
+        bumpCatalogRevision: false,
+        slices: ['meta'],
+      });
+    }
+
+    res.locals.skipAutoCloudSync = true;
+    consumePendingCloudSyncSlices();
+
+    const pending = db.pendingFirestoreSync || null;
+    const pendingCount = pending
+      ? (pending.monobankDirty ? 1 : 0) +
+        (pending.slices?.length || 0) +
+        (pending.donationIds?.length || 0) +
+        (pending.deletedDonationIds?.length || 0) +
+        (pending.orderCodes?.length || 0) +
+        (pending.songSubmissionIds?.length || 0) +
+        (pending.deletedSongSubmissionIds?.length || 0) +
+        (pending.poemSubmissionIds?.length || 0) +
+        (pending.deletedPoemSubmissionIds?.length || 0) +
+        (pending.proseSubmissionIds?.length || 0) +
+        (pending.deletedProseSubmissionIds?.length || 0) +
+        (pending.feedbackIds?.length || 0) +
+        (pending.deletedFeedbackIds?.length || 0)
+      : 0;
+
+    res.json({
+      ok: result.ok,
+      quotaBlocked: result.quotaBlocked,
+      pulledSlices: result.pulledSlices.length,
+      pulledSliceNames: result.pulledSlices,
+      pushedOk: result.pushedOk,
+      flushedPending: flushedCount,
+      error: result.error || null,
+      status: getFirestoreSyncStatus(),
+      pendingSync: pending,
+      pendingCount,
+    });
   });
 
   registerAuthorSongsRoutes(app);

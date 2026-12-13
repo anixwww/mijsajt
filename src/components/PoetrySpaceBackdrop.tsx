@@ -55,16 +55,36 @@ export function PoetrySpaceBackdrop({
     };
   }, []);
 
-  // Scroll-reactive depth deepening as the reader moves down long poems
+  // Scroll-reactive depth deepening as the reader moves down long poems (rAF-throttled & quantized)
   useEffect(() => {
-    const updateScrollDepth = () => {
+    let rafId: number | null = null;
+    const measureScrollDepth = () => {
+      rafId = null;
       const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
       const ratio = Math.min(1, Math.max(0, window.scrollY / Math.min(maxScroll, 900)));
-      setScrollDepth(ratio);
+      setScrollDepth((prev) => {
+        if (
+          (ratio === 0 && prev !== 0) ||
+          (ratio === 1 && prev !== 1) ||
+          Math.abs(ratio - prev) >= 0.025
+        ) {
+          return ratio;
+        }
+        return prev;
+      });
     };
-    updateScrollDepth();
-    window.addEventListener('scroll', updateScrollDepth, { passive: true });
-    return () => window.removeEventListener('scroll', updateScrollDepth);
+    const scheduleScrollMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(measureScrollDepth);
+    };
+    measureScrollDepth();
+    window.addEventListener('scroll', scheduleScrollMeasure, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', scheduleScrollMeasure);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }, []);
 
   // Gentle spatial parallax drift in response to poem switching

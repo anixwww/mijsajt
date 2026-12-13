@@ -1,9 +1,11 @@
 import {
+  DEFAULT_HOME_MARQUEE,
   DEFAULT_HOME_REPEATERS,
   type ChatMetaState,
   type ChatReportRecord,
   type ContactMessageRecord,
   type GlobalChatMessage,
+  type HomeMarqueeConfig,
   type HomeRepeatersConfig,
   type InterviewLinkItem,
   type OrderRecord,
@@ -334,6 +336,23 @@ export interface SongSubmissionRecord {
   updatedAt: string;
 }
 
+export interface PendingFirestoreSyncState {
+  slices?: string[];
+  donationIds?: string[];
+  deletedDonationIds?: string[];
+  songSubmissionIds?: string[];
+  deletedSongSubmissionIds?: string[];
+  poemSubmissionIds?: string[];
+  deletedPoemSubmissionIds?: string[];
+  proseSubmissionIds?: string[];
+  deletedProseSubmissionIds?: string[];
+  feedbackIds?: string[];
+  deletedFeedbackIds?: string[];
+  monobankDirty?: boolean;
+  orderCodes?: string[];
+  updatedAt?: string;
+}
+
 export interface SiteDatabase {
   activityResetAt?: string;
   chatClearedAt?: string;
@@ -359,11 +378,14 @@ export interface SiteDatabase {
   homeActionMonobankTitle: string;
   homeActionInterviewsTitle: string;
   homeRepeaters: HomeRepeatersConfig;
+  homeMarquee: HomeMarqueeConfig;
   contactMessages: ContactMessageRecord[];
   poems: RawPoem[];
   poemSubmissions: PoemSubmissionRecord[];
+  deletedPoemSubmissionIds?: string[];
   prose: RawProseWork[];
   proseSubmissions: ProseSubmissionRecord[];
+  deletedProseSubmissionIds?: string[];
   proseTags: ProseTag[];
   proseAuthDiscountPercent: number;
   proseTelegramDiscountPercent: number;
@@ -385,13 +407,17 @@ export interface SiteDatabase {
   recentRatings?: ReviewItem[];
   deletedReviewIds?: string[];
   poemViews: Record<string, number>;
+  proseViews: Record<string, number>;
   blogViews: Record<string, number>;
   visitorIpHashes: string[];
   guestAccounts: GuestAccountRecord[];
   deletedAccountHashes?: string[];
   donations: DonorRecord[];
+  deletedDonationIds?: string[];
   feedback: FeedbackRecord[];
+  deletedFeedbackIds?: string[];
   chatMessages: GlobalChatMessage[];
+  deletedChatMessageIds?: string[];
   chatMeta?: ChatMetaState;
   chatReports?: ChatReportRecord[];
   adminNotificationState?: {
@@ -403,9 +429,13 @@ export interface SiteDatabase {
   userReadNotificationIds?: Record<string, string[]>;
   userDeletedNotificationIds?: Record<string, string[]>;
   songs: RawSong[];
+  deletedSongIds?: string[];
   songLikes: Record<string, string[]>;
   songCollections: RawSongCollection[];
+  deletedSongCollectionIds?: string[];
   songSubmissions: SongSubmissionRecord[];
+  deletedSongSubmissionIds?: string[];
+  pendingFirestoreSync?: PendingFirestoreSyncState;
   analytics: SiteAnalyticsData;
 }
 
@@ -467,6 +497,7 @@ export const INITIAL_DATABASE: SiteDatabase = {
   homeActionMonobankTitle: DEFAULT_HOME_ACTION_MONOBANK,
   homeActionInterviewsTitle: DEFAULT_HOME_ACTION_INTERVIEWS,
   homeRepeaters: { ...DEFAULT_HOME_REPEATERS },
+  homeMarquee: { ...DEFAULT_HOME_MARQUEE },
   contactMessages: [],
   poems: [],
   poemSubmissions: [],
@@ -493,13 +524,16 @@ export const INITIAL_DATABASE: SiteDatabase = {
   recentRatings: [],
   deletedReviewIds: [],
   poemViews: {},
+  proseViews: {},
   blogViews: {},
   visitorIpHashes: [],
   guestAccounts: [],
   deletedAccountHashes: [],
   donations: [],
+  deletedDonationIds: [],
   feedback: [],
   chatMessages: [],
+  deletedChatMessageIds: [],
   chatMeta: {
     pinnedMessage: null,
     slowModeSeconds: 0,
@@ -510,9 +544,12 @@ export const INITIAL_DATABASE: SiteDatabase = {
   userReadNotificationIds: {},
   userDeletedNotificationIds: {},
   songs: [],
+  deletedSongIds: [],
   songLikes: {},
   songCollections: [],
+  deletedSongCollectionIds: [],
   songSubmissions: [],
+  deletedSongSubmissionIds: [],
   analytics: {
     totalSessions: 0,
     seenSessionIds: [],

@@ -194,6 +194,11 @@ export function recordWeeklyVoteLog(
   const normalizedRating = Math.max(0.1, Math.min(5, Math.round(params.rating * 10) / 10));
   const matchKeys = new Set(params.lookupKeys && params.lookupKeys.length > 0 ? params.lookupKeys : [params.voterKey]);
   matchKeys.add(params.voterKey);
+  const createdAt =
+    params.createdAt && !Number.isNaN(Date.parse(params.createdAt))
+      ? params.createdAt
+      : new Date().toISOString();
+  const weekKey = getWeekPeriodForDate(new Date(createdAt)).weekKey;
 
   const existingEntry = db.weeklyVoteLog.find(
     (entry) =>
@@ -204,14 +209,10 @@ export function recordWeeklyVoteLog(
   if (existingEntry) {
     existingEntry.voterKey = params.voterKey;
     existingEntry.rating = normalizedRating;
+    existingEntry.weekKey = weekKey;
+    existingEntry.createdAt = createdAt;
     return;
   }
-
-  const createdAt =
-    params.createdAt && !Number.isNaN(Date.parse(params.createdAt))
-      ? params.createdAt
-      : new Date().toISOString();
-  const weekKey = getWeekPeriodForDate(new Date(createdAt)).weekKey;
 
   db.weeklyVoteLog.push({
     targetType: params.targetType,
@@ -333,7 +334,7 @@ export function createWeeklyProseWinnerSnapshot(
   };
 }
 
-function getPoemCreationYmd(poem: RawPoem, db: SiteDatabase): string | null {
+export function getPoemCreationYmd(poem: RawPoem, db: SiteDatabase): string | null {
   if (poem.submissionId) {
     const sub = (db.poemSubmissions || []).find((s) => s.id === poem.submissionId);
     if (sub?.createdAt) {
@@ -364,8 +365,7 @@ function pickWinningCommunityPoemForWeek(
   const communityPoems = (db.poems || []).filter((p) => {
     if (!p.isCommunity) return false;
     const createdYmd = getPoemCreationYmd(p, db);
-    if (createdYmd && createdYmd > period.periodEnd) return false;
-    return true;
+    return Boolean(createdYmd && createdYmd >= period.periodStart && createdYmd <= period.periodEnd);
   });
   if (communityPoems.length === 0) return null;
 
@@ -403,11 +403,8 @@ function pickWinningCommunityPoemForWeek(
     .map((poem) => {
       const stat = statsByPoemId.get(poem.id);
       if (!stat || stat.count <= 0) return null;
-      const reviewsCount = (db.reviews || []).filter(
-        (r) => r.targetType === 'poem' && r.targetId === poem.id
-      ).length;
       const viewsCount = db.poemViews?.[poem.id] || 0;
-      return { poem, stat, reviewsCount, viewsCount };
+      return { poem, stat, viewsCount };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
@@ -415,12 +412,10 @@ function pickWinningCommunityPoemForWeek(
 
   candidates.sort((a, b) => {
     const avgDiff = b.stat.avg - a.stat.avg;
-    if (Math.abs(avgDiff) > 0.001) return avgDiff;
-    const countDiff = b.stat.count - a.stat.count;
-    if (countDiff !== 0) return countDiff;
-    const revDiff = b.reviewsCount - a.reviewsCount;
-    if (revDiff !== 0) return revDiff;
-    return b.viewsCount - a.viewsCount;
+    if (avgDiff !== 0) return avgDiff;
+    const viewsDiff = b.viewsCount - a.viewsCount;
+    if (viewsDiff !== 0) return viewsDiff;
+    return a.poem.id.localeCompare(b.poem.id);
   });
 
   const best = candidates[0];
@@ -438,8 +433,7 @@ function pickWinningCommunityProseForWeek(
   const communityProse = (db.prose || []).filter((w) => {
     if (!w.isCommunity) return false;
     const createdYmd = getProseCreationYmd(w, db);
-    if (createdYmd && createdYmd > period.periodEnd) return false;
-    return true;
+    return Boolean(createdYmd && createdYmd >= period.periodStart && createdYmd <= period.periodEnd);
   });
   if (communityProse.length === 0) return null;
 
@@ -477,10 +471,8 @@ function pickWinningCommunityProseForWeek(
     .map((work) => {
       const stat = statsByProseId.get(work.id);
       if (!stat || stat.count <= 0) return null;
-      const reviewsCount = (db.reviews || []).filter(
-        (r) => r.targetType === 'prose' && r.targetId === work.id
-      ).length;
-      return { work, stat, reviewsCount };
+      const viewsCount = db.proseViews?.[work.id] || 0;
+      return { work, stat, viewsCount };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
@@ -488,10 +480,10 @@ function pickWinningCommunityProseForWeek(
 
   candidates.sort((a, b) => {
     const avgDiff = b.stat.avg - a.stat.avg;
-    if (Math.abs(avgDiff) > 0.001) return avgDiff;
-    const countDiff = b.stat.count - a.stat.count;
-    if (countDiff !== 0) return countDiff;
-    return b.reviewsCount - a.reviewsCount;
+    if (avgDiff !== 0) return avgDiff;
+    const viewsDiff = b.viewsCount - a.viewsCount;
+    if (viewsDiff !== 0) return viewsDiff;
+    return a.work.id.localeCompare(b.work.id);
   });
 
   const best = candidates[0];
@@ -522,8 +514,8 @@ export function ensureWeeklyWinnersUpToDate(
     Array.isArray(db.dismissedWeeklyProseKeys) ? db.dismissedWeeklyProseKeys : []
   );
 
-  // Check up to the last 4 completed weeks (oldest to newest) so missed rollovers recover cleanly
-  for (let weeksBack = 4; weeksBack >= 1; weeksBack -= 1) {
+  // Rebuild up to the previous year so weeks with no published work are skipped cleanly.
+  for (let weeksBack = 52; weeksBack >= 1; weeksBack -= 1) {
     const period = getPreviousWeekPeriod(now, weeksBack);
     const allowBootstrap = weeksBack === 1;
 

@@ -1,4 +1,4 @@
-import { ExternalLink, Send, X } from 'lucide-react';
+import { ExternalLink, X } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
@@ -42,9 +42,8 @@ import {
 import { parseInitialReaderMode } from '../utils/urlRouting.ts';
 import { useTouchFeedback } from '../utils/useTouchFeedback.ts';
 import { EmptySectionState } from './EmptySectionState.tsx';
-import { SubmitProseModal } from './SubmitProseModal.tsx';
+import { SocialPlatformIcon } from './SocialIcons.tsx';
 import { ProseCard } from './prose/ProseCard.tsx';
-import { ProseLightboxModal } from './prose/ProseLightboxModal.tsx';
 import {
   getWorkAccessMode,
   isWorkAuthorizedOnly,
@@ -59,6 +58,12 @@ import {
 
 const ProseWeeklyShowcase = lazy(() => import('./prose/ProseWeeklyShowcase.tsx'));
 const ProseReaderModal = lazy(() => import('./prose/ProseReaderModal.tsx'));
+const ProseLightboxModal = lazy(() =>
+  import('./prose/ProseLightboxModal.tsx').then((m) => ({ default: m.ProseLightboxModal }))
+);
+const SubmitProseModal = lazy(() =>
+  import('./SubmitProseModal.tsx').then((m) => ({ default: m.SubmitProseModal }))
+);
 
 interface ProseSectionProps {
   proseList: ProseWork[];
@@ -80,6 +85,7 @@ interface ProseSectionProps {
   getGuestToken?: (forceRefresh?: boolean) => Promise<string | null>;
   onProsePurchased: (unlocked: PurchasedAccess, orderCode: string) => void;
   onProseUpdated: (updatedProse: ProseWork) => void;
+  onProseViewed?: (proseId: string, viewsCount: number) => void;
   onWeeklyProseDeleted?: (id: string) => void;
   initialProseId?: string | null;
   onActiveProseChange?: (proseId: string | null) => void;
@@ -127,6 +133,7 @@ export const ProseSection = memo(function ProseSection({
   getGuestToken,
   onProsePurchased,
   onProseUpdated,
+  onProseViewed,
   onWeeklyProseDeleted,
   initialProseId,
   onActiveProseChange,
@@ -150,6 +157,10 @@ export const ProseSection = memo(function ProseSection({
   const [activePageIndex, setActivePageIndex] = useState(0);
   const [largeText, setLargeText] = useState(false);
   const [lightboxState, setLightboxState] = useState<ProseLightboxState | null>(null);
+  const [lightboxLoadedOnce, setLightboxLoadedOnce] = useState(false);
+  useEffect(() => {
+    if (lightboxState) setLightboxLoadedOnce(true);
+  }, [lightboxState]);
 
   const [loadedContents, setLoadedContents] = useState<Record<string, string>>({});
   const [loadedChapters, setLoadedChapters] = useState<Record<string, ProseChapter[]>>({});
@@ -186,6 +197,8 @@ export const ProseSection = memo(function ProseSection({
   const reviewsDockRef = useRef<HTMLDivElement>(null);
   const { getTouchProps, isTouchActive } = useTouchFeedback();
   const prevGuestUidRef = useRef<string | null>(guestUser?.uid || null);
+  const viewedProseIdsRef = useRef(new Set<string>());
+  const handledDeepLinkRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (activeWorkId) setHasOpenedReader(true);
@@ -230,13 +243,27 @@ export const ProseSection = memo(function ProseSection({
   }, [guestUser?.uid]);
 
   useEffect(() => {
-    if (!initialProseId) return;
+    if (!initialProseId) {
+      handledDeepLinkRef.current = null;
+      return;
+    }
+    if (handledDeepLinkRef.current === initialProseId) return;
+    if (
+      initialProseId === 'weekly' ||
+      weeklyProse.some((w) => w.id === initialProseId)
+    ) {
+      handledDeepLinkRef.current = initialProseId;
+      setProseSourceTab('weekly');
+      setActiveWorkId(null);
+      return;
+    }
     const target = proseList.find((w) => w.id === initialProseId);
     if (target) {
+      handledDeepLinkRef.current = initialProseId;
       setProseSourceTab(target.isCommunity ? 'community' : 'author');
       setActiveWorkId(initialProseId);
     }
-  }, [initialProseId, proseList]);
+  }, [initialProseId, proseList, weeklyProse]);
 
   const authorProse = useMemo(() => proseList.filter((w) => !w.isCommunity), [proseList]);
   const communityProse = useMemo(() => proseList.filter((w) => Boolean(w.isCommunity)), [proseList]);
@@ -342,6 +369,15 @@ export const ProseSection = memo(function ProseSection({
 
   const openWork = useCallback(
     (work: ProseWork, initialView: PaywallView = 'offer', openComments = false) => {
+      if (!viewedProseIdsRef.current.has(work.id)) {
+        viewedProseIdsRef.current.add(work.id);
+        void fetch(`/api/prose/${encodeURIComponent(work.id)}/view`, { method: 'POST' })
+          .then((response) => (response.ok ? response.json() : null))
+          .then((data: { viewsCount?: number } | null) => {
+            if (typeof data?.viewsCount === 'number') onProseViewed?.(work.id, data.viewsCount);
+          })
+          .catch(() => {});
+      }
       trackClick(`prose:${work.id}`, `Проза: «${work.title}»`, 'content');
       const unlocked = Boolean(unlockedMap[work.id]);
       const canAccessReviews = !isWorkPaid(work) || isWorkUnlocked(work);
@@ -372,7 +408,7 @@ export const ProseSection = memo(function ProseSection({
         }, 220);
       }
     },
-    [unlockedMap, isWorkUnlocked, guestUser, onActiveProseChange]
+    [unlockedMap, isWorkUnlocked, guestUser, onActiveProseChange, onProseViewed]
   );
 
   const closeWork = useCallback(() => {
@@ -1487,11 +1523,12 @@ export const ProseSection = memo(function ProseSection({
           <button
             type="button"
             onClick={handleOpenSubmitModal}
-            title="Запропонувати прозу"
-            aria-label="Запропонувати прозу"
-            className="w-8 h-8 inline-flex items-center justify-center bg-transparent border-0 text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-cream active:scale-[0.95] transition-all cursor-pointer shrink-0"
+            title="Надіслати прозу"
+            aria-label="Надіслати прозу"
+            className="inline-flex items-center gap-1 px-1 py-1 text-xs font-medium whitespace-nowrap bg-transparent border-0 text-ink-muted dark:text-parchment/75 hover:text-pine-night dark:hover:text-cream active:scale-[0.95] transition-all cursor-pointer shrink-0"
           >
-            <Send className="w-4 h-4 shrink-0" strokeWidth={1.85} />
+            <span>Надіслати</span>
+            <SocialPlatformIcon platform="telegram" className="w-3.5 h-3.5 shrink-0" />
           </button>
         </div>
 
@@ -1765,16 +1802,24 @@ export const ProseSection = memo(function ProseSection({
         </Suspense>
       )}
 
-      <ProseLightboxModal lightboxState={lightboxState} setLightboxState={setLightboxState} />
+      {lightboxLoadedOnce && (
+        <Suspense fallback={null}>
+          <ProseLightboxModal lightboxState={lightboxState} setLightboxState={setLightboxState} />
+        </Suspense>
+      )}
 
-      <SubmitProseModal
-        isOpen={submitModalOpen}
-        guestUser={guestUser}
-        getGuestToken={getGuestToken}
-        onClose={() => setSubmitModalOpen(false)}
-        onOpenAuthModal={onOpenAuthModal}
-        onOpenPublishedProse={handleOpenPublishedFromModal}
-      />
+      {submitModalOpen && (
+        <Suspense fallback={null}>
+          <SubmitProseModal
+            isOpen={submitModalOpen}
+            guestUser={guestUser}
+            getGuestToken={getGuestToken}
+            onClose={() => setSubmitModalOpen(false)}
+            onOpenAuthModal={onOpenAuthModal}
+            onOpenPublishedProse={handleOpenPublishedFromModal}
+          />
+        </Suspense>
+      )}
     </section>
   );
 });

@@ -1,5 +1,6 @@
 import type { FirebaseApp } from 'firebase/app';
 import type { Auth, GoogleAuthProvider, User, UserCredential } from 'firebase/auth';
+import type { Firestore } from 'firebase/firestore';
 import type { Messaging } from 'firebase/messaging';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -54,9 +55,68 @@ export function saveCustomAuthBridgeUrl(rawUrl: string | null): string | null {
 
 let appPromise: Promise<FirebaseApp> | null = null;
 let authPromise: Promise<Auth> | null = null;
+let firestorePromise: Promise<Firestore> | null = null;
 let providerPromise: Promise<GoogleAuthProvider> | null = null;
 let messagingPromise: Promise<Messaging | null> | null = null;
 let cachedAuthInstance: Auth | null = null;
+let connectionTestStarted = false;
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+    tenantId: string | null | undefined;
+    providerInfo: {
+      providerId: string;
+      displayName: string | null;
+      email: string | null;
+      photoUrl: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const user = cachedAuthInstance?.currentUser;
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: user?.uid,
+      email: user?.email,
+      emailVerified: user?.emailVerified,
+      isAnonymous: user?.isAnonymous,
+      tenantId: user?.tenantId,
+      providerInfo:
+        user?.providerData.map((provider) => ({
+          providerId: provider.providerId,
+          displayName: provider.displayName,
+          email: provider.email,
+          photoUrl: provider.photoURL,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
 
 let appCheckInitialized = false;
 let appCheckPromise: Promise<void> | null = null;
@@ -130,6 +190,44 @@ export function getFirebaseApp(): Promise<FirebaseApp> {
       });
   }
   return appPromise;
+}
+
+export async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined' || connectionTestStarted) return;
+  connectionTestStarted = true;
+  try {
+    const [db, { doc, getDocFromServer }] = await Promise.all([
+      getFirestoreDb(),
+      import('firebase/firestore'),
+    ]);
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+export function getFirestoreDb(): Promise<Firestore> {
+  if (!firestorePromise) {
+    firestorePromise = Promise.all([
+      getFirebaseApp(),
+      initFirebaseAppCheck(),
+      import('firebase/firestore'),
+    ])
+      .then(([app, _appCheck, { getFirestore }]) => {
+        const databaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+        const db =
+          databaseId && databaseId !== '(default)' ? getFirestore(app, databaseId) : getFirestore(app);
+        void testConnection();
+        return db;
+      })
+      .catch((err) => {
+        firestorePromise = null;
+        throw err;
+      });
+  }
+  return firestorePromise;
 }
 
 export function getFirebaseAuth(): Promise<Auth> {

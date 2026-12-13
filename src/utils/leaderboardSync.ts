@@ -21,13 +21,20 @@ function buildCacheKey(token?: string | null): string {
 export async function fetchLeaderboardShared(options?: {
   token?: string | null;
   force?: boolean;
+  retries?: number;
 }): Promise<UserLeaderboardResponse | null> {
   const token = options?.token || null;
   const force = Boolean(options?.force);
+  const retries = typeof options?.retries === 'number' ? options.retries : 1;
   const key = buildCacheKey(token);
   const now = Date.now();
 
-  if (!force && cachedEntry && cachedEntry.key === key && now - cachedEntry.fetchedAt < LEADERBOARD_CACHE_TTL_MS) {
+  if (
+    !force &&
+    cachedEntry &&
+    cachedEntry.key === key &&
+    now - cachedEntry.fetchedAt < LEADERBOARD_CACHE_TTL_MS
+  ) {
     return cachedEntry.data;
   }
 
@@ -42,9 +49,9 @@ export async function fetchLeaderboardShared(options?: {
       if (token) headers['Authorization'] = `Bearer ${token}`;
       const result = await fetchJsonWithRetry<UserLeaderboardResponse>('/api/leaderboard', {
         headers,
-        credentials: 'include',
+        credentials: token ? 'include' : 'omit',
         cache: 'no-store',
-        retries: 1,
+        retries,
       });
       if (result.ok && result.data) {
         cachedEntry = {

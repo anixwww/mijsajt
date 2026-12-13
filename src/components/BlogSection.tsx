@@ -75,6 +75,16 @@ interface EnrichedBlogEntry {
 }
 
 const SAVED_BOOKMARKS_STORAGE_KEY = 'bdk_saved_post_ids_v1';
+const prewarmedBlogImageUrls = new Set<string>();
+
+function prewarmBlogImage(url: string | null | undefined): void {
+  if (typeof window === 'undefined' || !url || prewarmedBlogImageUrls.has(url)) return;
+  prewarmedBlogImageUrls.add(url);
+  const img = new Image();
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+  img.src = url;
+}
 
 function readSavedPostIds(): string[] {
   if (typeof window === 'undefined') return [];
@@ -1178,10 +1188,10 @@ export const BlogSection = memo(function BlogSection({
   };
 
   const hydrateBlogPost = useCallback(
-    async (post: BlogPost) => {
+    async (post: BlogPost, showSpinner = true) => {
       if (!post.contentTruncated || fetchingPostIdsRef.current.has(post.id)) return;
       fetchingPostIdsRef.current.add(post.id);
-      setLoadingPostId(post.id);
+      if (showSpinner) setLoadingPostId(post.id);
       try {
         const res = await fetch(`/api/blog/${encodeURIComponent(post.id)}/read`);
         if (!res.ok) return;
@@ -1197,11 +1207,30 @@ export const BlogSection = memo(function BlogSection({
         // Keep truncated preview offline or on transient network error
       } finally {
         fetchingPostIdsRef.current.delete(post.id);
-        setLoadingPostId((prev) => (prev === post.id ? null : prev));
+        if (showSpinner) {
+          setLoadingPostId((prev) => (prev === post.id ? null : prev));
+        }
       }
     },
     [onPostUpdated]
   );
+
+  // Silently pre-hydrate and prewarm poster images for Prev/Next posts while reading
+  useEffect(() => {
+    if (!activeEntry) return;
+    if (prevEntry) {
+      if (prevEntry.post.contentTruncated) {
+        void hydrateBlogPost(prevEntry.post, false);
+      }
+      prewarmBlogImage(prevEntry.posterUrl);
+    }
+    if (nextEntry) {
+      if (nextEntry.post.contentTruncated) {
+        void hydrateBlogPost(nextEntry.post, false);
+      }
+      prewarmBlogImage(nextEntry.posterUrl);
+    }
+  }, [activeEntry, prevEntry, nextEntry, hydrateBlogPost]);
 
   useEffect(() => {
     if (!initialPostId) {
