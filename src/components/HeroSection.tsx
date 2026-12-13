@@ -7,7 +7,6 @@ import { m } from 'motion/react';
 import {
   memo,
   Suspense,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -24,7 +23,6 @@ import { triggerHapticFeedback } from '../utils/haptics.ts';
 import { lazyWithRetry, retryDynamicImport } from '../utils/lazyWithRetry.ts';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
-import { EditorialImage } from './EditorialImage.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import type { HeroModalKind } from './HeroActionModals.tsx';
 import { HeadphonesMiniPlayer } from './HeadphonesMiniPlayer.tsx';
@@ -41,9 +39,6 @@ export const loadHeroCommunityHub = () =>
 
 const TopUtilityDropdown = lazyWithRetry(() =>
   loadTopUtilityDropdown().then((mod) => ({ default: mod.TopUtilityDropdown }))
-);
-const HeroGalleryCarousel = lazyWithRetry(() =>
-  import('./HeroGalleryCarousel.tsx').then((mod) => ({ default: mod.HeroGalleryCarousel }))
 );
 const HeroActionModals = lazyWithRetry(() =>
   import('./HeroActionModals.tsx').then((mod) => ({ default: mod.HeroActionModals }))
@@ -183,8 +178,8 @@ function HomeActionIcon({ kind }: { kind: HeroModalKind }) {
 export const HeroSection = memo(function HeroSection({
   heroLeadText: _heroLeadText,
   authorAboutText,
-  authorPhotoUrl,
-  authorPhotos = [],
+  authorPhotoUrl: _authorPhotoUrl,
+  authorPhotos: _authorPhotos = [],
   socialLinks,
   monobankJarUrl = '',
   monobankModalTitle = 'Підтримати через Монобанк',
@@ -235,7 +230,6 @@ export const HeroSection = memo(function HeroSection({
 }: HeroSectionProps) {
   const [activeModal, setActiveModal] = useState<HeroModalKind | null>(null);
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false);
-  const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, true>>({});
   const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
   const homeChatVisible = useUiStore((s) => s.homeChatVisible);
   const authSessionChecked = useAuthStore((s) => s.authSessionChecked);
@@ -250,22 +244,6 @@ export const HeroSection = memo(function HeroSection({
     } else {
       toggleHomeSongsMinimized();
     }
-  };
-
-  const galleryPhotos = useMemo(() => {
-    const raw = (authorPhotos && authorPhotos.length > 0 ? authorPhotos : [authorPhotoUrl])
-      .map((url) => (typeof url === 'string' ? url.trim() : ''))
-      .filter(Boolean);
-    const unique = Array.from(new Set(raw)).filter((url) => !failedPhotoUrls[url]);
-    if (unique.length > 0) return unique;
-    const fallbackPortrait = '/src/assets/images/author_portrait_desk_1795025673568.webp';
-    if (!failedPhotoUrls[authorPhotoUrl] && authorPhotoUrl) return [authorPhotoUrl];
-    return [fallbackPortrait];
-  }, [authorPhotos, authorPhotoUrl, failedPhotoUrls]);
-
-  const handleMarkPhotoFailed = (url: string) => {
-    if (!url || url.startsWith('/src/assets/')) return;
-    setFailedPhotoUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
   };
 
   const tapCounterRef = useRef<{ count: number; lastTap: number }>({ count: 0, lastTap: 0 });
@@ -289,24 +267,6 @@ export const HeroSection = memo(function HeroSection({
     trackClick(`home_action:${modal}`, `Головна: ${modal}`, 'action');
     setActiveModal(modal);
   };
-
-  const primaryPhoto = galleryPhotos[0] || authorPhotoUrl;
-  const firstPhotoElement = (
-    <div className="relative w-full h-full">
-      <EditorialImage
-        src={primaryPhoto}
-        alt={`Андрій Даньків — фото автора${galleryPhotos.length > 1 ? ` (1 з ${galleryPhotos.length})` : ''}`}
-        titleFallback="Андрій Даньків"
-        priority
-        transparentBg
-        width={1200}
-        height={800}
-        aspectClassName="w-full h-full"
-        className="w-full h-full"
-        onImageError={() => handleMarkPhotoFailed(primaryPhoto)}
-      />
-    </div>
-  );
 
   const utilityDropdownFallback = (
     <div className="relative flex flex-col items-end gap-2">
@@ -351,10 +311,32 @@ export const HeroSection = memo(function HeroSection({
     >
       {/* Top Utility Strip with Auth Button or Minimized Logo (left) and Settings Burger Menu (right) */}
       <header className="relative z-20 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-4 sm:pt-5 flex flex-col items-stretch gap-2">
-        <div className="w-full flex items-start sm:items-center justify-between gap-2 sm:gap-3 min-w-0">
+        <div className="w-full flex items-start justify-between gap-2 sm:gap-3 min-w-0">
           {!guestUser ? (
-            authSessionChecked ? (
-              <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-2.5">
+            <div className="min-w-0 flex-1 flex flex-col items-start gap-1.5">
+              <m.h1
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                className="shrink-0 min-w-0 flex items-center origin-left"
+              >
+                <button
+                  type="button"
+                  onClick={handleColophonTap}
+                  aria-label="Андрій Даньків — Письменник"
+                  className="inline-flex items-center py-0.5 rounded-lg focus-visible:outline-2 focus-visible:outline-pine dark:focus-visible:outline-cream cursor-default select-none"
+                >
+                  <span className="sr-only">Андрій Даньків — Письменник</span>
+                  <SignatureLogo compact />
+                </button>
+              </m.h1>
+              <nav aria-label="Розділи сайту" className="sr-only">
+                <a href="/poetry">Поезія</a>
+                <a href="/prose">Проза</a>
+                <a href="/blog">БДК (Будда дивиться кіно)</a>
+                <a href="/store">Крамниця</a>
+              </nav>
+              {authSessionChecked && (
                 <div
                   className="inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl gap-1 min-w-0"
                   role="group"
@@ -374,10 +356,8 @@ export const HeroSection = memo(function HeroSection({
                     <span>Увійти</span>
                   </button>
                 </div>
-              </div>
-            ) : (
-              <div aria-hidden="true" />
-            )
+              )}
+            </div>
           ) : (
             <div className="min-w-0 flex-1 flex flex-col items-start gap-1">
               {homeCommunityHubEnabled && (
@@ -512,51 +492,6 @@ export const HeroSection = memo(function HeroSection({
             />
           </Suspense>
         </ErrorBoundary>
-      )}
-
-      {!guestUser && authSessionChecked && (
-        <>
-          {/* Author Identity & Full-Width Frameless Gallery */}
-          <div className="relative z-10 w-full flex flex-col items-center">
-            <m.div
-              initial={{ opacity: 0, y: 22 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 sm:pb-8 flex flex-col items-center text-center"
-            >
-              <h1 onClick={handleColophonTap} className="flex flex-col items-center">
-                <span className="sr-only">Андрій Даньків — Письменник</span>
-                <SignatureLogo />
-              </h1>
-              <nav aria-label="Розділи сайту" className="sr-only">
-                <a href="/poetry">Поезія</a>
-                <a href="/prose">Проза</a>
-                <a href="/blog">БДК (Будда дивиться кіно)</a>
-                <a href="/store">Крамниця</a>
-              </nav>
-            </m.div>
-
-            {/* Full-Width Frameless Author Photo Gallery */}
-            <m.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 0.42, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
-              className="group relative z-10 w-full h-[340px] sm:h-[440px] md:h-[520px] lg:h-[580px] overflow-hidden select-none"
-            >
-              {galleryPhotos.length > 1 ? (
-                <Suspense fallback={firstPhotoElement}>
-                  <HeroGalleryCarousel
-                    photos={galleryPhotos}
-                    pausedByModal={activeModal !== null}
-                    onPhotoFailed={handleMarkPhotoFailed}
-                  />
-                </Suspense>
-              ) : (
-                firstPhotoElement
-              )}
-            </m.div>
-          </div>
-        </>
       )}
 
       {/* Home Repeaters, Quick Actions, Store Highlights & Latest Feedback */}
