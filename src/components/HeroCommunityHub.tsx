@@ -44,12 +44,15 @@ import {
 } from '../utils/chatFirestore.ts';
 import {
   attachmentToPlayableSong,
+  buildContinuousSongPlaylist,
   doesChatSongMatchActive,
   ensureCatalogItemReady,
   refreshCatalogForNewsMessageIfNeeded,
+  resolveContinuousSongPlaylist,
   resolveFullSongAttachment,
   resolveMessageSongAttachment,
 } from '../utils/chatPlayback.ts';
+import { syncExpandActiveSongPlaylist } from '../utils/songsPlayerBridge.ts';
 import { emitChatMessagesSynced, registerActiveChatWs } from '../utils/chatSyncBridge.ts';
 import { shouldShowChatMessage, useChatSystemFilters } from '../utils/chatFeedSettings.ts';
 import { triggerHapticFeedback } from '../utils/haptics.ts';
@@ -1483,7 +1486,15 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
       const immediateSong = attachmentToPlayableSong(attachment, guestUser.uid);
       if (immediateSong) {
-        onPlaySong?.(immediateSong, [immediateSong]);
+        const immediatePlaylist = buildContinuousSongPlaylist(immediateSong, guestUser.uid);
+        onPlaySong?.(immediateSong, immediatePlaylist);
+        if (immediatePlaylist.length <= 1) {
+          void resolveContinuousSongPlaylist(immediateSong, guestUser.uid).then((expanded) => {
+            if (expanded.length > 1) {
+              syncExpandActiveSongPlaylist(immediateSong.id, expanded);
+            }
+          });
+        }
         return;
       }
 
@@ -1491,7 +1502,15 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         if (!resolved) return;
         const songItem = attachmentToPlayableSong(resolved, guestUser.uid);
         if (songItem) {
-          onPlaySong?.(songItem, [songItem]);
+          const playlist = buildContinuousSongPlaylist(songItem, guestUser.uid);
+          onPlaySong?.(songItem, playlist);
+          if (playlist.length <= 1) {
+            void resolveContinuousSongPlaylist(songItem, guestUser.uid).then((expanded) => {
+              if (expanded.length > 1) {
+                syncExpandActiveSongPlaylist(songItem.id, expanded);
+              }
+            });
+          }
         }
       });
     },

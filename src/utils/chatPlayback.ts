@@ -326,3 +326,78 @@ export function doesChatSongMatchActive(
   return Boolean(activeCanon && attachCanon && activeCanon === attachCanon);
 }
 
+export function buildContinuousSongPlaylist(primarySong: Song, uid?: string): Song[] {
+  const uidKey = uid || 'anon';
+  const result: Song[] = [primarySong];
+  const seenIds = new Set<string>([primarySong.id]);
+  const seenUrls = new Set<string>();
+  const primaryCanon = canonicalSongClientUrl(primarySong.soundcloudUrl);
+  const primaryEmbedCanon = canonicalSongClientUrl(primarySong.embedTargetUrl);
+  if (primaryCanon) seenUrls.add(primaryCanon);
+  if (primaryEmbedCanon) seenUrls.add(primaryEmbedCanon);
+
+  const appendUnique = (candidate: Song) => {
+    const songUrl = candidate.soundcloudUrl || candidate.embedTargetUrl;
+    if (!songUrl) return;
+    if (seenIds.has(candidate.id)) return;
+    const urlCanon = canonicalSongClientUrl(candidate.soundcloudUrl);
+    const embedCanon = canonicalSongClientUrl(candidate.embedTargetUrl);
+    if ((urlCanon && seenUrls.has(urlCanon)) || (embedCanon && seenUrls.has(embedCanon))) {
+      return;
+    }
+    seenIds.add(candidate.id);
+    if (urlCanon) seenUrls.add(urlCanon);
+    if (embedCanon) seenUrls.add(embedCanon);
+    result.push(candidate);
+  };
+
+  const cachedLists: Array<Song[] | undefined> = [
+    songsCache.all[`${uidKey}:new`]?.songs,
+    songsCache.all[`${uidKey}:likes`]?.songs,
+    ...Object.values(songsCache.all).map((entry) => entry?.songs),
+    songsCache.liked[uidKey],
+  ];
+
+  for (const list of cachedLists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      appendUnique(item);
+    }
+  }
+
+  const cachedCollections = [
+    songsCache.collections[uidKey],
+    ...Object.values(songsCache.collections),
+  ];
+  for (const cols of cachedCollections) {
+    if (!Array.isArray(cols)) continue;
+    for (const col of cols) {
+      for (const tr of col.tracks || []) {
+        appendUnique({
+          id: tr.catalogSongId || tr.id,
+          title: tr.title,
+          artist: tr.artist,
+          soundcloudUrl: tr.soundcloudUrl,
+          embedTargetUrl: tr.embedTargetUrl || tr.soundcloudUrl,
+          ...(tr.artworkUrl ? { artworkUrl: tr.artworkUrl } : {}),
+          addedAt: tr.addedAt,
+          likesCount: tr.likesCount ?? 0,
+          ...(tr.likedByMe !== undefined ? { likedByMe: tr.likedByMe } : {}),
+        });
+      }
+    }
+  }
+
+  return result;
+}
+
+export async function resolveContinuousSongPlaylist(
+  primarySong: Song,
+  uid?: string
+): Promise<Song[]> {
+  const immediate = buildContinuousSongPlaylist(primarySong, uid);
+  if (immediate.length > 1) return immediate;
+  await ensureSongsLookupCached(uid);
+  return buildContinuousSongPlaylist(primarySong, uid);
+}
+

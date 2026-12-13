@@ -98,16 +98,30 @@ export async function saveOfflineCatalog(catalog: CatalogResponse): Promise<void
   }
 }
 
+function normalizeOfflineCatalog(raw: CatalogResponse | null | undefined): CatalogResponse | null {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.poems)) {
+    return null;
+  }
+  return {
+    ...raw,
+    poems: raw.poems,
+    prose: Array.isArray(raw.prose) ? raw.prose : [],
+    blog: Array.isArray(raw.blog) ? raw.blog : [],
+    products: Array.isArray(raw.products) ? raw.products : [],
+  };
+}
+
 export async function readOfflineCatalog(): Promise<CatalogResponse | null> {
   const record = await idbGet<{ catalog?: CatalogResponse }>(STORE_META, CATALOG_KEY);
-  if (record?.catalog && Array.isArray(record.catalog.poems)) {
-    return record.catalog;
+  const idbNormalized = normalizeOfflineCatalog(record?.catalog);
+  if (idbNormalized) {
+    return idbNormalized;
   }
   try {
     const raw = localStorage.getItem(LS_CATALOG_FALLBACK_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CatalogResponse;
-    return parsed && Array.isArray(parsed.poems) ? parsed : null;
+    return normalizeOfflineCatalog(parsed);
   } catch {
     return null;
   }

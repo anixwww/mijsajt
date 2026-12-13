@@ -60,7 +60,6 @@ export default defineConfig(() => {
             '**/assets/PoetrySection-*.js',
             '**/assets/ProseSection-*.js',
             '**/assets/BlogSection-*.js',
-            '**/assets/StoreSection-*.js',
             '**/assets/SongsWindow-*.js',
             '**/assets/AppOverlays-*.js',
             '**/assets/PoetrySpaceBackdrop-*.js',
@@ -85,6 +84,8 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/ws\//,
+            /^\/assets\//,
+            /^\/src\/assets\//,
             /^\/uploads\//,
             /^\/robots\.txt$/,
             /^\/sitemap\.xml$/,
@@ -94,7 +95,7 @@ export default defineConfig(() => {
           skipWaiting: false,
           runtimeCaching: [
             {
-              urlPattern: /\/assets\/(?:PoetrySection|ProseSection|BlogSection|StoreSection|SongsWindow|AppOverlays|PoetrySpaceBackdrop|GlobalChatModal|CartLibraryDrawer|GuestAuthModal|TelegramVerifyModal|UserLeaderboardModal|UserPublishedWorksModal|SubmitPoemModal|SubmitProseModal|PoemSoundCloudPlayer|ReviewsBlock|ProseLightboxModal|ChatSearchBar|ChatModerationPanel|SongProposeTab|SongCollectionEditor)-[^/]+\.js$/i,
+              urlPattern: /\/assets\/(?:PoetrySection|ProseSection|BlogSection|SongsWindow|AppOverlays|PoetrySpaceBackdrop|GlobalChatModal|CartLibraryDrawer|GuestAuthModal|TelegramVerifyModal|UserLeaderboardModal|UserPublishedWorksModal|SubmitPoemModal|SubmitProseModal|PoemSoundCloudPlayer|ReviewsBlock|ProseLightboxModal|ChatSearchBar|ChatModerationPanel|SongProposeTab|SongCollectionEditor)-[^/]+\.js$/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'lazy-section-assets',

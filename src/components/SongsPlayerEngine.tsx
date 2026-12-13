@@ -29,6 +29,12 @@ import {
   primeAudioSessionOnGesture,
   registerSongsPlayerDriver,
 } from '../utils/songsPlayerBridge.ts';
+import {
+  findSongIndexInPlaylist,
+  getNextSongInPlaylist,
+  getPreviousSongInPlaylist,
+  isNearTrackEnd,
+} from '../utils/songPlayerHelpers.ts';
 import { triggerHapticFeedback } from '../utils/haptics.ts';
 
 interface SongsPlayerEngineProps {
@@ -78,17 +84,22 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
   const widgetRef = useRef<SCWidgetInstance | null>(null);
   const widgetReadyRef = useRef(false);
   const hasPlayedOnceRef = useRef(false);
+  const iframeHasEverPlayedRef = useRef(false);
   const unmountingRef = useRef(false);
   const switchingTrackRef = useRef(false);
   const loopRestartingRef = useRef(false);
   const lastLoopRestartAtRef = useRef(0);
   const durationMsRef = useRef(0);
   const lastPositionMsRef = useRef(0);
+  const lastRelativePositionRef = useRef(0);
+  const switchingMinPosObservedRef = useRef<number | null>(null);
+  const durationQueryAttemptedForUrlRef = useRef<string>('');
   const playCheckTimerRef = useRef<number | null>(null);
   const readyTimeoutRef = useRef<number | null>(null);
   const loopVerifyTimerRef = useRef<number | null>(null);
   const loopPlayTimerRef = useRef<number | null>(null);
   const pauseDeferTimerRef = useRef<number | null>(null);
+  const eofWatchdogTimerRef = useRef<number | null>(null);
   const loadCallbackRetryTimerRef = useRef<number | null>(null);
   const switchingClearTimerRef = useRef<number | null>(null);
   const playRetryTimersRef = useRef<number[]>([]);
@@ -121,17 +132,10 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
   onPauseRef.current = onPause;
   onStopRef.current = onStop;
 
-  const activeIndex = useMemo(() => {
-    if (!activeSong) return -1;
-    const byRef = playlist.indexOf(activeSong);
-    if (byRef >= 0) return byRef;
-    const byId = playlist.findIndex((s) => s.id === activeSong.id);
-    if (byId >= 0) return byId;
-    if (activeSong.soundcloudUrl) {
-      return playlist.findIndex((s) => s.soundcloudUrl === activeSong.soundcloudUrl);
-    }
-    return -1;
-  }, [activeSong, playlist]);
+  const activeIndex = useMemo(
+    () => findSongIndexInPlaylist(activeSong, playlist),
+    [activeSong, playlist]
+  );
 
   const activeIndexRef = useRef(activeIndex);
   activeIndexRef.current = activeIndex;
@@ -149,6 +153,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
     lastReloadNonceRef.current = reloadNonce;
     seedUrlRef.current = '';
     initialIframeSrcRef.current = '';
+    iframeHasEverPlayedRef.current = false;
   }
 
   const candidateSeed = targetEmbedUrl || prewarmSongUrl || '';
@@ -207,6 +212,10 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       window.clearTimeout(pauseDeferTimerRef.current);
       pauseDeferTimerRef.current = null;
     }
+    if (eofWatchdogTimerRef.current !== null) {
+      window.clearTimeout(eofWatchdogTimerRef.current);
+      eofWatchdogTimerRef.current = null;
+    }
     if (switchingClearTimerRef.current !== null) {
       window.clearTimeout(switchingClearTimerRef.current);
       switchingClearTimerRef.current = null;
@@ -214,43 +223,10 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
     clearPlayRetryTimers();
   }, [clearPlayRetryTimers]);
 
-  const scheduleAutoplayVerification = useCallback(
-    (widget: SCWidgetInstance, delayMs = AUTOPLAY_VERIFY_MS) => {
-      if (playCheckTimerRef.current !== null) {
-        window.clearTimeout(playCheckTimerRef.current);
-      }
-      playCheckTimerRef.current = window.setTimeout(() => {
-        playCheckTimerRef.current = null;
-        if (!isPlayingRef.current || widgetRef.current !== widget || confirmedPlayingRef.current) return;
-        const triggerFallbackOrReload = () => {
-          if (!isPlayingRef.current || widgetRef.current !== widget || confirmedPlayingRef.current) return;
-          switchingTrackRef.current = false;
-          const activeUrl = targetEmbedUrlRef.current || loadedEmbedUrlRef.current;
-          if (activeUrl && autoReloadAttemptedUrlRef.current !== activeUrl) {
-            autoReloadAttemptedUrlRef.current = activeUrl;
-            setReloadNonce((n) => n + 1);
-            return;
-          }
-          setNeedsManualPlay(true);
-        };
-        try {
-          widget.isPaused((stillPaused) => {
-            if (stillPaused && isPlayingRef.current && widgetRef.current === widget && !confirmedPlayingRef.current) {
-              triggerFallbackOrReload();
-            }
-          });
-        } catch {
-          triggerFallbackOrReload();
-        }
-      }, delayMs);
-    },
-    []
-  );
-
   const scheduleProgressivePlayRetries = useCallback(
-    (widget: SCWidgetInstance, expectedUrl: string) => {
+    (widget: SCWidgetInstance, expectedUrl: string, delays = [250, 700, 1350, 2200]) => {
       clearPlayRetryTimers();
-      for (const delay of [250, 700, 1350, 2200]) {
+      for (const delay of delays) {
         const timerId = window.setTimeout(() => {
           if (
             widgetRef.current !== widget ||
@@ -283,9 +259,59 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
     [clearPlayRetryTimers]
   );
 
+  const loadAndPlayTrackRef = useRef<
+    ((widget: SCWidgetInstance, nextUrl: string, shouldAutoPlay: boolean) => void) | null
+  >(null);
+
+  const scheduleAutoplayVerification = useCallback(
+    (widget: SCWidgetInstance, delayMs = AUTOPLAY_VERIFY_MS) => {
+      if (playCheckTimerRef.current !== null) {
+        window.clearTimeout(playCheckTimerRef.current);
+      }
+      playCheckTimerRef.current = window.setTimeout(() => {
+        playCheckTimerRef.current = null;
+        if (!isPlayingRef.current || widgetRef.current !== widget || confirmedPlayingRef.current) return;
+        const triggerFallbackOrReload = () => {
+          if (!isPlayingRef.current || widgetRef.current !== widget || confirmedPlayingRef.current) return;
+          switchingTrackRef.current = false;
+          const activeUrl = targetEmbedUrlRef.current || loadedEmbedUrlRef.current;
+          if (activeUrl && autoReloadAttemptedUrlRef.current !== activeUrl) {
+            autoReloadAttemptedUrlRef.current = activeUrl;
+            // Preserve the existing unlocked iframe when switching tracks; recreating it loses autoplay activation.
+            if (widgetReadyRef.current && iframeHasEverPlayedRef.current && loadAndPlayTrackRef.current) {
+              loadAndPlayTrackRef.current(widget, activeUrl, true);
+            } else {
+              setReloadNonce((n) => n + 1);
+            }
+            return;
+          }
+          setNeedsManualPlay(true);
+        };
+        try {
+          widget.isPaused((stillPaused) => {
+            if (stillPaused && isPlayingRef.current && widgetRef.current === widget && !confirmedPlayingRef.current) {
+              triggerFallbackOrReload();
+            }
+          });
+        } catch {
+          triggerFallbackOrReload();
+        }
+      }, delayMs);
+    },
+    []
+  );
+
   const loadAndPlayTrack = useCallback(
     (widget: SCWidgetInstance, nextUrl: string, shouldAutoPlay: boolean) => {
       clearPlayRetryTimers();
+      if (eofWatchdogTimerRef.current !== null) {
+        window.clearTimeout(eofWatchdogTimerRef.current);
+        eofWatchdogTimerRef.current = null;
+      }
+      if (pauseDeferTimerRef.current !== null) {
+        window.clearTimeout(pauseDeferTimerRef.current);
+        pauseDeferTimerRef.current = null;
+      }
       if (switchingClearTimerRef.current !== null) {
         window.clearTimeout(switchingClearTimerRef.current);
         switchingClearTimerRef.current = null;
@@ -295,6 +321,9 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       hasPlayedOnceRef.current = false;
       durationMsRef.current = 0;
       lastPositionMsRef.current = 0;
+      lastRelativePositionRef.current = 0;
+      switchingMinPosObservedRef.current = null;
+      durationQueryAttemptedForUrlRef.current = '';
       loadedEmbedUrlRef.current = nextUrl;
       setConfirmedPlaying(false);
       confirmedPlayingRef.current = false;
@@ -309,7 +338,8 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
       }, 4500);
 
       if (shouldAutoPlay && isPlayingRef.current) {
-        scheduleAutoplayVerification(widget, AUTOPLAY_VERIFY_MS);
+        scheduleAutoplayVerification(widget, Math.max(AUTOPLAY_VERIFY_MS, 4500));
+        scheduleProgressivePlayRetries(widget, nextUrl, [700, 1400, 2200, 3200]);
       }
 
       const resolvedLoadUrl = unwrapSoundCloudTrackUrl(nextUrl) || nextUrl;
@@ -325,7 +355,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
               if (isPlayingRef.current && loadedEmbedUrlRef.current === nextUrl) {
                 widget.play();
                 scheduleAutoplayVerification(widget, AUTOPLAY_VERIFY_MS);
-                scheduleProgressivePlayRetries(widget, nextUrl);
+                scheduleProgressivePlayRetries(widget, nextUrl, [150, 550, 1200, 2200]);
               } else if (!isPlayingRef.current) {
                 widget.pause();
               }
@@ -343,6 +373,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
     },
     [clearPlayRetryTimers, scheduleAutoplayVerification, scheduleProgressivePlayRetries]
   );
+  loadAndPlayTrackRef.current = loadAndPlayTrack;
 
   useEffect(() => {
     const unregister = registerAudioPlayback('songs_player', () => {
@@ -369,20 +400,20 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         syncHandledRef.current = { url: embedUrl, ts: Date.now() };
         try {
           if (loadedEmbedUrlRef.current === embedUrl) {
-            switchingTrackRef.current = false;
-            const dur = durationMsRef.current;
-            const pos = lastPositionMsRef.current;
-            if (dur > 2500 && pos >= dur - 2000) {
-              try {
-                w.seekTo(0);
-              } catch {
-                // Ignore seek error
-              }
-              lastPositionMsRef.current = 0;
+            const atOrNearEnd = isNearTrackEnd({
+              durationMs: durationMsRef.current,
+              positionMs: lastPositionMsRef.current,
+              lastPositionMs: lastPositionMsRef.current,
+              lastRelativePosition: lastRelativePositionRef.current,
+            });
+            if (atOrNearEnd) {
+              loadAndPlayTrack(w, embedUrl, true);
+            } else {
+              switchingTrackRef.current = false;
+              w.setVolume(90);
+              w.play();
+              scheduleProgressivePlayRetries(w, embedUrl);
             }
-            w.setVolume(90);
-            w.play();
-            scheduleProgressivePlayRetries(w, embedUrl);
           } else {
             loadAndPlayTrack(w, embedUrl, true);
           }
@@ -428,6 +459,9 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
     hasPlayedOnceRef.current = false;
     durationMsRef.current = 0;
     lastPositionMsRef.current = 0;
+    lastRelativePositionRef.current = 0;
+    switchingMinPosObservedRef.current = null;
+    durationQueryAttemptedForUrlRef.current = '';
     setLoadError(null);
     setNeedsManualPlay(false);
     setConfirmedPlaying(false);
@@ -652,8 +686,10 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         if (!loopRestartingRef.current) {
           switchingTrackRef.current = false;
         }
+        switchingMinPosObservedRef.current = null;
         autoReloadAttemptedUrlRef.current = '';
         hasPlayedOnceRef.current = true;
+        iframeHasEverPlayedRef.current = true;
         confirmedPlayingRef.current = true;
         setConfirmedPlaying(true);
         setLoadError(null);
@@ -673,47 +709,17 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         }
       };
 
-      widget.bind(WidgetFactory.Events.PLAY, handlePlaybackStarted);
-      widget.bind(WidgetFactory.Events.PLAY_PROGRESS, (payload) => {
-        if (cancelled) return;
-        const pos =
-          payload &&
-          typeof payload === 'object' &&
-          typeof (payload as { currentPosition?: unknown }).currentPosition === 'number'
-            ? (payload as { currentPosition: number }).currentPosition
-            : null;
-        if (pos !== null && Number.isFinite(pos)) {
-          lastPositionMsRef.current = pos;
-          if (loopRestartingRef.current) {
-            const dur = durationMsRef.current;
-            const restartedFromBeginning = pos < 4000 || (dur > 6000 && pos < dur - 3000);
-            if (restartedFromBeginning) {
-              if (loopVerifyTimerRef.current !== null) {
-                window.clearTimeout(loopVerifyTimerRef.current);
-                loopVerifyTimerRef.current = null;
-              }
-              loopRestartingRef.current = false;
-              switchingTrackRef.current = false;
-              hasPlayedOnceRef.current = true;
-              confirmedPlayingRef.current = true;
-              setConfirmedPlaying(true);
-            }
-          }
-        }
-        if (switchingTrackRef.current) return;
-        if (!confirmedPlayingRef.current && isPlayingRef.current) {
-          handlePlaybackStarted();
-        }
-      });
-
       const advanceOrPauseOnFinish = () => {
         if (cancelled) return;
         if (isLoopingRef.current && widget) {
           restartLoopedTrack(widget);
           return;
         }
+        if (switchingTrackRef.current || loopRestartingRef.current) {
+          return;
+        }
         const currentSongId = activeSongRef.current?.id || '';
-        const currentUrl = targetEmbedUrlRef.current || loadedEmbedUrlRef.current;
+        const currentUrl = loadedEmbedUrlRef.current || targetEmbedUrlRef.current;
         const finishKey = `${currentSongId}:${currentUrl}`;
         const now = Date.now();
         if (
@@ -732,26 +738,172 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         setConfirmedPlaying(false);
 
         const currentPlaylist = playlistRef.current;
-        let currentIdx = activeIndexRef.current;
-        if (currentIdx < 0 && activeSongRef.current) {
-          const song = activeSongRef.current;
-          currentIdx = currentPlaylist.indexOf(song);
-          if (currentIdx < 0) {
-            currentIdx = currentPlaylist.findIndex((s) => s.id === song.id);
-          }
-          if (currentIdx < 0 && song.soundcloudUrl) {
-            currentIdx = currentPlaylist.findIndex((s) => s.soundcloudUrl === song.soundcloudUrl);
-          }
-        }
-        if (currentPlaylist.length > 1) {
-          const safeIdx = currentIdx >= 0 ? currentIdx : 0;
-          const nextIdx = (safeIdx + 1) % currentPlaylist.length;
-          const nextSong = currentPlaylist[nextIdx];
+        const nextSong = getNextSongInPlaylist(
+          activeSongRef.current,
+          currentPlaylist,
+          activeIndexRef.current
+        );
+        if (nextSong) {
           onPlaySongRef.current(nextSong, currentPlaylist);
         } else {
           onPauseRef.current();
         }
       };
+
+      widget.bind(WidgetFactory.Events.PLAY, handlePlaybackStarted);
+      widget.bind(WidgetFactory.Events.SEEK, (payload) => {
+        if (cancelled) return;
+        if (eofWatchdogTimerRef.current !== null) {
+          window.clearTimeout(eofWatchdogTimerRef.current);
+          eofWatchdogTimerRef.current = null;
+        }
+        const pos =
+          payload &&
+          typeof payload === 'object' &&
+          typeof (payload as { currentPosition?: unknown }).currentPosition === 'number'
+            ? (payload as { currentPosition: number }).currentPosition
+            : null;
+        const rel =
+          payload &&
+          typeof payload === 'object' &&
+          typeof (payload as { relativePosition?: unknown }).relativePosition === 'number'
+            ? (payload as { relativePosition: number }).relativePosition
+            : null;
+        if (pos !== null && Number.isFinite(pos) && pos >= 0) {
+          lastPositionMsRef.current = pos;
+          if (rel === null && durationMsRef.current > 0) {
+            lastRelativePositionRef.current = Math.min(1, Math.max(0, pos / durationMsRef.current));
+          }
+        }
+        if (rel !== null && Number.isFinite(rel) && rel >= 0 && rel <= 1) {
+          lastRelativePositionRef.current = rel;
+        }
+      });
+
+      widget.bind(WidgetFactory.Events.PLAY_PROGRESS, (payload) => {
+        if (cancelled) return;
+        const pos =
+          payload &&
+          typeof payload === 'object' &&
+          typeof (payload as { currentPosition?: unknown }).currentPosition === 'number'
+            ? (payload as { currentPosition: number }).currentPosition
+            : null;
+        const rel =
+          payload &&
+          typeof payload === 'object' &&
+          typeof (payload as { relativePosition?: unknown }).relativePosition === 'number'
+            ? (payload as { relativePosition: number }).relativePosition
+            : null;
+
+        if (rel !== null && Number.isFinite(rel) && rel >= 0 && rel <= 1) {
+          lastRelativePositionRef.current = rel;
+        }
+
+        if (pos !== null && Number.isFinite(pos)) {
+          lastPositionMsRef.current = pos;
+          if (durationMsRef.current <= 0) {
+            const activeUrl = loadedEmbedUrlRef.current;
+            if (activeUrl && durationQueryAttemptedForUrlRef.current !== activeUrl) {
+              durationQueryAttemptedForUrlRef.current = activeUrl;
+              try {
+                widget?.getDuration((dur) => {
+                  if (!cancelled && Number.isFinite(dur) && dur > 0) {
+                    durationMsRef.current = dur;
+                  }
+                });
+              } catch {
+                // Ignore duration query error
+              }
+            }
+            if (durationMsRef.current <= 0 && pos > 1500 && rel !== null && rel > 0.05 && rel <= 1) {
+              durationMsRef.current = Math.round(pos / rel);
+            }
+          }
+
+          if (loopRestartingRef.current) {
+            const dur = durationMsRef.current;
+            const restartedFromBeginning = pos < 4000 || (dur > 6000 && pos < dur - 3000);
+            if (restartedFromBeginning) {
+              if (loopVerifyTimerRef.current !== null) {
+                window.clearTimeout(loopVerifyTimerRef.current);
+                loopVerifyTimerRef.current = null;
+              }
+              loopRestartingRef.current = false;
+              switchingTrackRef.current = false;
+              hasPlayedOnceRef.current = true;
+              confirmedPlayingRef.current = true;
+              setConfirmedPlaying(true);
+            }
+          }
+        }
+
+        if (switchingTrackRef.current) {
+          if (!loopRestartingRef.current && isPlayingRef.current && pos !== null && pos > 0) {
+            if (switchingMinPosObservedRef.current === null) {
+              switchingMinPosObservedRef.current = pos;
+            }
+            if (pos < 12000 || pos > switchingMinPosObservedRef.current + 200) {
+              handlePlaybackStarted();
+            }
+          }
+          return;
+        }
+
+        if (!confirmedPlayingRef.current && isPlayingRef.current) {
+          handlePlaybackStarted();
+        }
+
+        if (hasPlayedOnceRef.current && isPlayingRef.current && !loopRestartingRef.current && widget) {
+          const currentPos = pos ?? lastPositionMsRef.current;
+          const dur = durationMsRef.current;
+          const atTail =
+            (rel !== null && rel >= 0.985) ||
+            (dur > 3000 && currentPos >= dur - 1400);
+          if (atTail) {
+            if (eofWatchdogTimerRef.current === null) {
+              eofWatchdogTimerRef.current = window.setTimeout(() => {
+                eofWatchdogTimerRef.current = null;
+                if (
+                  cancelled ||
+                  unmountingRef.current ||
+                  switchingTrackRef.current ||
+                  loopRestartingRef.current ||
+                  !isPlayingRef.current ||
+                  !widget
+                ) {
+                  return;
+                }
+                const stillNearEnd = isNearTrackEnd({
+                  durationMs: durationMsRef.current,
+                  positionMs: lastPositionMsRef.current,
+                  lastPositionMs: lastPositionMsRef.current,
+                  lastRelativePosition: lastRelativePositionRef.current,
+                });
+                if (!stillNearEnd) return;
+                try {
+                  widget.isPaused((paused) => {
+                    if (
+                      paused &&
+                      !cancelled &&
+                      !unmountingRef.current &&
+                      !switchingTrackRef.current &&
+                      !loopRestartingRef.current &&
+                      isPlayingRef.current
+                    ) {
+                      advanceOrPauseOnFinish();
+                    }
+                  });
+                } catch {
+                  // Ignore watchdog probe error
+                }
+              }, 2000);
+            }
+          } else if (eofWatchdogTimerRef.current !== null) {
+            window.clearTimeout(eofWatchdogTimerRef.current);
+            eofWatchdogTimerRef.current = null;
+          }
+        }
+      });
 
       widget.bind(WidgetFactory.Events.PAUSE, () => {
         if (
@@ -780,8 +932,12 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
             if (cancelled || unmountingRef.current || loopRestartingRef.current || switchingTrackRef.current) {
               return;
             }
-            const effectivePos = Number.isFinite(pos) ? pos : lastPositionMsRef.current;
-            const nearEof = dur > 2500 && Number.isFinite(effectivePos) && effectivePos >= dur - 2500;
+            const nearEof = isNearTrackEnd({
+              durationMs: dur,
+              positionMs: pos,
+              lastPositionMs: lastPositionMsRef.current,
+              lastRelativePosition: lastRelativePositionRef.current,
+            });
             if (isLoopingRef.current && nearEof) {
               if (widget) restartLoopedTrack(widget);
               return;
@@ -801,7 +957,7 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
               ) {
                 return;
               }
-              if (nearEof && effectivePos >= dur - 2500) {
+              if (nearEof) {
                 try {
                   widget?.isPaused((paused) => {
                     if (
@@ -931,10 +1087,20 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
         setLoadError(null);
         setNeedsManualPlay(false);
         if (loadedEmbedUrlRef.current === targetEmbedUrl) {
-          switchingTrackRef.current = false;
-          w.setVolume(90);
-          w.play();
-          scheduleProgressivePlayRetries(w, targetEmbedUrl);
+          const atOrNearEnd = isNearTrackEnd({
+            durationMs: durationMsRef.current,
+            positionMs: lastPositionMsRef.current,
+            lastPositionMs: lastPositionMsRef.current,
+            lastRelativePosition: lastRelativePositionRef.current,
+          });
+          if (atOrNearEnd) {
+            loadAndPlayTrack(w, targetEmbedUrl, true);
+          } else {
+            switchingTrackRef.current = false;
+            w.setVolume(90);
+            w.play();
+            scheduleProgressivePlayRetries(w, targetEmbedUrl);
+          }
         } else {
           loadAndPlayTrack(w, targetEmbedUrl, true);
         }
@@ -984,18 +1150,18 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
 
     const handlePrev = () => {
       const list = playlistRef.current;
-      const idx = activeIndexRef.current;
-      if (list.length <= 1 || idx < 0) return;
-      const prevIdx = (idx - 1 + list.length) % list.length;
-      onPlaySongRef.current(list[prevIdx], list);
+      const prevSong = getPreviousSongInPlaylist(activeSongRef.current, list, activeIndexRef.current);
+      if (prevSong) {
+        onPlaySongRef.current(prevSong, list);
+      }
     };
 
     const handleNext = () => {
       const list = playlistRef.current;
-      const idx = activeIndexRef.current;
-      if (list.length <= 1 || idx < 0) return;
-      const nextIdx = (idx + 1) % list.length;
-      onPlaySongRef.current(list[nextIdx], list);
+      const nextSong = getNextSongInPlaylist(activeSongRef.current, list, activeIndexRef.current);
+      if (nextSong) {
+        onPlaySongRef.current(nextSong, list);
+      }
     };
 
     const handlePlayAction = () => {
@@ -1061,17 +1227,23 @@ export const SongsPlayerEngine = memo(function SongsPlayerEngine({
   };
 
   const handlePrevTrack = () => {
-    if (!hasMultiple || activeIndex < 0) return;
+    if (!hasMultiple) return;
     triggerHapticFeedback(10);
-    const prevIdx = (activeIndex - 1 + playlist.length) % playlist.length;
-    onPlaySong(playlist[prevIdx], playlist);
+    primeAudioSessionOnGesture();
+    const prevSong = getPreviousSongInPlaylist(activeSong, playlist, activeIndex);
+    if (prevSong) {
+      onPlaySong(prevSong, playlist);
+    }
   };
 
   const handleNextTrack = () => {
-    if (!hasMultiple || activeIndex < 0) return;
+    if (!hasMultiple) return;
     triggerHapticFeedback(10);
-    const nextIdx = (activeIndex + 1) % playlist.length;
-    onPlaySong(playlist[nextIdx], playlist);
+    primeAudioSessionOnGesture();
+    const nextSong = getNextSongInPlaylist(activeSong, playlist, activeIndex);
+    if (nextSong) {
+      onPlaySong(nextSong, playlist);
+    }
   };
 
   const handleClosePlayer = () => {

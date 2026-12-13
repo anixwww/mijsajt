@@ -1,6 +1,6 @@
 import { BookOpen, Check, ExternalLink, Pencil, ShoppingBag, Star, Trash2, X } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   isPhysicalProduct,
   type GuestUser,
@@ -9,6 +9,7 @@ import {
   type StoreProduct,
 } from '../types.ts';
 import { setActiveMoment, trackClick } from '../utils/analytics.ts';
+import { lazyWithRetry } from '../utils/lazyWithRetry.ts';
 import {
   extractSafeApiError,
   fetchJsonWithRetry,
@@ -18,6 +19,7 @@ import { useTouchFeedback } from '../utils/useTouchFeedback.ts';
 import { CartBloomIcon } from './ActionBloom.tsx';
 import { EditorialImage } from './EditorialImage.tsx';
 import { EmptySectionState } from './EmptySectionState.tsx';
+import { ErrorBoundary } from './ErrorBoundary.tsx';
 import {
   getProductPromoSummary,
   ProductPriceDisplay,
@@ -25,10 +27,10 @@ import {
 } from './ProductPromoDisplay.tsx';
 import { SwipeStarRating } from './SwipeStarRating.tsx';
 
-const ReviewsBlock = lazy(() =>
+const ReviewsBlock = lazyWithRetry(() =>
   import('./ReviewsBlock.tsx').then((m) => ({ default: m.ReviewsBlock }))
 );
-const StoreProductQuickEditor = lazy(() =>
+const StoreProductQuickEditor = lazyWithRetry(() =>
   import('./StoreProductQuickEditor.tsx').then((m) => ({ default: m.StoreProductQuickEditor }))
 );
 
@@ -134,6 +136,14 @@ const StoreProductCard = memo(function StoreProductCard({
 }) {
   const isPhysical = isPhysicalProduct(product.type);
   const { hasAnyBadge } = getProductPromoSummary(product);
+  const ratingCount =
+    typeof product.ratingCount === 'number' && Number.isFinite(product.ratingCount)
+      ? product.ratingCount
+      : 0;
+  const ratingAverage =
+    typeof product.ratingAverage === 'number' && Number.isFinite(product.ratingAverage)
+      ? product.ratingAverage
+      : 0;
   const isSingle = viewColumns === 1;
   const isTwoCols = viewColumns === 2;
   const isCompactThree = viewColumns === 3;
@@ -198,10 +208,10 @@ const StoreProductCard = memo(function StoreProductCard({
               <span className="truncate min-w-0">{getTypeLabel(product.type)}</span>
 
               <div className="flex items-center gap-1 shrink-0">
-                {product.ratingCount > 0 && (
+                {ratingCount > 0 && (
                   <span className="inline-flex items-center gap-0.5 font-mono text-ink dark:text-cream tabular-nums shrink-0">
                     <Star className="w-3 h-3 fill-[#FACC15] text-[#EAB308]" strokeWidth={1.75} />
-                    <span>{product.ratingAverage.toFixed(1)}</span>
+                    <span>{ratingAverage.toFixed(1)}</span>
                   </span>
                 )}
                 {isAdmin && onEditProduct && (
@@ -349,6 +359,15 @@ export const StoreSection = memo(function StoreSection({
   initialProductId,
   onActiveProductChange,
 }: StoreSectionProps) {
+  const safeProducts = useMemo(
+    () =>
+      Array.isArray(products)
+        ? products.filter((p): p is StoreProduct => Boolean(p && typeof p.id === 'string'))
+        : [],
+    [products]
+  );
+  const safeCartIds = Array.isArray(cartIds) ? cartIds : [];
+  const safeUnlockedMap = unlockedMap && typeof unlockedMap === 'object' ? unlockedMap : {};
   const [inspectProductId, setInspectProductId] = useState<string | null>(null);
   const [isEditingProduct, setIsEditingProduct] = useState(false);
   const [isExcerptModalOpen, setIsExcerptModalOpen] = useState(false);
@@ -380,14 +399,14 @@ export const StoreSection = memo(function StoreSection({
       return;
     }
     if (handledDeepLinkRef.current === initialProductId) return;
-    const matched = products.find((p) => p.id === initialProductId);
+    const matched = safeProducts.find((p) => p.id === initialProductId);
     if (matched) {
       handledDeepLinkRef.current = initialProductId;
       setInspectProductId(matched.id);
       setIsEditingProduct(false);
       setIsExcerptModalOpen(false);
     }
-  }, [initialProductId, products]);
+  }, [initialProductId, safeProducts]);
 
   const handleOpenProduct = (product: StoreProduct) => {
     trackClick(`product:${product.id}`, `Перегляд позиції: «${product.title}»`, 'store');
@@ -545,8 +564,8 @@ export const StoreSection = memo(function StoreSection({
   };
 
   const inspectProduct = useMemo(
-    () => products.find((p) => p.id === inspectProductId) || null,
-    [products, inspectProductId]
+    () => safeProducts.find((p) => p.id === inspectProductId) || null,
+    [safeProducts, inspectProductId]
   );
 
   useEffect(() => {
@@ -597,7 +616,7 @@ export const StoreSection = memo(function StoreSection({
         <h2 className="sr-only">Крамниця</h2>
 
         {/* View Controls Bar */}
-        {products.length > 0 && (
+        {safeProducts.length > 0 && (
           <div className="flex items-center justify-end gap-2.5">
             <div
               role="group"
@@ -636,17 +655,17 @@ export const StoreSection = memo(function StoreSection({
         )}
 
         {/* Gallery Product Tiles */}
-        {products.length === 0 ? (
+        {safeProducts.length === 0 ? (
           <EmptySectionState />
         ) : (
           <div className={gridClassName}>
-            {products.map((product, index) => (
+            {safeProducts.map((product, index) => (
               <StoreProductCard
                 key={product.id}
                 product={product}
                 index={index}
-                isInCart={cartIds.includes(product.id)}
-                unlocked={Boolean(unlockedMap[product.id])}
+                isInCart={safeCartIds.includes(product.id)}
+                unlocked={Boolean(safeUnlockedMap[product.id])}
                 isAdmin={isAdmin}
                 viewColumns={viewColumns}
                 touchProps={getTouchProps(product.id, '[data-card-action]')}
@@ -685,23 +704,29 @@ export const StoreSection = memo(function StoreSection({
             >
               {isEditingProduct && isAdmin ? (
                 <div className="p-6 md:p-8">
-                  <Suspense
-                    fallback={
-                      <div className="p-6 text-xs text-ink-muted dark:text-sandstone-light">
-                        Завантаження редактора...
-                      </div>
-                    }
+                  <ErrorBoundary
+                    variant="inline"
+                    message="Редактор товару тимчасово недоступний."
+                    resetKeys={[inspectProduct.id]}
                   >
-                    <StoreProductQuickEditor
-                      product={inspectProduct}
-                      getAdminToken={getAdminToken}
-                      onSaved={(updated) => {
-                        onProductUpdated(updated);
-                        setIsEditingProduct(false);
-                      }}
-                      onCancel={() => setIsEditingProduct(false)}
-                    />
-                  </Suspense>
+                    <Suspense
+                      fallback={
+                        <div className="p-6 text-xs text-ink-muted dark:text-sandstone-light">
+                          Завантаження редактора...
+                        </div>
+                      }
+                    >
+                      <StoreProductQuickEditor
+                        product={inspectProduct}
+                        getAdminToken={getAdminToken}
+                        onSaved={(updated) => {
+                          onProductUpdated(updated);
+                          setIsEditingProduct(false);
+                        }}
+                        onCancel={() => setIsEditingProduct(false)}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-12">
@@ -821,7 +846,7 @@ export const StoreSection = memo(function StoreSection({
                   <div className="pt-5 flex flex-wrap items-center justify-between gap-4 mb-6">
                     <ProductPriceDisplay product={inspectProduct} size="modal" />
 
-                    {unlockedMap[inspectProduct.id] && !isPhysicalProduct(inspectProduct.type) ? (
+                    {safeUnlockedMap[inspectProduct.id] && !isPhysicalProduct(inspectProduct.type) ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -844,7 +869,7 @@ export const StoreSection = memo(function StoreSection({
                       >
                         <ShoppingBag className="w-4 h-4" strokeWidth={1.8} />
                         <span>
-                          {cartIds.includes(inspectProduct.id)
+                          {safeCartIds.includes(inspectProduct.id)
                             ? 'Вже у кошику'
                             : isPhysicalProduct(inspectProduct.type)
                               ? 'Оформити замовлення'
@@ -854,130 +879,158 @@ export const StoreSection = memo(function StoreSection({
                     )}
                   </div>
 
-                  {(guestUser || isAdmin) && (() => {
+                  {(() => {
+                    const inspectUserRating =
+                      typeof inspectProduct.userRating === 'number' &&
+                      Number.isFinite(inspectProduct.userRating)
+                        ? inspectProduct.userRating
+                        : null;
+                    const inspectRatingAverage =
+                      typeof inspectProduct.ratingAverage === 'number' &&
+                      Number.isFinite(inspectProduct.ratingAverage)
+                        ? inspectProduct.ratingAverage
+                        : 0;
+                    const inspectRatingCount =
+                      typeof inspectProduct.ratingCount === 'number' &&
+                      Number.isFinite(inspectProduct.ratingCount)
+                        ? inspectProduct.ratingCount
+                        : 0;
+                    const inspectReviews = Array.isArray(inspectProduct.reviews)
+                      ? inspectProduct.reviews
+                      : [];
                     const hasPendingProductRatingChange =
                       pendingProductRating !== null &&
-                      (inspectProduct.userRating === null ||
-                        Math.abs(pendingProductRating - inspectProduct.userRating) > 0.001);
+                      (inspectUserRating === null ||
+                        Math.abs(pendingProductRating - inspectUserRating) > 0.001);
 
                     return (
-                      <div className="mb-4 space-y-2.5 border-t border-black/8 dark:border-white/10 pt-5">
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex flex-wrap items-center gap-3">
-                            <SwipeStarRating
-                              value={
-                                pendingProductRating ??
-                                inspectProduct.userRating ??
-                                inspectProduct.ratingAverage
-                              }
-                              onChange={(val) => {
-                                setPendingProductRating(val);
-                                setProductRatingFeedback(null);
-                              }}
-                              locked={productRatingSubmittingId === inspectProduct.id}
-                              size="sm"
-                              showValue="active"
-                              ariaLabel={`Оцінити «${inspectProduct.title}» від 0.1 до 5.0`}
-                            />
-                            <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-ink-muted dark:text-sandstone-light">
-                              {hasPendingProductRatingChange ? (
-                                <span className="font-semibold text-pine dark:text-silver">
-                                  Обрано · {pendingProductRating.toFixed(1)} / 5.0
-                                </span>
-                              ) : inspectProduct.ratingCount > 0 ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <Star className="w-3 h-3 fill-[#FACC15] text-[#EAB308]" strokeWidth={1.75} />
-                                  <strong className="font-semibold text-ink dark:text-cream">
-                                    {inspectProduct.ratingAverage.toFixed(1)}
-                                  </strong>
-                                  <span>({inspectProduct.ratingCount})</span>
-                                </span>
-                              ) : (
-                                <span>Оцінити</span>
-                              )}
+                      <>
+                        {(guestUser || isAdmin) && (
+                          <div className="mb-4 space-y-2.5 border-t border-black/8 dark:border-white/10 pt-5">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex flex-wrap items-center gap-3">
+                                <SwipeStarRating
+                                  value={
+                                    pendingProductRating ??
+                                    inspectUserRating ??
+                                    inspectRatingAverage
+                                  }
+                                  onChange={(val) => {
+                                    setPendingProductRating(val);
+                                    setProductRatingFeedback(null);
+                                  }}
+                                  locked={productRatingSubmittingId === inspectProduct.id}
+                                  size="sm"
+                                  showValue="active"
+                                  ariaLabel={`Оцінити «${inspectProduct.title}» від 0.1 до 5.0`}
+                                />
+                                <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-ink-muted dark:text-sandstone-light">
+                                  {hasPendingProductRatingChange ? (
+                                    <span className="font-semibold text-pine dark:text-silver">
+                                      Обрано · {pendingProductRating.toFixed(1)} / 5.0
+                                    </span>
+                                  ) : inspectRatingCount > 0 ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <Star className="w-3 h-3 fill-[#FACC15] text-[#EAB308]" strokeWidth={1.75} />
+                                      <strong className="font-semibold text-ink dark:text-cream">
+                                        {inspectRatingAverage.toFixed(1)}
+                                      </strong>
+                                      <span>({inspectRatingCount})</span>
+                                    </span>
+                                  ) : (
+                                    <span>Оцінити</span>
+                                  )}
 
-                              {inspectProduct.userRating !== null && (
-                                <button
-                                  type="button"
-                                  disabled={productRatingSubmittingId === inspectProduct.id}
-                                  onClick={() => void handleWithdrawProductRating(inspectProduct)}
-                                  title="Відкликати свою оцінку"
-                                  aria-label="Відкликати свою оцінку"
-                                  className="inline-flex items-center justify-center p-1 rounded-md text-xs font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.8} />
-                                </button>
+                                  {inspectUserRating !== null && (
+                                    <button
+                                      type="button"
+                                      disabled={productRatingSubmittingId === inspectProduct.id}
+                                      onClick={() => void handleWithdrawProductRating(inspectProduct)}
+                                      title="Відкликати свою оцінку"
+                                      aria-label="Відкликати свою оцінку"
+                                      className="inline-flex items-center justify-center p-1 rounded-md text-xs font-sans font-medium text-ink-muted dark:text-sandstone-light hover:text-rose-700 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" strokeWidth={1.8} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {hasPendingProductRatingChange && pendingProductRating !== null && (
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPendingProductRating(null)}
+                                    className="px-3 py-1.5 text-xs font-medium text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream rounded-lg transition-colors cursor-pointer"
+                                  >
+                                    Скасувати
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={productRatingSubmittingId === inspectProduct.id}
+                                    onClick={() =>
+                                      void handleConfirmProductRating(inspectProduct, pendingProductRating)
+                                    }
+                                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer disabled:opacity-55"
+                                  >
+                                    <Check className="w-3.5 h-3.5" strokeWidth={2.2} />
+                                    <span>
+                                      {productRatingSubmittingId === inspectProduct.id
+                                        ? 'Збереження...'
+                                        : inspectUserRating !== null
+                                          ? 'Змінити оцінку'
+                                          : 'Підтвердити оцінку'}
+                                    </span>
+                                  </button>
+                                </div>
                               )}
                             </div>
+
+                            {productRatingFeedback?.productId === inspectProduct.id && (
+                              <p
+                                className={`text-xs font-medium ${
+                                  productRatingFeedback.isError
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : 'text-pine-deep dark:text-silver'
+                                }`}
+                              >
+                                {productRatingFeedback.text}
+                              </p>
+                            )}
                           </div>
-
-                          {hasPendingProductRatingChange && pendingProductRating !== null && (
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setPendingProductRating(null)}
-                                className="px-3 py-1.5 text-xs font-medium text-ink-muted dark:text-sandstone-light hover:text-ink dark:hover:text-cream rounded-lg transition-colors cursor-pointer"
-                              >
-                                Скасувати
-                              </button>
-                              <button
-                                type="button"
-                                disabled={productRatingSubmittingId === inspectProduct.id}
-                                onClick={() =>
-                                  void handleConfirmProductRating(inspectProduct, pendingProductRating)
-                                }
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer disabled:opacity-55"
-                              >
-                                <Check className="w-3.5 h-3.5" strokeWidth={2.2} />
-                                <span>
-                                  {productRatingSubmittingId === inspectProduct.id
-                                    ? 'Збереження...'
-                                    : inspectProduct.userRating !== null
-                                      ? 'Змінити оцінку'
-                                      : 'Підтвердити оцінку'}
-                                </span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {productRatingFeedback?.productId === inspectProduct.id && (
-                          <p
-                            className={`text-xs font-medium ${
-                              productRatingFeedback.isError
-                                ? 'text-rose-700 dark:text-rose-400'
-                                : 'text-pine-deep dark:text-silver'
-                            }`}
-                          >
-                            {productRatingFeedback.text}
-                          </p>
                         )}
-                      </div>
+
+                        <ErrorBoundary
+                          variant="inline"
+                          message="Відгуки тимчасово недоступні."
+                          resetKeys={[inspectProduct.id]}
+                        >
+                          <Suspense fallback={null}>
+                            <ReviewsBlock
+                              targetType="product"
+                              targetId={inspectProduct.id}
+                              ratingAverage={inspectRatingAverage}
+                              ratingCount={inspectRatingCount}
+                              reviews={inspectReviews}
+                              guestUser={guestUser}
+                              getGuestToken={getGuestToken}
+                              isAdmin={isAdmin}
+                              getAdminToken={getAdminToken}
+                              onOpenAuthModal={onOpenAuthModal}
+                              linkedRating={pendingProductRating}
+                              onLinkedRatingChange={setPendingProductRating}
+                              userHasRated={inspectUserRating !== null}
+                              userRatingValue={inspectUserRating}
+                              withdrawingRating={productRatingSubmittingId === inspectProduct.id}
+                              onReviewSubmitted={({ product }) => {
+                                if (product) onProductUpdated(product);
+                              }}
+                            />
+                          </Suspense>
+                        </ErrorBoundary>
+                      </>
                     );
                   })()}
-
-                  <Suspense fallback={null}>
-                    <ReviewsBlock
-                      targetType="product"
-                      targetId={inspectProduct.id}
-                      ratingAverage={inspectProduct.ratingAverage}
-                      ratingCount={inspectProduct.ratingCount}
-                      reviews={inspectProduct.reviews}
-                      guestUser={guestUser}
-                      getGuestToken={getGuestToken}
-                      isAdmin={isAdmin}
-                      getAdminToken={getAdminToken}
-                      onOpenAuthModal={onOpenAuthModal}
-                      linkedRating={pendingProductRating}
-                      onLinkedRatingChange={setPendingProductRating}
-                      userHasRated={inspectProduct.userRating !== null}
-                      userRatingValue={inspectProduct.userRating}
-                      withdrawingRating={productRatingSubmittingId === inspectProduct.id}
-                      onReviewSubmitted={({ product }) => {
-                        if (product) onProductUpdated(product);
-                      }}
-                    />
-                  </Suspense>
                 </div>
               </div>
               )}

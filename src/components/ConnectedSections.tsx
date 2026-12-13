@@ -1,4 +1,4 @@
-import { lazy, memo } from 'react';
+import { memo } from 'react';
 import type {
   HomeMarqueeConfig,
   HomePayload,
@@ -6,52 +6,53 @@ import type {
   InterviewLinkItem,
   SocialLinkItem,
 } from '../types.ts';
+import { lazyWithRetry, retryDynamicImport } from '../utils/lazyWithRetry.ts';
 import { FALLBACK_SOCIAL_LINKS } from './SocialIcons.tsx';
+import { StoreSection } from './StoreSection.tsx';
 
 export const FALLBACK_AUTHOR_PHOTO_URL = '/src/assets/images/author_portrait_desk_1795025673568.webp';
 export const FALLBACK_AUTHOR_ABOUT_TEXT = '';
 
-export const loadPoetrySection = () => import('./PoetrySection.tsx');
-export const loadProseSection = () => import('./ProseSection.tsx');
-export const loadBlogSection = () => import('./BlogSection.tsx');
-export const loadStoreSection = () => import('./StoreSection.tsx');
-export const loadSongsSection = () => import('./SongsWindow.tsx');
+export { StoreSection };
+export const loadStoreSection = () => Promise.resolve({ StoreSection });
 
-export const AuthorStudioModal = lazy(() =>
+export const loadPoetrySection = () => retryDynamicImport(() => import('./PoetrySection.tsx'));
+export const loadProseSection = () => retryDynamicImport(() => import('./ProseSection.tsx'));
+export const loadBlogSection = () => retryDynamicImport(() => import('./BlogSection.tsx'));
+export const loadSongsSection = () => retryDynamicImport(() => import('./SongsWindow.tsx'));
+
+export const AuthorStudioModal = lazyWithRetry(() =>
   import('./AuthorStudioModal.tsx').then((mod) => ({ default: mod.AuthorStudioModal }))
 );
-export const BlogSection = lazy(() =>
+export const BlogSection = lazyWithRetry(() =>
   loadBlogSection().then((mod) => ({ default: mod.BlogSection }))
 );
-export const CartLibraryDrawer = lazy(() =>
+export const CartLibraryDrawer = lazyWithRetry(() =>
   import('./CartLibraryDrawer.tsx').then((mod) => ({ default: mod.CartLibraryDrawer }))
 );
-export const GuestAuthModal = lazy(() =>
+export const GuestAuthModal = lazyWithRetry(() =>
   import('./GuestAuthModal.tsx').then((mod) => ({ default: mod.GuestAuthModal }))
 );
-export const PoetrySection = lazy(() =>
+export const PoetrySection = lazyWithRetry(() =>
   loadPoetrySection().then((mod) => ({ default: mod.PoetrySection }))
 );
-export const ProseSection = lazy(() =>
+export const ProseSection = lazyWithRetry(() =>
   loadProseSection().then((mod) => ({ default: mod.ProseSection }))
 );
-export const SongsSection = lazy(() =>
+export const SongsSection = lazyWithRetry(() =>
   loadSongsSection().then((mod) => ({ default: mod.SongsWindow }))
 );
-export const StoreSection = lazy(() =>
-  loadStoreSection().then((mod) => ({ default: mod.StoreSection }))
-);
-export const TelegramVerifyModal = lazy(() =>
+export const TelegramVerifyModal = lazyWithRetry(() =>
   import('./TelegramVerifyModal.tsx').then((mod) => ({ default: mod.TelegramVerifyModal }))
 );
-export const loadGlobalChatModal = () => import('./GlobalChatModal.tsx');
-export const GlobalChatModal = lazy(() =>
+export const loadGlobalChatModal = () => retryDynamicImport(() => import('./GlobalChatModal.tsx'));
+export const GlobalChatModal = lazyWithRetry(() =>
   loadGlobalChatModal().then((mod) => ({ default: mod.GlobalChatModal }))
 );
-export const UserLeaderboardModal = lazy(() =>
+export const UserLeaderboardModal = lazyWithRetry(() =>
   import('./UserLeaderboardModal.tsx').then((mod) => ({ default: mod.UserLeaderboardModal }))
 );
-export const UserPublishedWorksModal = lazy(() =>
+export const UserPublishedWorksModal = lazyWithRetry(() =>
   import('./UserPublishedWorksModal.tsx').then((mod) => ({ default: mod.UserPublishedWorksModal }))
 );
 

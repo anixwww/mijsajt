@@ -746,7 +746,11 @@ export function registerProductionFrontend(app: Express, distPath: string): void
     express.static(assetsDir, {
       maxAge: '1y',
       immutable: true,
-    })
+    }),
+    (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(404).end();
+    }
   );
   app.use(
     '/src/assets',
@@ -754,7 +758,11 @@ export function registerProductionFrontend(app: Express, distPath: string): void
     express.static(srcAssetsDir, {
       maxAge: '1y',
       immutable: true,
-    })
+    }),
+    (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(404).end();
+    }
   );
 
   // SEO middleware runs BEFORE root static middleware so "/" and "/index.html"

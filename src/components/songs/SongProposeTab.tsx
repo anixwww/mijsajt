@@ -1,4 +1,4 @@
-import { type Dispatch, type FormEvent, type SetStateAction, useState } from 'react';
+import { type Dispatch, type FormEvent, type SetStateAction, useMemo, useState } from 'react';
 import {
   ExternalLink,
   Loader2,
@@ -15,8 +15,13 @@ import type {
   SongsResolveResponse,
   SongSubmission,
 } from '../../types.ts';
+import {
+  buildContinuousSongPlaylist,
+  resolveContinuousSongPlaylist,
+} from '../../utils/chatPlayback.ts';
 import { triggerHapticFeedback } from '../../utils/haptics.ts';
 import { canonicalSongClientUrl, songsCache } from '../../utils/songsCache.ts';
+import { syncExpandActiveSongPlaylist } from '../../utils/songsPlayerBridge.ts';
 
 interface SongProposeTabProps {
   guestUser: GuestUser | null;
@@ -64,6 +69,23 @@ export function SongProposeTab({
   } | null>(null);
   const [deletingSubmissionId, setDeletingSubmissionId] = useState<string | null>(null);
   const [clearingRejectedSubs, setClearingRejectedSubs] = useState(false);
+
+  const playableSubmissions = useMemo<Song[]>(
+    () =>
+      mySubmissions
+        .filter((sub) => Boolean(sub.embedTargetUrl || sub.soundcloudUrl))
+        .map((sub) => ({
+          id: sub.publishedSongId || sub.id,
+          title: sub.title,
+          artist: sub.artist,
+          soundcloudUrl: sub.soundcloudUrl,
+          embedTargetUrl: sub.embedTargetUrl || sub.soundcloudUrl,
+          ...(sub.artworkUrl ? { artworkUrl: sub.artworkUrl } : {}),
+          addedAt: sub.createdAt,
+          likesCount: 0,
+        })),
+    [mySubmissions]
+  );
 
   const handleResolveProposal = async (e: FormEvent) => {
     e.preventDefault();
@@ -541,7 +563,22 @@ export function SongProposeTab({
                     >
                       <div className="flex items-center justify-between gap-2.5">
                         <div
-                          onClick={() => onPlaySongCard(playableSong, [playableSong])}
+                          onClick={() => {
+                            const playlist =
+                              playableSubmissions.length > 1
+                                ? playableSubmissions
+                                : buildContinuousSongPlaylist(playableSong, guestUser?.uid);
+                            onPlaySongCard(playableSong, playlist);
+                            if (playlist.length <= 1) {
+                              void resolveContinuousSongPlaylist(playableSong, guestUser?.uid).then(
+                                (expanded) => {
+                                  if (expanded.length > 1) {
+                                    syncExpandActiveSongPlaylist(playableSong.id, expanded);
+                                  }
+                                }
+                              );
+                            }
+                          }}
                           className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer group"
                         >
                           <div className="relative w-9 h-9 rounded-lg bg-ink/[0.06] dark:bg-night-deep overflow-hidden flex items-center justify-center shrink-0">

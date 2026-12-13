@@ -5,7 +5,6 @@ import {
 } from 'lucide-react';
 import { m } from 'motion/react';
 import {
-  lazy,
   memo,
   Suspense,
   useMemo,
@@ -22,6 +21,7 @@ import type {
 } from '../types.ts';
 import { trackClick } from '../utils/analytics.ts';
 import { triggerHapticFeedback } from '../utils/haptics.ts';
+import { lazyWithRetry, retryDynamicImport } from '../utils/lazyWithRetry.ts';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import { EditorialImage } from './EditorialImage.tsx';
@@ -30,23 +30,25 @@ import type { HeroModalKind } from './HeroActionModals.tsx';
 import { HeadphonesMiniPlayer } from './HeadphonesMiniPlayer.tsx';
 import { SignatureLogo } from './SignatureLogo.tsx';
 
-const SongsWindow = lazy(() =>
+const SongsWindow = lazyWithRetry(() =>
   import('./SongsWindow.tsx').then((mod) => ({ default: mod.SongsWindow }))
 );
 
-export const loadTopUtilityDropdown = () => import('./TopUtilityDropdown.tsx');
-export const loadHeroCommunityHub = () => import('./HeroCommunityHub.tsx');
+export const loadTopUtilityDropdown = () =>
+  retryDynamicImport(() => import('./TopUtilityDropdown.tsx'));
+export const loadHeroCommunityHub = () =>
+  retryDynamicImport(() => import('./HeroCommunityHub.tsx'));
 
-const TopUtilityDropdown = lazy(() =>
+const TopUtilityDropdown = lazyWithRetry(() =>
   loadTopUtilityDropdown().then((mod) => ({ default: mod.TopUtilityDropdown }))
 );
-const HeroGalleryCarousel = lazy(() =>
+const HeroGalleryCarousel = lazyWithRetry(() =>
   import('./HeroGalleryCarousel.tsx').then((mod) => ({ default: mod.HeroGalleryCarousel }))
 );
-const HeroActionModals = lazy(() =>
+const HeroActionModals = lazyWithRetry(() =>
   import('./HeroActionModals.tsx').then((mod) => ({ default: mod.HeroActionModals }))
 );
-const HeroCommunityHub = lazy(() =>
+const HeroCommunityHub = lazyWithRetry(() =>
   loadHeroCommunityHub().then((mod) => ({ default: mod.HeroCommunityHub }))
 );
 

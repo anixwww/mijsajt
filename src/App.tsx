@@ -1,5 +1,5 @@
-import { AnimatePresence, LazyMotion, m, MotionConfig } from 'motion/react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MotionConfig, AnimatePresence, LazyMotion, m } from 'motion/react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BlogSection,
   FALLBACK_AUTHOR_ABOUT_TEXT,
@@ -15,27 +15,27 @@ import {
   SongsSection,
   StoreSection,
 } from './components/ConnectedSections.tsx';
-import { CosmicDoorButton, type DoorEnterOutcome } from './components/CosmicDoorButton.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { HeadphonesMiniPlayer } from './components/HeadphonesMiniPlayer.tsx';
 import { HeroSection, loadHeroCommunityHub, loadTopUtilityDropdown } from './components/HeroSection.tsx';
 import { SectionSkeleton } from './components/SectionSkeleton.tsx';
 import { FALLBACK_SOCIAL_LINKS } from './components/SocialIcons.tsx';
+import { lazyWithRetry } from './utils/lazyWithRetry.ts';
 
 const loadHomeShowcaseSection = () => import('./components/HomeShowcaseSection.tsx');
-const HomeShowcaseSection = lazy(() =>
+const HomeShowcaseSection = lazyWithRetry(() =>
   loadHomeShowcaseSection().then((mod) => ({ default: mod.HomeShowcaseSection }))
 );
 const loadAppOverlays = () => import('./components/AppOverlays.tsx');
-const AppOverlays = lazy(() =>
+const AppOverlays = lazyWithRetry(() =>
   loadAppOverlays().then((mod) => ({ default: mod.AppOverlays }))
 );
-const PoetrySpaceBackdrop = lazy(() =>
+const PoetrySpaceBackdrop = lazyWithRetry(() =>
   import('./components/PoetrySpaceBackdrop.tsx').then((mod) => ({
     default: mod.PoetrySpaceBackdrop,
   }))
 );
-const SongsPlayerEngine = lazy(() =>
+const SongsPlayerEngine = lazyWithRetry(() =>
   import('./components/SongsPlayerEngine.tsx').then((mod) => ({
     default: mod.SongsPlayerEngine,
   }))
@@ -51,7 +51,6 @@ import { useCatalogStore } from './store/useCatalogStore.ts';
 import { useUiStore } from './store/useUiStore.ts';
 import type {
   BlogPost,
-  GuestUser,
   HomeMarqueeConfig,
   HomeRepeatersConfig,
   InterviewLinkItem,
@@ -65,6 +64,7 @@ import type {
 } from './types.ts';
 import {
   primeAudioSessionOnGesture,
+  registerActivePlaylistUpdater,
   syncTriggerPauseSong,
   syncTriggerPlaySong,
 } from './utils/songsPlayerBridge.ts';
@@ -86,19 +86,11 @@ import {
   syncNewSectionCounts,
 } from './utils/newItemsTracker.ts';
 import {
-  readPendingDonationJarIntent,
-  readPendingProseInvoice,
-  readPendingProseJarIntent,
-  readPendingStorePayment,
-} from './utils/pendingPayments.ts';
-import {
   getSectionUrl,
-  parseInitialReaderMode,
   parseInitialSecretSearch,
   parseLocationHash,
   updateDocumentSeoMetadata,
 } from './utils/urlRouting.ts';
-import { signInWithGoogleDirect } from './utils/googleAuthFlow.ts';
 
 const loadMotionFeatures = () => import('motion/react').then((mod) => mod.domAnimation);
 
@@ -146,45 +138,9 @@ const HOME_TRANSITION_VARIANTS = {
   },
 };
 
-const SESSION_DOOR_PASSED_KEY = 'dankiv_door_passed_v1';
-
-function readSessionDoorPassed(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.sessionStorage.getItem(SESSION_DOOR_PASSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeSessionDoorPassed(passed: boolean): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (passed) {
-      window.sessionStorage.setItem(SESSION_DOOR_PASSED_KEY, '1');
-    } else {
-      window.sessionStorage.removeItem(SESSION_DOOR_PASSED_KEY);
-    }
-  } catch {
-    // Ignore sessionStorage errors
-  }
-}
-
-function hasInitialPaymentReturnParams(): boolean {
-  if (typeof window === 'undefined') return false;
-  const params = new URLSearchParams(window.location.search);
-  return (
-    params.has('payment') ||
-    params.has('order') ||
-    params.has('orderCode') ||
-    params.has('invoiceId')
-  );
-}
-
 export default function App() {
   const initialLocation = useMemo(() => parseLocationHash(), []);
   const initialSecretSearch = useMemo(() => parseInitialSecretSearch(), []);
-  const initialReaderMode = useMemo(() => parseInitialReaderMode(), []);
 
   const didInitUrlStateRef = useRef(false);
   if (!didInitUrlStateRef.current) {
@@ -286,37 +242,24 @@ export default function App() {
 
   usePendingPaymentRecovery({ getGuestToken });
 
-  const [doorPassed, setDoorPassed] = useState<boolean>(() => readSessionDoorPassed());
-  const [secretAuthBypass, setSecretAuthBypass] = useState<boolean>(
-    () => initialLocation.isSecretAuth || initialSecretSearch
-  );
-  const [paymentReturnBypass, setPaymentReturnBypass] = useState<boolean>(
-    () =>
-      hasInitialPaymentReturnParams() ||
-      Boolean(
-        readPendingProseJarIntent() ||
-          readPendingProseInvoice() ||
-          readPendingStorePayment() ||
-          readPendingDonationJarIntent()
-      )
-  );
-
-  const markDoorPassed = useCallback(() => {
-    writeSessionDoorPassed(true);
-    setDoorPassed(true);
-  }, []);
-
-  const resetDoorPassed = useCallback(() => {
-    writeSessionDoorPassed(false);
-    setDoorPassed(false);
-  }, []);
-
   const isPoetryImmersed = activeSection === 'poetry' && poetryImmersionMode;
 
   const [activeSong, setActiveSong] = useState<Song | null>(null);
   const [songPlaylist, setSongPlaylist] = useState<Song[]>([]);
   const [songIsPlaying, setSongIsPlaying] = useState<boolean>(false);
   const [loopedSongId, setLoopedSongId] = useState<string | null>(null);
+  const activeSongIdRef = useRef<string | null>(null);
+  activeSongIdRef.current = activeSong?.id ?? null;
+
+  useEffect(
+    () =>
+      registerActivePlaylistUpdater((songId, expandedPlaylist) => {
+        if (activeSongIdRef.current === songId && expandedPlaylist.length > 1) {
+          setSongPlaylist((prev) => (prev.length <= 1 ? expandedPlaylist : prev));
+        }
+      }),
+    []
+  );
 
   const handlePlaySong = useCallback((song: Song, playlist: Song[]) => {
     primeAudioSessionOnGesture();
@@ -675,7 +618,6 @@ export default function App() {
     const onLocationChange = () => {
       const parsed = parseLocationHash();
       if (parsed.isSecretAuth) {
-        setSecretAuthBypass(true);
         if (!isAdmin) {
           setAuthModalOpen(true);
         }
@@ -1166,8 +1108,8 @@ export default function App() {
   }, [unlockedItems]);
 
   const cartProducts = useMemo(() => {
-    if (!catalog) return [];
-    return catalog.products.filter((p) => cartIds.includes(p.id));
+    const products = Array.isArray(catalog?.products) ? catalog.products : [];
+    return products.filter((p) => cartIds.includes(p.id));
   }, [catalog, cartIds]);
 
   const homeViewData = catalog ?? homeShell;
@@ -1203,165 +1145,27 @@ export default function App() {
     [setDrawerOpen, setDrawerTab]
   );
 
-  const handleAuthenticatedWithDoor = useCallback(
-    (
-      user: GuestUser,
-      options?: { isAdmin?: boolean; sessionToken?: string; requiresGoogleForAdmin?: boolean }
-    ) => {
-      handleAuthenticatedGuest(user, options);
-      markDoorPassed();
-    },
-    [handleAuthenticatedGuest, markDoorPassed]
-  );
-
-  const handleLogoutWithDoorReset = useCallback(
-    async (mode: 'lock' | 'forget' = 'lock') => {
-      resetDoorPassed();
-      setSecretAuthBypass(false);
-      setPaymentReturnBypass(false);
-      await handleLogoutGuest(mode);
-    },
-    [handleLogoutGuest, resetDoorPassed]
-  );
-
+  const prevGuestForAuthModalRef = useRef<boolean>(Boolean(guestUser));
   useEffect(() => {
-    if (authSessionChecked && !guestUser && doorPassed) {
-      resetDoorPassed();
-    }
-  }, [authSessionChecked, doorPassed, guestUser, resetDoorPassed]);
-
-  const prevGuestForDoorRef = useRef<boolean>(Boolean(guestUser));
-  useEffect(() => {
-    const prev = prevGuestForDoorRef.current;
-    prevGuestForDoorRef.current = Boolean(guestUser);
-    if (!prev && guestUser && authModalOpen && !doorPassed) {
-      markDoorPassed();
+    const prev = prevGuestForAuthModalRef.current;
+    prevGuestForAuthModalRef.current = Boolean(guestUser);
+    if (!prev && guestUser && authModalOpen) {
       setAuthModalOpen(false);
     }
-  }, [authModalOpen, doorPassed, guestUser, markDoorPassed, setAuthModalOpen]);
-
-  const handleEnterDoor = useCallback(
-    async (waitForAnimation: () => Promise<void>): Promise<DoorEnterOutcome> => {
-      try {
-        preloadHomeChunks({
-          includeCommunity: true,
-          includeChat: useUiStore.getState().chatOpen,
-        });
-        const authState = useAuthStore.getState();
-
-        // Authorized user -> straight to Home after door animation
-        if (authState.guestUser && (guestSessionTokenRef.current || authState.hasFirebaseSession)) {
-          await waitForAnimation();
-          markDoorPassed();
-          return 'entered';
-        }
-
-        // Session already checked and user is unauthorized -> open Google popup immediately
-        // inside the click gesture without any intermediate modal.
-        if (authState.authSessionChecked && !authState.guestUser) {
-          const loginResult = await signInWithGoogleDirect({ selectAccount: true });
-          if (loginResult.status === 'success') {
-            await waitForAnimation();
-            handleAuthenticatedWithDoor(loginResult.user, {
-              isAdmin: loginResult.isAdmin,
-              sessionToken: loginResult.sessionToken,
-              requiresGoogleForAdmin: false,
-            });
-            return 'entered';
-          }
-          if (loginResult.status === 'popup_blocked') {
-            await waitForAnimation();
-            setAuthModalOpen(true);
-            return 'auth';
-          }
-          return 'error';
-        }
-
-        // Initial session check still in flight -> await it first
-        const hasSession = await ensureActiveSession({ throwOnNetworkError: true });
-        if (hasSession) {
-          await waitForAnimation();
-          markDoorPassed();
-          return 'entered';
-        }
-
-        const loginResult = await signInWithGoogleDirect({ selectAccount: true });
-        if (loginResult.status === 'success') {
-          await waitForAnimation();
-          handleAuthenticatedWithDoor(loginResult.user, {
-            isAdmin: loginResult.isAdmin,
-            sessionToken: loginResult.sessionToken,
-            requiresGoogleForAdmin: false,
-          });
-          return 'entered';
-        }
-        if (loginResult.status === 'popup_blocked') {
-          await waitForAnimation();
-          setAuthModalOpen(true);
-          return 'auth';
-        }
-        return 'error';
-      } catch {
-        return 'error';
-      }
-    },
-    [
-      ensureActiveSession,
-      guestSessionTokenRef,
-      handleAuthenticatedWithDoor,
-      markDoorPassed,
-      setAuthModalOpen,
-    ]
-  );
-
-  const isDoorBypassed =
-    activeSection !== 'home' ||
-    initialReaderMode ||
-    secretAuthBypass ||
-    paymentReturnBypass;
-  const isDoorVisible = activeSection === 'home' && !doorPassed && !isDoorBypassed;
-  const isSessionRestoringOnHome =
-    activeSection === 'home' && !isDoorVisible && !guestUser && !authSessionChecked;
+  }, [authModalOpen, guestUser, setAuthModalOpen]);
 
   useEffect(() => {
-    if (isDoorVisible) {
-      const idleWindow =
-        typeof window !== 'undefined'
-          ? (window as unknown as {
-              requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
-              cancelIdleCallback?: (id: number) => void;
-            })
-          : null;
-
-      const hasRememberedGuest = Boolean(useAuthStore.getState().rememberedGuest);
-      const shouldIncludeChat = hasRememberedGuest && useUiStore.getState().chatOpen;
-      const runWarmup = () => {
-        preloadHomeChunks({
-          includeCommunity: hasRememberedGuest,
-          includeChat: shouldIncludeChat,
-        });
-      };
-      if (idleWindow?.requestIdleCallback) {
-        const idleId = idleWindow.requestIdleCallback(runWarmup, { timeout: 1500 });
-        return () => {
-          idleWindow.cancelIdleCallback?.(idleId);
-        };
-      }
-      const timerId = window.setTimeout(runWarmup, 250);
-      return () => window.clearTimeout(timerId);
-    }
     if (activeSection === 'home') {
       preloadHomeChunks({
         includeCommunity: Boolean(guestUser),
         includeChat: Boolean(guestUser && chatOpen),
       });
     }
-    return undefined;
-  }, [activeSection, chatOpen, guestUser, isDoorVisible]);
+  }, [activeSection, chatOpen, guestUser]);
 
   const hasCatalogData = Boolean(catalog);
   useEffect(() => {
-    if (isDoorVisible || activeSection !== 'home' || !hasCatalogData) return;
+    if (activeSection !== 'home' || !hasCatalogData) return;
     if (typeof navigator !== 'undefined') {
       const conn = (navigator as { connection?: { saveData?: boolean; effectiveType?: string } })
         .connection;
@@ -1372,7 +1176,7 @@ export default function App() {
 
     let cancelled = false;
     let stepTimerId: number | null = null;
-    const loaders = [loadPoetrySection, loadProseSection, loadBlogSection, loadStoreSection];
+    const loaders = [loadPoetrySection, loadProseSection, loadBlogSection];
 
     const runStep = (idx: number) => {
       if (cancelled || idx >= loaders.length) return;
@@ -1405,7 +1209,7 @@ export default function App() {
       window.clearTimeout(startTimerId);
       if (stepTimerId !== null) window.clearTimeout(stepTimerId);
     };
-  }, [activeSection, hasCatalogData, isDoorVisible]);
+  }, [activeSection, hasCatalogData]);
 
   return (
     <LazyMotion features={loadMotionFeatures}>
@@ -1437,21 +1241,7 @@ export default function App() {
             )}
           </AnimatePresence>
           <main className="w-full flex-1 flex flex-col relative z-10">
-            {isDoorVisible ? (
-              <div className="w-full flex-1 flex items-center justify-center min-h-[100dvh] px-4">
-                <CosmicDoorButton
-                  onEnter={handleEnterDoor}
-                  isAuthModalOpen={authModalOpen}
-                  onPreloadAuth={handlePreloadAuthOnIntent}
-                />
-              </div>
-            ) : isSessionRestoringOnHome ? (
-              <div
-                className="w-full flex-1 min-h-[100dvh] hero-pine-bg"
-                aria-busy="true"
-                aria-label="Відновлення сесії"
-              />
-            ) : loading && !homeViewData ? (
+            {loading && !homeViewData ? (
               <SectionSkeleton section={activeSection} />
             ) : loadError && !homeViewData ? (
               <div className="max-w-6xl w-full mx-auto px-6 py-24 text-center">
@@ -1518,7 +1308,7 @@ export default function App() {
                   isAdmin={isAdmin}
                   getAdminToken={getAdminToken}
                   onOpenLeaderboard={handleOpenLeaderboardStable}
-                  onLogout={handleLogoutWithDoorReset}
+                  onLogout={handleLogoutGuest}
                   activeSong={activeSong}
                   songPlaylist={songPlaylist}
                   activePlayingSongId={activeSong?.id ?? null}
@@ -1723,10 +1513,10 @@ export default function App() {
                       <ErrorBoundary
                         variant="section"
                         message="Крамницю тимчасово не вдалося відобразити."
-                        resetKeys={[deepLinkItemId, catalog.products.length]}
+                        resetKeys={[deepLinkItemId, Array.isArray(catalog.products) ? catalog.products.length : 0]}
                       >
                         <StoreSection
-                          products={catalog.products}
+                          products={Array.isArray(catalog.products) ? catalog.products : []}
                           cartIds={cartIds}
                           unlockedMap={unlockedMap}
                           guestUser={guestUser}
@@ -1751,8 +1541,7 @@ export default function App() {
             )}
           </main>
 
-          {(!isDoorVisible || Boolean(activeSong)) &&
-            (Boolean(activeSong) || Boolean(prewarmSongUrl)) && (
+          {(Boolean(activeSong) || Boolean(prewarmSongUrl)) && (
             <ErrorBoundary
               variant="inline"
               message="Аудіопрогравач пісень тимчасово недоступний."
@@ -1775,23 +1564,21 @@ export default function App() {
             </ErrorBoundary>
           )}
 
-          {(!isDoorVisible || authModalOpen) && (
-            <Suspense fallback={null}>
-              <AppOverlays
-                homeViewData={homeViewData}
-                uniqueVisitors={uniqueVisitors}
-                cartProducts={cartProducts}
-                unlockedItems={unlockedItems}
-                isPoetryImmersed={isPoetryImmersed}
-                isDoorVisible={isDoorVisible || isSessionRestoringOnHome}
-                getAdminToken={getAdminToken}
-                getGuestToken={getGuestToken}
-                ensureActiveSession={ensureActiveSession}
-                fetchCatalog={fetchCatalog}
-                handleAuthenticatedGuest={handleAuthenticatedWithDoor}
-                handleGuestUserUpdated={handleGuestUserUpdated}
-                handleForgetRememberedGuest={handleForgetRememberedGuest}
-                handleAccountDeleted={() => handleLogoutWithDoorReset('forget')}
+          <Suspense fallback={null}>
+            <AppOverlays
+              homeViewData={homeViewData}
+              uniqueVisitors={uniqueVisitors}
+              cartProducts={cartProducts}
+              unlockedItems={unlockedItems}
+              isPoetryImmersed={isPoetryImmersed}
+              getAdminToken={getAdminToken}
+              getGuestToken={getGuestToken}
+              ensureActiveSession={ensureActiveSession}
+              fetchCatalog={fetchCatalog}
+              handleAuthenticatedGuest={handleAuthenticatedGuest}
+              handleGuestUserUpdated={handleGuestUserUpdated}
+              handleForgetRememberedGuest={handleForgetRememberedGuest}
+              handleAccountDeleted={() => handleLogoutGuest('forget')}
                 handleTelegramVerified={handleTelegramVerified}
                 handleClearTelegramVerification={handleClearTelegramVerification}
                 handleCheckoutSuccess={handleCheckoutSuccess}
@@ -1822,7 +1609,6 @@ export default function App() {
                 onPauseSong={handlePauseSong}
               />
             </Suspense>
-          )}
         </div>
       </MotionConfig>
     </LazyMotion>

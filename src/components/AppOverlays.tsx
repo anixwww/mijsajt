@@ -22,10 +22,13 @@ import type {
 } from '../types.ts';
 import {
   attachmentToPlayableSong,
+  buildContinuousSongPlaylist,
   doesChatSongMatchActive,
   ensureCatalogItemReady,
+  resolveContinuousSongPlaylist,
   resolveFullSongAttachment,
 } from '../utils/chatPlayback.ts';
+import { syncExpandActiveSongPlaylist } from '../utils/songsPlayerBridge.ts';
 import {
   SEEN_STORE_ACTIVITY_KEY,
   syncUnseenStoreActivity,
@@ -65,7 +68,6 @@ export interface AppOverlaysProps {
   cartProducts: StoreProduct[];
   unlockedItems: PurchasedAccess[];
   isPoetryImmersed: boolean;
-  isDoorVisible?: boolean;
   getAdminToken: (forceRefresh?: boolean) => Promise<string | null>;
   getGuestToken: (forceRefresh?: boolean) => Promise<string | null>;
   ensureActiveSession?: () => Promise<boolean>;
@@ -120,7 +122,6 @@ export const AppOverlays = memo(function AppOverlays({
   cartProducts,
   unlockedItems,
   isPoetryImmersed,
-  isDoorVisible = false,
   getAdminToken,
   getGuestToken,
   ensureActiveSession,
@@ -198,7 +199,7 @@ export const AppOverlays = memo(function AppOverlays({
   useEffect(() => retainPwaUpdater(), []);
 
   useEffect(() => {
-    if (activeSection !== 'home' || isDoorVisible || !guestUser) {
+    if (activeSection !== 'home' || !guestUser) {
       setChatMount(null);
       return;
     }
@@ -216,7 +217,7 @@ export const AppOverlays = memo(function AppOverlays({
     });
     observer.observe(document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [activeSection, guestUser?.uid, isDoorVisible]);
+  }, [activeSection, guestUser?.uid]);
 
   useEffect(() => {
     const cartIds = cartProducts.map((p) => p.id);
@@ -240,14 +241,14 @@ export const AppOverlays = memo(function AppOverlays({
   const snowfallEnabled = useUiStore((s) => s.snowfallEnabled);
   const setSnowfallEnabled = useUiStore((s) => s.setSnowfallEnabled);
   const [snowfallLoadedOnce, setSnowfallLoadedOnce] = useState(
-    () => !isDoorVisible && snowfallEnabled && !isPoetryImmersed
+    () => snowfallEnabled && !isPoetryImmersed
   );
 
   useEffect(() => {
-    if (!isDoorVisible && snowfallEnabled && !isPoetryImmersed) {
+    if (snowfallEnabled && !isPoetryImmersed) {
       setSnowfallLoadedOnce(true);
     }
-  }, [isDoorVisible, snowfallEnabled, isPoetryImmersed]);
+  }, [snowfallEnabled, isPoetryImmersed]);
 
   useEffect(() => {
     const handleEvent = (e: Event) => {
@@ -356,7 +357,15 @@ export const AppOverlays = memo(function AppOverlays({
 
       const immediateSong = attachmentToPlayableSong(attachment, guestUser?.uid);
       if (immediateSong) {
-        onPlaySong?.(immediateSong, [immediateSong]);
+        const immediatePlaylist = buildContinuousSongPlaylist(immediateSong, guestUser?.uid);
+        onPlaySong?.(immediateSong, immediatePlaylist);
+        if (immediatePlaylist.length <= 1) {
+          void resolveContinuousSongPlaylist(immediateSong, guestUser?.uid).then((expanded) => {
+            if (expanded.length > 1) {
+              syncExpandActiveSongPlaylist(immediateSong.id, expanded);
+            }
+          });
+        }
         return;
       }
 
@@ -364,7 +373,15 @@ export const AppOverlays = memo(function AppOverlays({
         if (!resolved) return;
         const songItem = attachmentToPlayableSong(resolved, guestUser?.uid);
         if (songItem) {
-          onPlaySong?.(songItem, [songItem]);
+          const playlist = buildContinuousSongPlaylist(songItem, guestUser?.uid);
+          onPlaySong?.(songItem, playlist);
+          if (playlist.length <= 1) {
+            void resolveContinuousSongPlaylist(songItem, guestUser?.uid).then((expanded) => {
+              if (expanded.length > 1) {
+                syncExpandActiveSongPlaylist(songItem.id, expanded);
+              }
+            });
+          }
         }
       });
     },
@@ -436,7 +453,7 @@ export const AppOverlays = memo(function AppOverlays({
     [guestUser?.uid, handleNavigate, handleOpenSectionItem, setChatOpen]
   );
 
-  const chatContent = activeSection === 'home' && !isDoorVisible && chatOpen && Boolean(guestUser) ? (
+  const chatContent = activeSection === 'home' && chatOpen && Boolean(guestUser) ? (
     <ErrorBoundary
       variant="modal"
       message="Чат тимчасово недоступний."
@@ -466,17 +483,17 @@ export const AppOverlays = memo(function AppOverlays({
 
   return (
     <>
-      {!isDoorVisible && snowfallLoadedOnce && (
+      {snowfallLoadedOnce && (
         <Suspense fallback={null}>
           <CozySnowfallOverlay active={snowfallEnabled && !isPoetryImmersed} />
         </Suspense>
       )}
-      {!isDoorVisible && warmLightLoadedOnce && (
+      {warmLightLoadedOnce && (
         <Suspense fallback={null}>
           <WarmReadingLightOverlay active={warmReadingLightEnabled} />
         </Suspense>
       )}
-      {!isDoorVisible && drawerOpen && (
+      {drawerOpen && (
         <Suspense fallback={null}>
           <CartLibraryDrawer
             isOpen={drawerOpen}
@@ -499,7 +516,7 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {!isDoorVisible && authorStudioOpen && isAdmin && (
+      {authorStudioOpen && isAdmin && (
         <Suspense fallback={null}>
           <AuthorStudioModalConnected
             isOpen={authorStudioOpen && isAdmin}
@@ -554,7 +571,7 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {!isDoorVisible && telegramModalOpen && (
+      {telegramModalOpen && (
         <Suspense fallback={null}>
           <TelegramVerifyModal
             isOpen={telegramModalOpen}
@@ -572,7 +589,7 @@ export const AppOverlays = memo(function AppOverlays({
       )}
 
       {/* User Leaderboard Modal */}
-      {!isDoorVisible && leaderboardOpen && Boolean(guestUser) && (
+      {leaderboardOpen && Boolean(guestUser) && (
         <Suspense fallback={null}>
           <UserLeaderboardModal
             isOpen={leaderboardOpen && Boolean(guestUser)}
@@ -590,7 +607,7 @@ export const AppOverlays = memo(function AppOverlays({
       {chatContent && chatMount ? createPortal(chatContent, chatMount) : null}
 
       {/* User Published Works Modal (from chat user click) */}
-      {!isDoorVisible && userWorksTarget && (
+      {userWorksTarget && (
         <Suspense fallback={null}>
           <UserPublishedWorksModal
             targetUser={userWorksTarget}
@@ -608,53 +625,49 @@ export const AppOverlays = memo(function AppOverlays({
         </Suspense>
       )}
 
-      {!isDoorVisible && (
-        <AnimatePresence>
-          {!isPoetryImmersed && (
-            <m.div
-              key="offline-indicator-fade"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: { duration: 0.45 } }}
-              exit={{
-                opacity: 0,
-                pointerEvents: 'none',
-                transition: { duration: 1.4, ease: [0.22, 1, 0.36, 1] },
-              }}
-            >
-              <OfflineIndicator />
-            </m.div>
-          )}
-        </AnimatePresence>
-      )}
+      <AnimatePresence>
+        {!isPoetryImmersed && (
+          <m.div
+            key="offline-indicator-fade"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: { duration: 0.45 } }}
+            exit={{
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: { duration: 1.4, ease: [0.22, 1, 0.36, 1] },
+            }}
+          >
+            <OfflineIndicator />
+          </m.div>
+        )}
+      </AnimatePresence>
 
-      {!isDoorVisible && (
-        <AnimatePresence>
-          {!isPoetryImmersed && (
-            <m.div
-              key="site-bottom-nav-fade"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: { duration: 0.55, ease: [0.22, 1, 0.36, 1] } }}
-              exit={{
-                opacity: 0,
-                pointerEvents: 'none',
-                transition: { duration: 1.5, ease: [0.22, 1, 0.36, 1] },
-              }}
-              className="relative z-40"
-            >
-              <SiteBottomNav
-                activeSection={activeSection}
-                onNavigate={handleNavigate}
-                onPrefetchSection={handlePrefetchSection}
-                cartCount={cartProducts.length}
-                unlockedCount={unlockedItems.length}
-                unseenStoreCount={unseenStoreCount}
-                newCounts={newSectionCounts}
-                onOpenDrawer={handleOpenDrawerFromNav}
-              />
-            </m.div>
-          )}
-        </AnimatePresence>
-      )}
+      <AnimatePresence>
+        {!isPoetryImmersed && (
+          <m.div
+            key="site-bottom-nav-fade"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: { duration: 0.55, ease: [0.22, 1, 0.36, 1] } }}
+            exit={{
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: { duration: 1.5, ease: [0.22, 1, 0.36, 1] },
+            }}
+            className="relative z-40"
+          >
+            <SiteBottomNav
+              activeSection={activeSection}
+              onNavigate={handleNavigate}
+              onPrefetchSection={handlePrefetchSection}
+              cartCount={cartProducts.length}
+              unlockedCount={unlockedItems.length}
+              unseenStoreCount={unseenStoreCount}
+              newCounts={newSectionCounts}
+              onOpenDrawer={handleOpenDrawerFromNav}
+            />
+          </m.div>
+        )}
+      </AnimatePresence>
 
     </>
   );

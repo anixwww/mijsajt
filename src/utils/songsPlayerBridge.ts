@@ -1,9 +1,14 @@
+import type { Song } from '../types.ts';
+
 export interface SongsPlayerDriver {
   playUrl: (embedTargetUrl: string) => boolean;
   pause: () => boolean;
 }
 
+export type ActivePlaylistUpdater = (songId: string, playlist: Song[]) => void;
+
 let activeDriver: SongsPlayerDriver | null = null;
+let activePlaylistUpdater: ActivePlaylistUpdater | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 
 export function registerSongsPlayerDriver(driver: SongsPlayerDriver | null): () => void {
@@ -13,6 +18,24 @@ export function registerSongsPlayerDriver(driver: SongsPlayerDriver | null): () 
       activeDriver = null;
     }
   };
+}
+
+export function registerActivePlaylistUpdater(updater: ActivePlaylistUpdater | null): () => void {
+  activePlaylistUpdater = updater;
+  return () => {
+    if (activePlaylistUpdater === updater) {
+      activePlaylistUpdater = null;
+    }
+  };
+}
+
+export function syncExpandActiveSongPlaylist(songId: string, playlist: Song[]): void {
+  if (!activePlaylistUpdater || !songId || playlist.length <= 1) return;
+  try {
+    activePlaylistUpdater(songId, playlist);
+  } catch {
+    // Ignore playlist update errors
+  }
 }
 
 export function primeAudioSessionOnGesture(): void {

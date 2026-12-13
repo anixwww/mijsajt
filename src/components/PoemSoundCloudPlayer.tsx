@@ -7,6 +7,7 @@ import {
   getSoundCloudPlayerSrc,
   loadSoundCloudWidgetApi,
   preloadSoundCloudWidgetApi,
+  unwrapSoundCloudTrackUrl,
   type SCPlayProgressPayload,
   type SCWidgetInstance,
 } from '../utils/soundcloudWidget.ts';
@@ -14,6 +15,7 @@ import {
   notifyAudioPlaybackStarted,
   notifyAudioPlaybackStopped,
 } from '../utils/audioPlaybackBus.ts';
+import { isNearTrackEnd } from '../utils/songPlayerHelpers.ts';
 
 interface PoemSoundCloudPlayerProps {
   track?: PoemSoundCloudTrack;
@@ -67,7 +69,9 @@ export function PoemSoundCloudPlayer({
   const switchingTrackRef = useRef(false);
   const playCheckTimerRef = useRef<number | null>(null);
   const pauseDeferTimerRef = useRef<number | null>(null);
-  const loadRetryTimerRef = useRef<number | null>(null);
+  const eofWatchdogTimerRef = useRef<number | null>(null);
+  const switchingClearTimerRef = useRef<number | null>(null);
+  const loadRetryTimersRef = useRef<number[]>([]);
   const activeIndexRef = useRef(0);
   const totalTracksRef = useRef(effectiveTracks.length);
   const effectiveTracksRef = useRef(effectiveTracks);
@@ -75,9 +79,15 @@ export function PoemSoundCloudPlayer({
   const targetEmbedUrlRef = useRef('');
   const durationMsRef = useRef(0);
   const lastPositionMsRef = useRef(0);
+  const lastRelativePositionRef = useRef(0);
+  const switchingMinPosObservedRef = useRef<number | null>(null);
+  const durationQueryAttemptedForUrlRef = useRef('');
   const lastFinishRef = useRef<{ index: number; ts: number } | null>(null);
   const seedTrackSignatureRef = useRef('');
   const seedIframeSrcRef = useRef('');
+  const loadTrackIntoWidgetRef = useRef<
+    ((w: SCWidgetInstance, nextUrl: string, shouldPlay: boolean) => void) | null
+  >(null);
 
   const [iframeMounted, setIframeMounted] = useState(false);
   const [showNativeEmbed, setShowNativeEmbed] = useState(false);
@@ -115,6 +125,9 @@ export function PoemSoundCloudPlayer({
     seedIframeSrcRef.current = '';
     durationMsRef.current = 0;
     lastPositionMsRef.current = 0;
+    lastRelativePositionRef.current = 0;
+    switchingMinPosObservedRef.current = null;
+    durationQueryAttemptedForUrlRef.current = '';
     setActiveIndex(0);
     setIframeMounted(false);
     setShowNativeEmbed(false);
@@ -160,6 +173,9 @@ export function PoemSoundCloudPlayer({
     setDurationMs(0);
     durationMsRef.current = 0;
     lastPositionMsRef.current = 0;
+    lastRelativePositionRef.current = 0;
+    switchingMinPosObservedRef.current = null;
+    durationQueryAttemptedForUrlRef.current = '';
     setIsPlaying(false);
     setPlayerError(null);
     setShowNativeEmbed(false);
@@ -192,6 +208,16 @@ export function PoemSoundCloudPlayer({
           } else {
             setIsLoading(true);
             try {
+              const atOrNearEnd = isNearTrackEnd({
+                durationMs: durationMsRef.current,
+                positionMs: lastPositionMsRef.current,
+                lastPositionMs: lastPositionMsRef.current,
+                lastRelativePosition: lastRelativePositionRef.current,
+              });
+              if (atOrNearEnd && activeEmbedUrl && loadTrackIntoWidgetRef.current) {
+                loadTrackIntoWidgetRef.current(widget, activeEmbedUrl, true);
+                return;
+              }
               widget.play();
               if (playCheckTimerRef.current !== null) {
                 window.clearTimeout(playCheckTimerRef.current);
@@ -241,25 +267,87 @@ export function PoemSoundCloudPlayer({
       }
     };
 
-    const verifyAutoplay = (w: SCWidgetInstance) => {
+    const clearLoadRetries = () => {
+      if (loadRetryTimersRef.current.length > 0) {
+        for (const id of loadRetryTimersRef.current) {
+          window.clearTimeout(id);
+        }
+        loadRetryTimersRef.current = [];
+      }
+    };
+
+    const clearEofWatchdog = () => {
+      if (eofWatchdogTimerRef.current !== null) {
+        window.clearTimeout(eofWatchdogTimerRef.current);
+        eofWatchdogTimerRef.current = null;
+      }
+    };
+
+    const clearSwitchingTimer = () => {
+      if (switchingClearTimerRef.current !== null) {
+        window.clearTimeout(switchingClearTimerRef.current);
+        switchingClearTimerRef.current = null;
+      }
+    };
+
+    const scheduleLoadPlayRetries = (
+      w: SCWidgetInstance,
+      expectedUrl: string,
+      delays = [200, 650, 1400]
+    ) => {
+      clearLoadRetries();
+      for (const delay of delays) {
+        const timerId = window.setTimeout(() => {
+          if (
+            cancelled ||
+            widgetRef.current !== w ||
+            loadedEmbedUrlRef.current !== expectedUrl ||
+            isPlayingRef.current
+          ) {
+            return;
+          }
+          try {
+            w.isPaused((paused) => {
+              if (
+                !cancelled &&
+                paused &&
+                widgetRef.current === w &&
+                loadedEmbedUrlRef.current === expectedUrl &&
+                !isPlayingRef.current
+              ) {
+                w.setVolume(85);
+                w.play();
+              }
+            });
+          } catch {
+            // Ignore transient retry errors
+          }
+        }, delay);
+        loadRetryTimersRef.current.push(timerId);
+      }
+    };
+
+    const verifyAutoplay = (w: SCWidgetInstance, delayMs = 2400) => {
       clearPlayCheck();
       playCheckTimerRef.current = window.setTimeout(() => {
         playCheckTimerRef.current = null;
-        if (cancelled) return;
+        if (cancelled || isPlayingRef.current) return;
         try {
           w.isPaused((stillPaused) => {
-            if (!cancelled && stillPaused) {
+            if (!cancelled && stillPaused && !isPlayingRef.current) {
+              switchingTrackRef.current = false;
               setIsLoading(false);
               setShowNativeEmbed(true);
             }
           });
         } catch {
-          if (!cancelled) {
+          if (!cancelled && !isPlayingRef.current) {
+            switchingTrackRef.current = false;
             setIsLoading(false);
             setShowNativeEmbed(true);
           }
         }
-      }, 2200);
+      }, delayMs);
     };
 
     let readyFallbackTimer: number | null = window.setTimeout(() => {
@@ -278,16 +366,37 @@ export function PoemSoundCloudPlayer({
     };
 
     const loadTrackIntoWidget = (w: SCWidgetInstance, nextUrl: string, shouldPlay: boolean) => {
+      clearLoadRetries();
+      clearEofWatchdog();
+      clearSwitchingTimer();
+      if (pauseDeferTimerRef.current !== null) {
+        window.clearTimeout(pauseDeferTimerRef.current);
+        pauseDeferTimerRef.current = null;
+      }
       switchingTrackRef.current = true;
       durationMsRef.current = 0;
       lastPositionMsRef.current = 0;
+      lastRelativePositionRef.current = 0;
+      switchingMinPosObservedRef.current = null;
+      durationQueryAttemptedForUrlRef.current = '';
       loadedEmbedUrlRef.current = nextUrl;
-      if (loadRetryTimerRef.current !== null) {
-        window.clearTimeout(loadRetryTimerRef.current);
-        loadRetryTimerRef.current = null;
+
+      switchingClearTimerRef.current = window.setTimeout(() => {
+        switchingClearTimerRef.current = null;
+        if (!cancelled && widgetRef.current === w) {
+          switchingTrackRef.current = false;
+        }
+      }, shouldPlay ? 4500 : 700);
+
+      if (shouldPlay) {
+        verifyAutoplay(w, 4200);
+        scheduleLoadPlayRetries(w, nextUrl, [650, 1400, 2300]);
       }
+
+      const resolvedLoadUrl = unwrapSoundCloudTrackUrl(nextUrl) || nextUrl;
+
       try {
-        w.load(nextUrl, {
+        w.load(resolvedLoadUrl, {
           auto_play: shouldPlay,
           hide_related: true,
           show_comments: false,
@@ -301,11 +410,6 @@ export function PoemSoundCloudPlayer({
           download: false,
           callback: () => {
             if (cancelled || widgetRef.current !== w) return;
-            window.setTimeout(() => {
-              if (!cancelled && widgetRef.current === w) {
-                switchingTrackRef.current = false;
-              }
-            }, 900);
             try {
               w.setVolume(85);
               w.getDuration((dur) => {
@@ -316,23 +420,12 @@ export function PoemSoundCloudPlayer({
               });
               if (shouldPlay && loadedEmbedUrlRef.current === nextUrl) {
                 w.play();
-                verifyAutoplay(w);
-                loadRetryTimerRef.current = window.setTimeout(() => {
-                  loadRetryTimerRef.current = null;
-                  if (cancelled || widgetRef.current !== w || loadedEmbedUrlRef.current !== nextUrl || isPlayingRef.current) {
-                    return;
-                  }
-                  try {
-                    w.isPaused((paused) => {
-                      if (!cancelled && paused && widgetRef.current === w && loadedEmbedUrlRef.current === nextUrl) {
-                        w.play();
-                      }
-                    });
-                  } catch {}
-                }, 450);
+                verifyAutoplay(w, 2800);
+                scheduleLoadPlayRetries(w, nextUrl, [180, 550, 1200]);
               }
             } catch {
               if (shouldPlay) {
+                switchingTrackRef.current = false;
                 setIsLoading(false);
                 setShowNativeEmbed(true);
               }
@@ -347,6 +440,7 @@ export function PoemSoundCloudPlayer({
         }
       }
     };
+    loadTrackIntoWidgetRef.current = loadTrackIntoWidget;
 
     const iframeEl = iframeRef.current;
 
@@ -385,8 +479,35 @@ export function PoemSoundCloudPlayer({
           }
         };
 
-        const handleTrackFinished = () => {
+        const markPlaybackActive = () => {
           if (cancelled) return;
+          clearPlayCheck();
+          clearReadyFallback();
+          clearLoadRetries();
+          clearSwitchingTimer();
+          if (pauseDeferTimerRef.current !== null) {
+            window.clearTimeout(pauseDeferTimerRef.current);
+            pauseDeferTimerRef.current = null;
+          }
+          widgetReadyRef.current = true;
+          switchingTrackRef.current = false;
+          switchingMinPosObservedRef.current = null;
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+          setIsLoading(false);
+          setShowNativeEmbed(false);
+          setPlayerError(null);
+          notifyAudioPlaybackStarted('poem_player');
+          widget?.getDuration((dur) => {
+            if (!cancelled && Number.isFinite(dur) && dur > 0) {
+              durationMsRef.current = dur;
+              setDurationMs(dur);
+            }
+          });
+        };
+
+        const handleTrackFinished = () => {
+          if (cancelled || switchingTrackRef.current) return;
           const currentIdx = activeIndexRef.current;
           const now = Date.now();
           if (
@@ -399,11 +520,15 @@ export function PoemSoundCloudPlayer({
           lastFinishRef.current = { index: currentIdx, ts: now };
 
           clearPlayCheck();
+          clearLoadRetries();
+          clearEofWatchdog();
+          clearSwitchingTimer();
           if (pauseDeferTimerRef.current !== null) {
             window.clearTimeout(pauseDeferTimerRef.current);
             pauseDeferTimerRef.current = null;
           }
           switchingTrackRef.current = false;
+          isPlayingRef.current = false;
           setIsPlaying(false);
           setPositionMs(0);
           const nextIdx = currentIdx + 1;
@@ -424,28 +549,33 @@ export function PoemSoundCloudPlayer({
         };
 
         widget.bind(WidgetFactory.Events.READY, onWidgetReady);
+        widget.bind(WidgetFactory.Events.PLAY, markPlaybackActive);
 
-        widget.bind(WidgetFactory.Events.PLAY, () => {
+        widget.bind(WidgetFactory.Events.SEEK, (payload) => {
           if (cancelled) return;
-          clearPlayCheck();
-          clearReadyFallback();
-          if (pauseDeferTimerRef.current !== null) {
-            window.clearTimeout(pauseDeferTimerRef.current);
-            pauseDeferTimerRef.current = null;
-          }
-          widgetReadyRef.current = true;
-          switchingTrackRef.current = false;
-          setIsPlaying(true);
-          setIsLoading(false);
-          setShowNativeEmbed(false);
-          setPlayerError(null);
-          notifyAudioPlaybackStarted('poem_player');
-          widget?.getDuration((dur) => {
-            if (!cancelled && Number.isFinite(dur) && dur > 0) {
-              durationMsRef.current = dur;
-              setDurationMs(dur);
+          clearEofWatchdog();
+          const p = payload && typeof payload === 'object' ? (payload as SCPlayProgressPayload) : null;
+          if (p && Number.isFinite(p.currentPosition) && p.currentPosition >= 0) {
+            lastPositionMsRef.current = p.currentPosition;
+            setPositionMs(p.currentPosition);
+            if (
+              !Number.isFinite(p.relativePosition) &&
+              durationMsRef.current > 0
+            ) {
+              lastRelativePositionRef.current = Math.min(
+                1,
+                Math.max(0, p.currentPosition / durationMsRef.current)
+              );
             }
-          });
+          }
+          if (
+            p &&
+            Number.isFinite(p.relativePosition) &&
+            p.relativePosition >= 0 &&
+            p.relativePosition <= 1
+          ) {
+            lastRelativePositionRef.current = p.relativePosition;
+          }
         });
 
         widget.bind(WidgetFactory.Events.PAUSE, () => {
@@ -454,6 +584,7 @@ export function PoemSoundCloudPlayer({
 
           const commitPause = () => {
             if (cancelled || switchingTrackRef.current) return;
+            isPlayingRef.current = false;
             setIsPlaying(false);
             setIsLoading(false);
             notifyAudioPlaybackStopped('poem_player');
@@ -462,15 +593,19 @@ export function PoemSoundCloudPlayer({
           if (isPlayingRef.current && widget) {
             const checkEofAndDefer = (dur: number, pos: number) => {
               if (cancelled || switchingTrackRef.current) return;
-              const effectivePos = Number.isFinite(pos) ? pos : lastPositionMsRef.current;
-              const nearEof = dur > 2500 && Number.isFinite(effectivePos) && effectivePos >= dur - 2500;
+              const nearEof = isNearTrackEnd({
+                durationMs: dur,
+                positionMs: pos,
+                lastPositionMs: lastPositionMsRef.current,
+                lastRelativePosition: lastRelativePositionRef.current,
+              });
               if (pauseDeferTimerRef.current !== null) {
                 window.clearTimeout(pauseDeferTimerRef.current);
               }
               pauseDeferTimerRef.current = window.setTimeout(() => {
                 pauseDeferTimerRef.current = null;
                 if (cancelled || switchingTrackRef.current || !isPlayingRef.current) return;
-                if (nearEof && effectivePos >= dur - 1800) {
+                if (nearEof) {
                   try {
                     widget?.isPaused((paused) => {
                       if (!cancelled && paused && !switchingTrackRef.current && isPlayingRef.current) {
@@ -498,6 +633,7 @@ export function PoemSoundCloudPlayer({
                 widget?.getDuration((fetchedDur) => {
                   if (Number.isFinite(fetchedDur) && fetchedDur > 0) {
                     durationMsRef.current = fetchedDur;
+                    setDurationMs(fetchedDur);
                   }
                   checkEofAndDefer(
                     Number.isFinite(fetchedDur) && fetchedDur > 0 ? fetchedDur : cachedDur,
@@ -519,9 +655,94 @@ export function PoemSoundCloudPlayer({
         widget.bind(WidgetFactory.Events.PLAY_PROGRESS, (payload) => {
           if (cancelled || !payload || typeof payload !== 'object') return;
           const p = payload as SCPlayProgressPayload;
-          if (Number.isFinite(p.currentPosition)) {
-            lastPositionMsRef.current = p.currentPosition;
-            setPositionMs(p.currentPosition);
+          const pos = Number.isFinite(p.currentPosition) ? p.currentPosition : null;
+          const rel =
+            Number.isFinite(p.relativePosition) && p.relativePosition >= 0 && p.relativePosition <= 1
+              ? p.relativePosition
+              : null;
+
+          if (rel !== null) {
+            lastRelativePositionRef.current = rel;
+          }
+
+          if (pos !== null) {
+            lastPositionMsRef.current = pos;
+            setPositionMs(pos);
+
+            if (durationMsRef.current <= 0) {
+              const activeUrl = loadedEmbedUrlRef.current;
+              if (activeUrl && durationQueryAttemptedForUrlRef.current !== activeUrl) {
+                durationQueryAttemptedForUrlRef.current = activeUrl;
+                try {
+                  widget?.getDuration((dur) => {
+                    if (!cancelled && Number.isFinite(dur) && dur > 0) {
+                      durationMsRef.current = dur;
+                      setDurationMs(dur);
+                    }
+                  });
+                } catch {
+                  // Ignore duration query error
+                }
+              }
+              if (durationMsRef.current <= 0 && pos > 1500 && rel !== null && rel > 0.05) {
+                const inferredDur = Math.round(pos / rel);
+                durationMsRef.current = inferredDur;
+                setDurationMs(inferredDur);
+              }
+            }
+          }
+
+          if (switchingTrackRef.current) {
+            if (pos !== null && pos > 0) {
+              if (switchingMinPosObservedRef.current === null) {
+                switchingMinPosObservedRef.current = pos;
+              }
+              if (pos < 12000 || pos > switchingMinPosObservedRef.current + 200) {
+                markPlaybackActive();
+              }
+            }
+            return;
+          }
+
+          if (isPlayingRef.current && widget) {
+            const currentPos = pos ?? lastPositionMsRef.current;
+            const dur = durationMsRef.current;
+            const atTail =
+              (rel !== null && rel >= 0.985) ||
+              (dur > 3000 && currentPos >= dur - 1400);
+            if (atTail) {
+              if (eofWatchdogTimerRef.current === null) {
+                eofWatchdogTimerRef.current = window.setTimeout(() => {
+                  eofWatchdogTimerRef.current = null;
+                  if (cancelled || switchingTrackRef.current || !isPlayingRef.current || !widget) {
+                    return;
+                  }
+                  const stillNearEnd = isNearTrackEnd({
+                    durationMs: durationMsRef.current,
+                    positionMs: lastPositionMsRef.current,
+                    lastPositionMs: lastPositionMsRef.current,
+                    lastRelativePosition: lastRelativePositionRef.current,
+                  });
+                  if (!stillNearEnd) return;
+                  try {
+                    widget.isPaused((paused) => {
+                      if (
+                        paused &&
+                        !cancelled &&
+                        !switchingTrackRef.current &&
+                        isPlayingRef.current
+                      ) {
+                        handleTrackFinished();
+                      }
+                    });
+                  } catch {
+                    // Ignore watchdog probe error
+                  }
+                }, 2000);
+              }
+            } else {
+              clearEofWatchdog();
+            }
           }
         });
 
@@ -529,12 +750,16 @@ export function PoemSoundCloudPlayer({
           if (cancelled) return;
           clearPlayCheck();
           clearReadyFallback();
+          clearLoadRetries();
+          clearEofWatchdog();
+          clearSwitchingTimer();
           if (pauseDeferTimerRef.current !== null) {
             window.clearTimeout(pauseDeferTimerRef.current);
             pauseDeferTimerRef.current = null;
           }
           switchingTrackRef.current = false;
           pendingPlayRef.current = false;
+          isPlayingRef.current = false;
           setIsPlaying(false);
           setIsLoading(false);
           setShowNativeEmbed(true);
@@ -548,9 +773,7 @@ export function PoemSoundCloudPlayer({
               if (cancelled || widgetReadyRef.current) return;
               onWidgetReady();
               if (!paused) {
-                setIsPlaying(true);
-                setIsLoading(false);
-                setShowNativeEmbed(false);
+                markPlaybackActive();
               }
             });
           } catch {}
@@ -576,15 +799,15 @@ export function PoemSoundCloudPlayer({
 
     return () => {
       cancelled = true;
+      loadTrackIntoWidgetRef.current = null;
       clearPlayCheck();
       clearReadyFallback();
+      clearLoadRetries();
+      clearEofWatchdog();
+      clearSwitchingTimer();
       if (pauseDeferTimerRef.current !== null) {
         window.clearTimeout(pauseDeferTimerRef.current);
         pauseDeferTimerRef.current = null;
-      }
-      if (loadRetryTimerRef.current !== null) {
-        window.clearTimeout(loadRetryTimerRef.current);
-        loadRetryTimerRef.current = null;
       }
       switchingTrackRef.current = false;
       widgetReadyRef.current = false;
@@ -605,91 +828,7 @@ export function PoemSoundCloudPlayer({
 
     const shouldPlay = pendingPlayRef.current;
     pendingPlayRef.current = false;
-    switchingTrackRef.current = true;
-    durationMsRef.current = 0;
-    lastPositionMsRef.current = 0;
-    loadedEmbedUrlRef.current = activeEmbedUrl;
-    if (loadRetryTimerRef.current !== null) {
-      window.clearTimeout(loadRetryTimerRef.current);
-      loadRetryTimerRef.current = null;
-    }
-    try {
-      w.load(activeEmbedUrl, {
-        auto_play: shouldPlay,
-        hide_related: true,
-        show_comments: false,
-        show_user: true,
-        show_reposts: false,
-        show_teaser: false,
-        show_artwork: true,
-        visual: false,
-        buying: false,
-        sharing: false,
-        download: false,
-        callback: () => {
-          if (widgetRef.current !== w) return;
-          window.setTimeout(() => {
-            if (widgetRef.current === w) {
-              switchingTrackRef.current = false;
-            }
-          }, 900);
-          try {
-            w.setVolume(85);
-            w.getDuration((dur) => {
-              if (widgetRef.current === w && Number.isFinite(dur) && dur > 0) {
-                durationMsRef.current = dur;
-                setDurationMs(dur);
-              }
-            });
-            if (shouldPlay && loadedEmbedUrlRef.current === activeEmbedUrl) {
-              w.play();
-              if (playCheckTimerRef.current !== null) {
-                window.clearTimeout(playCheckTimerRef.current);
-              }
-              playCheckTimerRef.current = window.setTimeout(() => {
-                playCheckTimerRef.current = null;
-                if (widgetRef.current !== w) return;
-                try {
-                  w.isPaused((stillPaused) => {
-                    if (stillPaused && widgetRef.current === w) {
-                      setIsLoading(false);
-                      setShowNativeEmbed(true);
-                    }
-                  });
-                } catch {
-                  setIsLoading(false);
-                  setShowNativeEmbed(true);
-                }
-              }, 2600);
-              loadRetryTimerRef.current = window.setTimeout(() => {
-                loadRetryTimerRef.current = null;
-                if (widgetRef.current !== w || loadedEmbedUrlRef.current !== activeEmbedUrl || isPlayingRef.current) {
-                  return;
-                }
-                try {
-                  w.isPaused((paused) => {
-                    if (paused && widgetRef.current === w && loadedEmbedUrlRef.current === activeEmbedUrl) {
-                      w.play();
-                    }
-                  });
-                } catch {}
-              }, 450);
-            }
-          } catch {
-            if (shouldPlay) {
-              setIsLoading(false);
-              setShowNativeEmbed(true);
-            }
-          }
-        },
-      });
-    } catch {
-      switchingTrackRef.current = false;
-      if (shouldPlay) {
-        setIsLoading(false);
-        setShowNativeEmbed(true);
-      }
-    }
+    loadTrackIntoWidgetRef.current?.(w, activeEmbedUrl, shouldPlay);
   }, [activeEmbedUrl, iframeMounted]);
 
   const handleTogglePlay = () => {

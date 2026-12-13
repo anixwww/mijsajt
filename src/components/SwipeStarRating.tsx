@@ -54,7 +54,8 @@ export function SwipeStarRating({
   const isDraggingRef = useRef(false);
 
   const isInteractive = !readOnly && !locked && !disabled && Boolean(onChange);
-  const displayValue = draggingValue ?? hoverValue ?? value;
+  const numericValue = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  const displayValue = draggingValue ?? hoverValue ?? numericValue;
 
   const iconSizeClass =
     size === 'sm' ? 'w-4 h-4' : size === 'lg' ? 'w-7 h-7' : 'w-6 h-6';

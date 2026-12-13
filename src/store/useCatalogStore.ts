@@ -67,20 +67,26 @@ export function applyCatalogMeOverlay(
   catalog: CatalogResponse,
   me: CatalogMeResponse | null
 ): CatalogResponse {
+  const poemsList = Array.isArray(catalog.poems) ? catalog.poems : [];
+  const proseList = Array.isArray(catalog.prose) ? catalog.prose : [];
+  const blogList = Array.isArray(catalog.blog) ? catalog.blog : [];
+  const productsList = Array.isArray(catalog.products) ? catalog.products : [];
+
   if (!me || !me.authenticated) {
     return {
       ...catalog,
-      poems: catalog.poems.map((p) =>
+      poems: poemsList.map((p) =>
         p.isLiked || p.userRating !== null ? { ...p, isLiked: false, userRating: null } : p
       ),
-      prose: catalog.prose.map((w) => {
+      prose: proseList.map((w) => {
         const nextLocked = isAuthorizedOnlyProse(w) ? true : w.isLocked;
         if (nextLocked !== w.isLocked || w.userRating !== null) {
           return { ...w, isLocked: nextLocked, userRating: null };
         }
         return w;
       }),
-      products: catalog.products.map((prod) =>
+      blog: blogList,
+      products: productsList.map((prod) =>
         prod.userRating !== null ? { ...prod, userRating: null } : prod
       ),
     };
@@ -93,19 +99,20 @@ export function applyCatalogMeOverlay(
 
   return {
     ...catalog,
-    poems: catalog.poems.map((p) => {
+    poems: poemsList.map((p) => {
       const nextLiked = likedPoemSet.has(p.id);
       const nextRating = typeof poemRatings[p.id] === 'number' ? poemRatings[p.id] : null;
       if (p.isLiked === nextLiked && p.userRating === nextRating) return p;
       return { ...p, isLiked: nextLiked, userRating: nextRating };
     }),
-    prose: catalog.prose.map((w) => {
+    prose: proseList.map((w) => {
       const nextLocked = isAuthorizedOnlyProse(w) ? !me.isAuthorized : w.isLocked;
       const nextRating = typeof proseRatings[w.id] === 'number' ? proseRatings[w.id] : null;
       if (w.isLocked === nextLocked && w.userRating === nextRating) return w;
       return { ...w, isLocked: nextLocked, userRating: nextRating };
     }),
-    products: catalog.products.map((prod) => {
+    blog: blogList,
+    products: productsList.map((prod) => {
       const nextRating =
         typeof productRatings[prod.id] === 'number' ? productRatings[prod.id] : null;
       if (prod.userRating === nextRating) return prod;

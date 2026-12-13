@@ -13,6 +13,11 @@ import {
 import { memo } from 'react';
 import type { Song } from '../types.ts';
 import { triggerHapticFeedback } from '../utils/haptics.ts';
+import {
+  findSongIndexInPlaylist,
+  getNextSongInPlaylist,
+  getPreviousSongInPlaylist,
+} from '../utils/songPlayerHelpers.ts';
 import { primeAudioSessionOnGesture } from '../utils/songsPlayerBridge.ts';
 
 interface HeadphonesMiniPlayerProps {
@@ -51,27 +56,21 @@ export const HeadphonesMiniPlayer = memo(function HeadphonesMiniPlayer({
 }: HeadphonesMiniPlayerProps) {
   const effectivePlaylist =
     songPlaylist.length > 0 ? songPlaylist : activeSong ? [activeSong] : [];
-  const activeSongIdx = activeSong
-    ? (() => {
-        const byRef = effectivePlaylist.indexOf(activeSong);
-        if (byRef >= 0) return byRef;
-        const byId = effectivePlaylist.findIndex((item) => item.id === activeSong.id);
-        if (byId >= 0) return byId;
-        if (activeSong.soundcloudUrl) {
-          return effectivePlaylist.findIndex((item) => item.soundcloudUrl === activeSong.soundcloudUrl);
-        }
-        return -1;
-      })()
-    : -1;
-  const canStepSong = effectivePlaylist.length > 1 && activeSongIdx >= 0;
+  const activeSongIdx = findSongIndexInPlaylist(activeSong, effectivePlaylist);
+  const canStepSong = effectivePlaylist.length > 1;
   const stretchFullWidth = Boolean(activeSong && (fullWidth || wideOnMobile));
 
   const stepSong = (direction: -1 | 1) => {
     if (!canStepSong) return;
     triggerHapticFeedback(10);
     primeAudioSessionOnGesture();
-    const nextIdx = (activeSongIdx + direction + effectivePlaylist.length) % effectivePlaylist.length;
-    onPlaySong?.(effectivePlaylist[nextIdx], effectivePlaylist);
+    const targetSong =
+      direction > 0
+        ? getNextSongInPlaylist(activeSong, effectivePlaylist, activeSongIdx)
+        : getPreviousSongInPlaylist(activeSong, effectivePlaylist, activeSongIdx);
+    if (targetSong) {
+      onPlaySong?.(targetSong, effectivePlaylist);
+    }
   };
 
   return (
